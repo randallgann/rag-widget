@@ -5,11 +5,19 @@ import { ConnectionStatus } from './types';
  * Service for managing SignalR connections to the chat-copilot webapi
  */
 class SignalRService {
-  private readonly hubUrl: string;
+  private hubUrl: string;
   
   constructor() {
-    // Use the webapi hub URL from docker-compose
+    // Default URL - will be overridden by setApiUrl
     this.hubUrl = 'http://localhost:3080/messageRelayHub';
+  }
+  
+  /**
+   * Set the API URL for SignalR connections
+   * @param apiUrl The base URL for the chat-copilot API
+   */
+  setApiUrl(apiUrl: string): void {
+    this.hubUrl = `${apiUrl}/messageRelayHub`;
   }
   
   /**

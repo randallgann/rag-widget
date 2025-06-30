@@ -37,3 +37,106 @@
 - `src/services/` - Business logic
 - `src/types/` - TypeScript type definitions
 - `src/utils/` - Helper functions
+- `src/views/` - React frontend components (integrated frontend, used in development)
+
+## Application Architecture & Frontend Structure
+
+### Overall Architecture
+This application consists of 5 main services when deployed:
+1. **Frontend (Landing Page)** - Public marketing site (port 3003)
+2. **API Service** - Combined API + Dashboard UI (port 3001)
+3. **PostgreSQL** - Main database (port 5432)
+4. **Qdrant** - Vector database (port 6333)
+5. **Chat Copilot WebAPI** - Semantic kernel service (port 3080)
+
+### Frontend Applications
+This project has TWO separate frontend applications serving different purposes:
+
+### 1. Dashboard UI (`/home/rgann/rag-widget/src/views/`)
+- **Location**: Part of the main rag-widget repository
+- **Purpose**: Full-featured admin dashboard and management interface
+- **Components**: App.tsx, Dashboard, Channel management, Video processing, Chat interface, etc.
+- **How it's served**: By the api-service container on port 3001
+- **Access**: 
+  - Development: `http://localhost:3001` after running `npm run dev`
+  - Docker-compose: `http://localhost:3001` after login
+  - Kubernetes: Through the api-service deployment
+- **Build process**: 
+  - TypeScript compiled to `dist/`
+  - React components bundled to `public/js/bundle.js` via webpack
+  - Served by Express through SPA fallback routes in app.ts
+- **IMPORTANT**: This IS the main application interface - DO NOT DELETE
+
+### 2. Marketing Landing Page (`/home/rgann/test-landing-page/`)
+- **Location**: Separate repository outside the main project
+- **Purpose**: Public-facing marketing/landing page
+- **Components**: Hero section, Navbar, Pricing, Features, etc.
+- **Function**: Entry point for users - contains login/signup buttons that redirect to api-service auth
+- **How it's served**: As a separate nginx container on port 3003
+- **Docker Image**: `rag-widget-frontend:latest`
+- **Configuration Issue**: Has hardcoded API URLs that need to be environment-aware
+
+### Authentication Flow
+1. User visits landing page at `http://localhost:3003`
+2. User clicks "Login" or "Get Started" button
+3. Landing page redirects to `http://localhost:3001/api/auth/login` (api-service)
+4. Auth0 handles authentication
+5. After successful auth, user is redirected to dashboard at `http://localhost:3001/dashboard`
+6. User now uses the dashboard UI served by api-service
+
+### Common Issues & Solutions
+- **Redirect URL Issue**: Landing page uses `API_URL=http://api-service:3001` which browsers can't resolve
+  - Solution: Use `API_URL=http://localhost:3001` for browser-accessible URLs
+- **Dashboard Not Loading**: Ensure webpack has built `public/js/bundle.js`
+  - Run `npm run build` to compile both server and client code
+- **Changes Not Reflecting**: Remember which frontend you're modifying
+  - Dashboard changes: Edit files in `src/views/`
+  - Landing page changes: Edit files in the test-landing-page repo
+
+### Important Architecture Notes
+- The api-service serves BOTH the API endpoints AND the dashboard UI
+- The landing page is just a marketing site - all app functionality is in the dashboard
+- Both frontends are essential - landing page for marketing, dashboard for functionality
+- In production deployments, ensure both are properly configured and accessible
+
+## Kubernetes Deployment Architecture
+
+### Critical URL Configuration Principle
+In Kubernetes deployments, there are two distinct types of communication that require different URL configurations:
+
+#### 1. Internal Cluster Communication (Pod-to-Pod)
+- **Used for**: Backend services communicating with each other
+- **URL Format**: `http://service-name:port` (e.g., `http://chat-copilot-webapi:3080`)
+- **Examples**: 
+  - Kernel service API calls
+  - Database connections
+  - Service-to-service communication
+- **Environment Variables**: Use internal URLs like `KERNEL_API_URL=http://chat-copilot-webapi:3080`
+
+#### 2. Browser/Frontend Communication
+- **Used for**: JavaScript running in browsers (including dashboard UI)
+- **URL Format**: External ingress URLs (e.g., `https://rag-widget.local/chat-copilot`)
+- **Examples**:
+  - SignalR connections from frontend
+  - API calls from dashboard JavaScript
+  - WebSocket connections
+- **Implementation**: Use `/api/config/chat` endpoint to provide external URLs to frontend
+
+#### Why This Distinction Matters
+- **Browsers cannot resolve internal Kubernetes service names** like `chat-copilot-webapi`
+- **Internal cluster URLs will cause CSP violations** and DNS resolution failures in browsers
+- **The same service needs different URLs** depending on whether it's accessed from backend code vs. frontend JavaScript
+
+#### SignalR Configuration Example
+```typescript
+// Backend kernel service (internal communication)
+KERNEL_API_URL=http://chat-copilot-webapi:3080
+
+// Frontend SignalR (external communication via config endpoint)
+GET /api/config/chat → {"chatApiUrl": "https://rag-widget.local/chat-copilot"}
+```
+
+#### Ingress Configuration for SignalR
+- **Path Rewriting Required**: Use `nginx.ingress.kubernetes.io/rewrite-target: /$2` with regex paths
+- **WebSocket Support**: Add `nginx.ingress.kubernetes.io/websocket-services: "chat-copilot-webapi"`
+- **Separate Ingress**: Create dedicated ingress for chat-copilot to avoid path conflicts

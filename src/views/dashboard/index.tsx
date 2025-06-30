@@ -232,7 +232,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         if (!authResult.isAuthenticated) {
           // Redirect to login page if not authenticated
           dashboardLogger.debug('User not authenticated, redirecting to login');
-          window.location.href = '/api/auth/login';
+          window.location.href = window.location.origin + '/api/auth/login';
           return;
         }
         
@@ -448,7 +448,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       });
       
       // Redirect to test landing page after logout
-      window.location.href = 'http://localhost:3003';
+      window.location.href = window.location.origin;
     } catch (error) {
       console.error('Logout failed:', error);
     }

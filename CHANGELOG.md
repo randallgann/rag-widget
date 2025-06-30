@@ -10,6 +10,104 @@ Each entry should include:
 
 ## Changes
 
+### 2025-06-30 (SignalR Kubernetes Connection Issue Fix - COMPLETED)
+- **Successfully Fixed SignalR Connection Issues in Kubernetes**:
+  - **Root Cause Identified**: Multiple issues preventing SignalR from working in Kubernetes:
+    1. Ingress path routing: chat-copilot service received full path `/chat-copilot/messageRelayHub` but expected `/messageRelayHub`
+    2. Missing WebSocket support in ingress configuration
+    3. URL configuration: Frontend received internal cluster URLs that browsers cannot resolve
+  
+- **Solutions Implemented**:
+  - **Fixed Ingress Path Routing**:
+    - Created separate ingress (`ingress-chat-copilot.yml`) with path rewriting: `nginx.ingress.kubernetes.io/rewrite-target: /$2`
+    - Used regex path matching: `/chat-copilot(/|$)(.*)` to strip `/chat-copilot` prefix
+    - Added WebSocket support: `nginx.ingress.kubernetes.io/websocket-services: "chat-copilot-webapi"`
+    - Added appropriate timeouts for long-running WebSocket connections
+  
+  - **Fixed URL Configuration Architecture**:
+    - **Backend operations**: Use internal cluster URLs (`KERNEL_API_URL=http://chat-copilot-webapi:3080`)
+    - **Frontend SignalR connections**: Use external ingress URLs via `/api/config/chat` endpoint
+    - Updated config endpoint to detect Kubernetes environment and return appropriate URL
+    - Frontend gets `https://rag-widget.local/chat-copilot` while backend uses internal cluster communication
+  
+  - **Fixed TypeScript Compilation Errors**:
+    - Removed missing `authenticatedFetch` import from configService.ts
+    - Used native `fetch()` with proper TypeScript types
+    - Config endpoint doesn't require authentication, so regular fetch is appropriate
+  
+- **Key Architecture Principle Established**:
+  - **IMPORTANT**: In Kubernetes deployments, distinguish between:
+    - **Internal cluster communication** (pod-to-pod): Use service names like `http://chat-copilot-webapi:3080`
+    - **Browser connections** (frontend JavaScript): Must use external ingress URLs like `https://rag-widget.local/chat-copilot`
+    - Browsers cannot resolve internal Kubernetes service names, only external DNS
+  
+- **Files Modified**:
+  - `kubernetes/ingress-chat-copilot.yml` - New separate ingress with path rewriting
+  - `kubernetes/ingress-updated.yml` - Removed chat-copilot paths to avoid conflicts
+  - `kubernetes/api-service.yml` - Set KERNEL_API_URL to internal cluster URL
+  - `src/app.ts` - Updated `/api/config/chat` endpoint to return external URL for frontend
+  - `src/services/configService.ts` - Fixed TypeScript errors and removed missing import
+  - `scripts/deploy-minikube.sh` - Created comprehensive deployment script
+  
+- **Testing Verified**:
+  - SignalR negotiation endpoint working: `curl -k -X POST https://rag-widget.local/chat-copilot/messageRelayHub/negotiate`
+  - Frontend successfully connects to SignalR without CSP violations
+  - Backend kernel operations use internal cluster communication
+
+### 2025-06-18 (Minikube Authentication Flow Fix and HTTPS Configuration)
+- **Fixed Authentication Flow in Minikube Deployment**:
+  - Resolved issue where login button redirected to `/api/api/auth/login` (double `/api` path)
+  - Fixed frontend configuration in test-landing-page to use correct API paths
+  - Removed problematic `nginx.ingress.kubernetes.io/rewrite-target: /` annotation from ingress
+  - Updated auth callback redirect logic to handle different deployment environments (localhost vs ingress)
+  - Added environment-aware URL construction in authController.ts
+  
+- **Enhanced Ingress Configuration for Dashboard Routes**:
+  - Added specific path rules for dashboard routes (`/dashboard`, `/channels`, `/widgets`, `/settings`)
+  - Added static asset routes (`/js`, `/css`) to properly serve dashboard resources
+  - Reordered ingress paths to ensure specific routes take precedence over catch-all
+  - Fixed issue where dashboard redirect would go to frontend service instead of api-service
+  
+- **Updated Environment Configuration**:
+  - Modified Auth0 callback URL to use `https://rag-widget.local/api/auth/callback` for minikube
+  - Updated scripts/set-local-env.sh with proper callback URL
+  - Ensured Auth0 secrets are properly updated in Kubernetes
+  
+- **HTTPS Configuration (Completed)**:
+  - Created TLS certificate generation scripts for both development and production
+  - Updated ingress-updated.yml with TLS configuration and HTTPS redirect annotations
+  - Added support for self-signed certificates in development
+  - Created production-ready script supporting real certificates
+  - **Fixed**: Script execution issues by converting CRLF to LF line endings
+  - **Applied**: Generated self-signed TLS certificate and applied to Kubernetes
+  - **Result**: HTTPS is now working correctly with successful login flow and dashboard display
+  
+- **Key Architecture Insights**:
+  - Ingress path routing is critical - order matters (specific before generic)
+  - Frontend service (port 3003) serves marketing landing page
+  - API service (port 3001) serves both API endpoints AND dashboard UI
+  - Authentication flow: Landing → API auth → Auth0 → API callback → Dashboard
+
+### 2025-05-26 (Frontend Repository Mismatch - Root Cause Identified)
+- **Issue Resolved**: Found the actual root cause of login redirect going to http://localhost:3001/api/auth/login
+- **Key Discovery**: The application uses TWO SEPARATE frontend repositories:
+  1. `/home/rgann/rag-widget/src/views/` - The integrated frontend in the main repo (where changes were being made)
+  2. `/home/rgann/test-landing-page/` - The actual frontend being deployed to Minikube
+- **Root Cause Details**:
+  - The Minikube frontend Docker image (`rag-widget-frontend:latest`) is built from test-landing-page repo, NOT from rag-widget/src/views
+  - test-landing-page has hardcoded URLs in two critical places:
+    - `/home/rgann/test-landing-page/src/config.ts` line 6: `API_SERVICE_URL = 'http://localhost:3001'`
+    - `/home/rgann/test-landing-page/src/components/Hero.tsx` line 28: Direct link to `http://localhost:3001/api/auth/login`
+  - Docker images were built 6 days ago and haven't been updated with any recent changes
+- **Why This Happened**: 
+  - The deployment guide builds frontend from test-landing-page: `docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dockerfile /home/rgann/test-landing-page`
+  - Changes to `/home/rgann/rag-widget/src/views/App.tsx` and `dashboard/index.tsx` had no effect because they're not part of the deployed frontend
+- **Next Steps for Fix**:
+  1. Update test-landing-page repository to use relative URLs or environment-based configuration
+  2. Rebuild the frontend Docker image in Minikube environment
+  3. Redeploy the frontend service
+  4. Consider consolidating frontends or clearly documenting which frontend is used for what purpose
+
 ### 2025-05-25 (Minikube WSL Authentication Redirect Issue)
 - **Issue Identified**: When accessing the application through Minikube ingress on WSL, clicking the login button redirects to http://localhost:3001/api/auth/login instead of using the ingress domain (rag-widget.local)
 - **Symptoms**:

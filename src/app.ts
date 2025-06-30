@@ -81,10 +81,27 @@ app.use(session({
   }
 }));
 // Configure CORS with specific options for chat-copilot
+const apiServiceUrl = process.env.API_SERVICE_URL || 'http://localhost:3001';
+const allowedOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3080'];
+
+// Add the API_SERVICE_URL to allowed origins if it's different from defaults
+if (!allowedOrigins.includes(apiServiceUrl)) {
+  allowedOrigins.push(apiServiceUrl);
+}
+
+// Also add rag-widget.local if we're in a Kubernetes environment
+if (apiServiceUrl.includes('rag-widget.local')) {
+  // Extract the base URL (remove /api path if present)
+  const baseUrl = new URL(apiServiceUrl).origin;
+  allowedOrigins.push(baseUrl);
+  // Also add the plain domain
+  allowedOrigins.push('http://rag-widget.local');
+}
+
 app.use(cors({
-  origin: ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3080'],
+  origin: allowedOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
-  allowedHeaders: ['Content-Type', 'Authorization'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-User-Id', 'X-User-Name'],
   credentials: true
 }));
 app.use(helmet({
@@ -94,7 +111,7 @@ app.use(helmet({
       scriptSrc: ["'self'"],
       styleSrc: ["'self'", "'unsafe-inline'"], // Allow inline styles for React-generated styles
       imgSrc: ["'self'", "data:", "https://s.gravatar.com", "https://*.gravatar.com", "https://*.auth0.com", "https://cdn.auth0.com", "https://*.wp.com", "https://i0.wp.com", "https://i1.wp.com", "https://i2.wp.com", "https://i3.wp.com", "https://i.ytimg.com"],
-      connectSrc: ["'self'", "https://*.auth0.com", "http://localhost:3080", "ws://localhost:3080"] // Allow connections to Auth0 and chat-copilot webapi (HTTP and WebSocket)
+      connectSrc: ["'self'", "https://*.auth0.com", "http://localhost:3080", "ws://localhost:3080", "http://rag-widget.local", "ws://rag-widget.local"] // Allow connections to Auth0, chat-copilot webapi, and Kubernetes ingress
     }
   }
 }));
@@ -108,6 +125,22 @@ app.use(express.static(path.join(__dirname, '../public')));
 
 // Serve the widget files from the public directory
 app.use('/widget', express.static(path.join(__dirname, '../public/widget')));
+
+// API configuration endpoint
+app.get('/api/config/chat', (req: Request, res: Response) => {
+  // For frontend SignalR connections, use external URL that browser can reach
+  let chatApiUrl;
+  
+  if (process.env.KUBERNETES_SERVICE_HOST) {
+    // In Kubernetes, frontend must connect through external ingress
+    chatApiUrl = 'https://rag-widget.local/chat-copilot';
+  } else {
+    // In development, frontend connects directly to localhost
+    chatApiUrl = 'http://localhost:3080';
+  }
+  
+  res.json({ chatApiUrl });
+});
 
 // API routes
 app.use('/api/auth', authRoutes);

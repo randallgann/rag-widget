@@ -61,6 +61,9 @@ Try the following solutions:
 ## 3. Setting Up Secrets
 
 The application requires multiple secrets to function properly.
+```bash
+bash scripts/set-local-env.sh
+```
 
 ### 3.1 Auth0 Secrets
 
@@ -91,6 +94,7 @@ kubectl apply -f kubernetes/gcp-secrets-with-key.yml
 
 ```bash
 # Set up API keys (primarily YouTube API key)
+export API_KEY=xxxxx
 bash scripts/setup-api-keys.sh
 ```
 
@@ -138,6 +142,8 @@ docker build -t rag-widget-postgres:latest -f database/Dockerfile database
 docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dockerfile /home/rgann/test-landing-page
 
 # Build chat-copilot-webapi image (if you have the repository)
+docker build --build-arg BUILDPLATFORM=linux/amd64 -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot
+
 docker build -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot
 ```
 
@@ -366,3 +372,17 @@ If the ingress controller fails to start:
 - `kubectl get services`
 - `kubectl get ingress`
 - `minikube ip`
+
+### Workflow
+- `minikube start --driver=docker --memory=4096`
+- `minikube addons enable ingress`
+- `kubectl apply -f kubernetes/ingress-updated.yml`
+- `scripts/set-local-env.sh`
+- `scripts/setup-auth0-secrets.sh`
+- `source ./scripts/setup-api-keys.sh`
+- `source ./scripts/prepare-gcp-secret.sh`
+- `kubectl apply -f kubernetes/gcp-secrets-with-key.yml`
+- `eval $(minikube -p minikube docker-env)`
+- `source ./scripts/build-minikube-images.sh`
+
+

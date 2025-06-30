@@ -110,6 +110,9 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: GCP_STORAGE_BUCKET
+        # Chat Copilot WebAPI Configuration (internal cluster communication)
+        - name: KERNEL_API_URL
+          value: "http://chat-copilot-webapi:3080"
         volumeMounts:
         - name: gcp-key-volume
           mountPath: "/var/secrets/google"

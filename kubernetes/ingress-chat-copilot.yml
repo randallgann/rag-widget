@@ -1,0 +1,32 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rag-widget-chat-copilot-ingress
+  annotations:
+    # Rewrite the path to remove /chat-copilot prefix
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    # Force redirect from HTTP to HTTPS
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    # Enable WebSocket support for SignalR
+    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
+    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
+    # Enable WebSocket upgrades
+    nginx.ingress.kubernetes.io/websocket-services: "chat-copilot-webapi"
+spec:
+  rules:
+  - host: rag-widget.local
+    http:
+      paths:
+      # Chat copilot SignalR hub and API with path rewriting
+      - path: /chat-copilot(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: chat-copilot-webapi
+            port:
+              number: 3080
+  # TLS Configuration
+  tls:
+  - hosts:
+    - rag-widget.local
+    secretName: rag-widget-tls-secret

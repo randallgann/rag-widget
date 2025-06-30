@@ -551,7 +551,7 @@ const App: React.FC = () => {
   // Home page component
   const HomePage: React.FC = () => {
     const handleLogin = () => {
-      window.location.href = '/api/auth/login';
+      window.location.href = window.location.origin + '/api/auth/login';
     };
 
     return (
@@ -606,7 +606,7 @@ const App: React.FC = () => {
             onClick={() => {
               clearTokenRefreshTimer();
               fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
-                .then(() => window.location.href = 'http://localhost:3003')
+                .then(() => window.location.href = window.location.origin)
                 .catch(err => console.error('Logout failed:', err));
             }} 
             style={{ textDecoration: 'underline' }}

@@ -3,6 +3,7 @@ import { useParams, Link } from 'react-router-dom';
 import { ChatSession, ChatMessage, ConnectionStatus } from '../../services/chat';
 import { chatService } from '../../services/chat';
 import { useSignalR } from '../../contexts/SignalRContext';
+import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { 
@@ -145,6 +146,11 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     try {
       setLoadingChat(true);
       logger.debug(`Initializing chat session for channel ${channelId}`);
+      
+      // Get chat configuration and set the API URL
+      const config = await configService.getChatConfig();
+      chatService.setApiUrl(config.chatApiUrl);
+      logger.debug(`Chat API URL configured: ${config.chatApiUrl}`);
       
       // Get authentication token
       const accessToken = await getAuthToken();
