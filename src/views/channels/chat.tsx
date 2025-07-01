@@ -352,6 +352,52 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       }
     );
     
+    // Subscribe to message updates (streaming bot responses)
+    const unsubscribeMessageUpdate = subscribe<any>('ReceiveMessageUpdate', 
+      (message) => {
+        logger.debug('Received message update from SignalR:', message);
+        
+        // Only process messages for our chat session
+        if (message.chatId !== chatSession.id) {
+          logger.debug(`Ignoring message update for different chat session (received: ${message.chatId}, current: ${chatSession.id})`);
+          return;
+        }
+        
+        // Update existing message or add new one if it doesn't exist
+        if (message && message.content) {
+          setMessages(prev => {
+            const existingIndex = prev.findIndex(msg => msg.id === message.id);
+            
+            if (existingIndex >= 0) {
+              // Update existing message
+              const updated = [...prev];
+              updated[existingIndex] = {
+                ...updated[existingIndex],
+                content: message.content,
+                timestamp: new Date()
+              };
+              logger.debug('Updated existing message:', updated[existingIndex]);
+              return updated;
+            } else {
+              // Add new message
+              const newMessage: Message = {
+                id: message.id,
+                content: message.content,
+                sender: 'assistant',
+                timestamp: new Date()
+              };
+              logger.debug('Adding new message from update:', newMessage);
+              return [...prev, newMessage];
+            }
+          });
+          
+          setIsTyping(false);
+          setError(null);
+          setTimeout(scrollToBottom, 100);
+        }
+      }
+    );
+
     // Subscribe to bot status events with a proper wrapper function to handle the tuple
     const unsubscribeStatus = subscribe<[string, string]>('ReceiveBotResponseStatus',
       (data) => {
@@ -382,6 +428,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     return () => {
       logger.debug('Cleaning up SignalR subscriptions');
       unsubscribeMessage();
+      unsubscribeMessageUpdate();
       unsubscribeStatus();
     };
   }, [chatSession, subscribe, scrollToBottom]); // Re-subscribe when chat session changes

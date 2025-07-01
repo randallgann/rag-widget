@@ -10,6 +10,27 @@ Each entry should include:
 
 ## Changes
 
+### 2025-06-30 (SignalR Timeout Configuration Fix)
+- **Fixed SignalR Connection Timeout and Reconnection Issues**:
+  - **Root Cause**: Server keep-alive interval (60s) was mismatched with client timeout expectations (60s), causing premature timeouts
+  - **Issue**: Client expected server messages within 60s window, but server only sent keep-alives every 60s, creating timing conflicts
+  - **Solution**: Updated server SignalR configuration in chat-copilot Program.cs:
+    - Changed `KeepAliveInterval` from 60 seconds to 15 seconds (matches client configuration)
+    - Added `ClientTimeoutInterval` of 30 seconds (2x keep-alive for safety margin)
+  - **Files Modified**:
+    - `/home/rgann/chat-copilot/webapi/Program.cs` - Updated SignalR timeout settings
+  - **Result**: SignalR connections now remain stable without constant reconnections
+
+### 2025-06-30 (Qdrant Connection Fix for Kubernetes)
+- **Fixed Chat-Copilot to Qdrant Connection Issue**:
+  - **Root Cause**: chat-copilot-webapi was trying to connect to Qdrant at `localhost:6333` instead of using the Kubernetes service name
+  - **Issue**: Missing `KernelMemory__Services__Qdrant__Endpoint` environment variable in Kubernetes deployment
+  - **Solution**: Added environment variable to chat-copilot-webapi.yml: `http://qdrant:6333`
+  - **Pattern**: Same as previous SignalR fix - internal cluster communication must use Kubernetes service names, not localhost
+  - **Files Modified**:
+    - `kubernetes/chat-copilot-webapi.yml` - Added Qdrant endpoint configuration
+  - **Result**: Chat messages now process successfully without "Connection refused" errors
+
 ### 2025-06-30 (SignalR Kubernetes Connection Issue Fix - COMPLETED)
 - **Successfully Fixed SignalR Connection Issues in Kubernetes**:
   - **Root Cause Identified**: Multiple issues preventing SignalR from working in Kubernetes:
