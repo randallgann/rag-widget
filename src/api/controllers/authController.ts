@@ -222,7 +222,17 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       }
       
       // Redirect to the dashboard with state token
-      const redirectUrl = `${apiServiceUrl}/dashboard?state_token=${stateToken}`;
+      // Handle different URL patterns for localhost vs ingress deployments
+      let redirectUrl: string;
+      if (apiServiceUrl.includes('/api')) {
+        // For ingress deployments where API_SERVICE_URL includes /api path
+        // Strip the /api suffix and append /dashboard
+        const baseUrl = apiServiceUrl.replace(/\/api$/, '');
+        redirectUrl = `${baseUrl}/dashboard?state_token=${stateToken}`;
+      } else {
+        // For localhost/docker-compose deployments
+        redirectUrl = `${apiServiceUrl}/dashboard?state_token=${stateToken}`;
+      }
       logger.info('Redirecting to', { url: redirectUrl });
       res.redirect(redirectUrl);
     });

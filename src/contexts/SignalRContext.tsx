@@ -1,6 +1,7 @@
 import React, { createContext, useContext, useEffect, useRef, useState, useCallback } from 'react';
 import { HubConnection, HubConnectionState } from '@microsoft/signalr';
 import { signalRService, ConnectionStatus } from '../services/chat';
+import { configService } from '../services/configService';
 
 // Define the context type
 interface SignalRContextType {
@@ -260,6 +261,10 @@ export const SignalRProvider: React.FC<SignalRProviderProps> = ({
       
       // Get auth token
       const token = await getAuthToken();
+      
+      // Get chat configuration and set the API URL
+      const config = await configService.getChatConfig();
+      signalRService.setApiUrl(config.chatApiUrl);
       
       // Create connection
       const connection = signalRService.createHubConnection(token);

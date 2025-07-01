@@ -16,14 +16,23 @@ import { ChatSession, ChatMessage } from './types';
  * Service for interacting with the chat-copilot webapi
  */
 class ChatService {
-  private readonly apiBaseUrl: string;
+  private apiBaseUrl: string;
   
   constructor() {
-    // Use the webapi URL from docker-compose
+    // Default URL - will be overridden by setApiUrl
     this.apiBaseUrl = 'http://localhost:3080';
     
     // Log the API base URL for debugging
     console.debug(`ChatService initialized with API base URL: ${this.apiBaseUrl}`);
+  }
+  
+  /**
+   * Set the API URL for chat service
+   * @param apiUrl The base URL for the chat-copilot API
+   */
+  setApiUrl(apiUrl: string): void {
+    this.apiBaseUrl = apiUrl;
+    console.debug(`ChatService API URL updated to: ${this.apiBaseUrl}`);
   }
   
   /**
