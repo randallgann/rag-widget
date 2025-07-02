@@ -1,0 +1,68 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: qdrant-proxy-config
+data:
+  nginx.conf: |
+    server {
+        listen 80;
+        
+        # Handle root redirect
+        location = /qdrant {
+            return 301 /qdrant/;
+        }
+        
+        # Proxy all requests to Qdrant, stripping /qdrant prefix
+        location /qdrant/ {
+            proxy_pass http://qdrant:6333/;
+            proxy_set_header Host $host;
+            proxy_set_header X-Real-IP $remote_addr;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            
+            # Rewrite response HTML to fix asset paths
+            sub_filter_once off;
+            sub_filter_types text/html application/javascript;
+            sub_filter 'href="/' 'href="/qdrant/';
+            sub_filter 'src="/' 'src="/qdrant/';
+            sub_filter '"/dashboard' '"/qdrant/dashboard';
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: qdrant-proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: qdrant-proxy
+  template:
+    metadata:
+      labels:
+        app: qdrant-proxy
+    spec:
+      containers:
+      - name: nginx
+        image: nginx:alpine
+        ports:
+        - containerPort: 80
+        volumeMounts:
+        - name: config
+          mountPath: /etc/nginx/conf.d
+      volumes:
+      - name: config
+        configMap:
+          name: qdrant-proxy-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: qdrant-proxy
+spec:
+  selector:
+    app: qdrant-proxy
+  ports:
+  - port: 80
+    targetPort: 80

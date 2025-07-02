@@ -1,0 +1,27 @@
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: rag-widget-qdrant-ingress
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/rewrite-target: /$2
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    nginx.ingress.kubernetes.io/app-root: /dashboard
+spec:
+  ingressClassName: nginx
+  tls:
+  - hosts:
+    - rag-widget.local
+    secretName: rag-widget-tls
+  rules:
+  - host: rag-widget.local
+    http:
+      paths:
+      - path: /qdrant(/|$)(.*)
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: qdrant
+            port:
+              number: 6333
