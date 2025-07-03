@@ -73,26 +73,72 @@ export async function validateYouTubeChannel(
   customFetch = fetch
 ): Promise<YouTubeChannelListResponse | null> {
   try {
+    console.log(`Starting channel validation for identifier: "${channelIdentifier}"`);
+    
     // Extract clean identifier from URL or handle
     const cleanIdentifier = extractChannelIdentifier(channelIdentifier);
+    console.log(`Extracted clean identifier: "${cleanIdentifier}" from input: "${channelIdentifier}"`);
     
-    // Try direct channel ID lookup first
+    // Check if this is a handle (either starts with @ or was extracted from a @handle URL)
+    const isHandle = channelIdentifier.includes('@') || cleanIdentifier.match(/^[a-zA-Z0-9_-]+$/);
+    
+    // If it looks like a handle, try the handle API first
+    if (isHandle && !cleanIdentifier.startsWith('UC')) {
+      console.log(`Identifier appears to be a handle, trying handle lookup first`);
+      const handleResponse = await fetchChannelByHandle(cleanIdentifier, apiKey, customFetch);
+      if (handleResponse && handleResponse.items && handleResponse.items.length > 0) {
+        console.log(`Handle lookup successful:`, {
+          channelId: handleResponse.items[0].id,
+          channelTitle: handleResponse.items[0].snippet.title,
+          videoCount: handleResponse.items[0].statistics.videoCount,
+          subscriberCount: handleResponse.items[0].statistics.subscriberCount
+        });
+        return handleResponse;
+      }
+    }
+    
+    // Try direct channel ID lookup
+    console.log(`Attempting direct channel ID lookup for: ${cleanIdentifier}`);
     const channelResponse = await fetchChannelById(cleanIdentifier, apiKey, customFetch);
     if (channelResponse && channelResponse.items && channelResponse.items.length > 0) {
+      console.log(`Direct channel ID lookup successful:`, {
+        channelId: channelResponse.items[0].id,
+        channelTitle: channelResponse.items[0].snippet.title,
+        videoCount: channelResponse.items[0].statistics.videoCount,
+        subscriberCount: channelResponse.items[0].statistics.subscriberCount
+      });
       return channelResponse;
     }
 
-    // If direct lookup fails, try searching for the channel
+    // If both handle and ID lookup fail, try searching for the channel as last resort
+    console.log(`Direct lookups failed, attempting search for: ${cleanIdentifier}`);
     const searchResponse = await searchForChannel(cleanIdentifier, apiKey, customFetch);
     if (searchResponse && searchResponse.items && searchResponse.items.length > 0) {
       // Get the first result's channel ID
       const channelId = searchResponse.items[0].id.channelId;
+      console.log(`Search found channel:`, {
+        searchQuery: cleanIdentifier,
+        foundChannelId: channelId,
+        foundChannelTitle: searchResponse.items[0].snippet.title
+      });
+      
       if (channelId) {
         // Look up the full channel details
-        return await fetchChannelById(channelId, apiKey, customFetch);
+        console.log(`Fetching full details for found channel: ${channelId}`);
+        const fullChannelResponse = await fetchChannelById(channelId, apiKey, customFetch);
+        if (fullChannelResponse && fullChannelResponse.items && fullChannelResponse.items.length > 0) {
+          console.log(`Full channel details retrieved:`, {
+            channelId: fullChannelResponse.items[0].id,
+            channelTitle: fullChannelResponse.items[0].snippet.title,
+            videoCount: fullChannelResponse.items[0].statistics.videoCount,
+            subscriberCount: fullChannelResponse.items[0].statistics.subscriberCount
+          });
+        }
+        return fullChannelResponse;
       }
     }
 
+    console.log(`Channel validation failed for identifier: ${channelIdentifier}`);
     return null;
   } catch (error) {
     console.error('Error validating YouTube channel:', error);
@@ -127,6 +173,49 @@ export async function fetchChannelById(
     return data;
   } catch (error) {
     console.error('Error fetching channel by ID:', error);
+    return null;
+  }
+}
+
+/**
+ * Fetches a YouTube channel by handle (e.g., @channelname)
+ * @param handle Channel handle without @ symbol
+ * @param apiKey YouTube API key
+ * @param fetch Optional fetch implementation
+ * @returns Channel data or null if not found
+ */
+export async function fetchChannelByHandle(
+  handle: string,
+  apiKey: string,
+  customFetch = fetch
+): Promise<YouTubeChannelListResponse | null> {
+  try {
+    console.log(`Attempting to fetch channel by handle: @${handle}`);
+    
+    const url = new URL(`${YOUTUBE_API_BASE_URL}/channels`);
+    url.searchParams.append('part', 'snippet,statistics');
+    url.searchParams.append('forHandle', handle);
+    url.searchParams.append('key', apiKey);
+
+    const response = await customFetch(url.toString());
+    if (!response.ok) {
+      console.log(`Handle lookup failed with status ${response.status}`);
+      return null;
+    }
+
+    const data: YouTubeChannelListResponse = await response.json();
+    
+    if (data.items && data.items.length > 0) {
+      console.log(`Handle lookup successful for @${handle}:`, {
+        channelId: data.items[0].id,
+        channelTitle: data.items[0].snippet.title,
+        videoCount: data.items[0].statistics.videoCount
+      });
+    }
+    
+    return data;
+  } catch (error) {
+    console.error('Error fetching channel by handle:', error);
     return null;
   }
 }

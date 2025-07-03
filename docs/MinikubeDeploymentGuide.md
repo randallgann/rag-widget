@@ -174,12 +174,16 @@ kubectl port-forward service/frontend 3003:3003
 
 # For chat-copilot-webapi
 kubectl port-forward service/chat-copilot-webapi 3080:3080
+
+# For PostgreSQL database (e.g., to connect with pgAdmin)
+kubectl port-forward service/postgres 5432:5432
 ```
 
 Then access:
 - Frontend: http://127.0.0.1:3003
 - API Service: http://127.0.0.1:3001
 - Chat Service: http://127.0.0.1:3080
+- PostgreSQL: localhost:5432 (Database: youtube_rag, Username: postgres, Password: postgres)
 
 ## Troubleshooting
 

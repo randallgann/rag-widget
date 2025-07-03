@@ -10,6 +10,70 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-02 (YouTube Channel Resolution Fix - COMPLETED)
+- **Fixed Critical Bug with YouTube Channel Resolution**:
+  - **Issue**: YouTube Search API was returning incorrect channels with similar names instead of the requested channel
+  - **Example**: Searching for "@Mikey-and-Me" returned a different "Mikey and me" channel with only 3 videos
+  - **Root Cause**: The search API is unreliable for channel resolution when similar channel names exist
+  
+- **Solution Implemented**:
+  - **New API Method**: Added `fetchChannelByHandle()` function that uses YouTube's official `forHandle` parameter
+  - **Improved Logic**: Channel validation now tries handle lookup first for @handles before falling back to search
+  - **Better Accuracy**: Handle API provides exact channel matches instead of fuzzy search results
+  
+- **Technical Changes**:
+  - Added comprehensive logging throughout the YouTube API integration for debugging
+  - Modified `validateYouTubeChannel()` to detect and prioritize handle lookups
+  - Added new `fetchChannelByHandle()` function in `src/services/youtube/fetcher.ts`
+  - Enhanced channel resolution logic to use three methods in order: handle lookup, channel ID lookup, then search as last resort
+  
+- **Files Modified**:
+  - `src/services/youtube/fetcher.ts` - Added handle lookup function and improved validation logic
+  - `src/services/youtube/videoFetcher.ts` - Added detailed logging for API responses
+  - `src/services/youtube/channelService.ts` - Added logging for video fetching process
+  
+- **Result**: Channels are now correctly resolved, returning all videos from the requested channel instead of videos from similar channels
+
+### 2025-07-02 (Channel Deletion Implementation - COMPLETED)
+- **Implemented Complete Channel Deletion Functionality**:
+  - **Feature**: Added full channel deletion with cleanup of all associated resources
+  - **Implementation Details**:
+    - **Database**: Leveraged existing CASCADE DELETE constraints for automatic cleanup of videos and widgets
+    - **Service Layer**: Implemented `deleteChannel` method in `ChannelService` with resource cleanup
+    - **External Resource Cleanup**: Added cleanup for kernel resources and Qdrant collections
+    - **Controller**: Updated `deleteChannel` controller with proper validation and error handling
+    - **Frontend**: Enhanced both `/channels` and `/dashboard` pages with improved deletion UX
+  
+- **Key Features Implemented**:
+  - **Security**: Ownership verification ensures users can only delete their own channels
+  - **Reliability**: Graceful handling of external service failures (continues deletion even if kernel/Qdrant cleanup fails)
+  - **User Experience**: Loading states, confirmation dialogs, success/error messages with auto-dismiss
+  - **Data Integrity**: CASCADE DELETE ensures no orphaned database records
+  
+- **Files Modified**:
+  - `src/services/youtube/channelService.ts` - Added `deleteChannel` method with external resource cleanup
+  - `src/api/controllers/channelController.ts` - Implemented full delete controller functionality
+  - `src/views/channels/index.tsx` - Enhanced delete button with loading states and error handling
+  - `src/views/dashboard/index.tsx` - Added same delete functionality to dashboard page
+  
+- **External Resource Cleanup**:
+  - **Kernel Resources**: Deletes conversations, chat sessions, and uploaded documents from Chat Copilot WebAPI
+  - **Qdrant Collections**: Removes vector database collections associated with the channel
+  - **Graceful Degradation**: Logs failures but continues with database deletion to ensure data consistency
+  
+- **User Interface Enhancements**:
+  - Detailed confirmation dialog warning about permanent data loss
+  - Loading spinner and disabled state during deletion
+  - Success/error messages with auto-dismiss after 5 seconds
+  - Real-time stats updates on dashboard after deletion
+  
+- **Testing and Deployment**:
+  - Successfully built and tested in Minikube environment
+  - TypeScript compilation successful with no errors
+  - Deployed updated Docker image to Minikube cluster
+  
+- **Result**: Users can now fully delete channels with all associated data, providing proper data management capabilities
+
 ### 2025-06-30 (SignalR Timeout Configuration Fix)
 - **Fixed SignalR Connection Timeout and Reconnection Issues**:
   - **Root Cause**: Server keep-alive interval (60s) was mismatched with client timeout expectations (60s), causing premature timeouts

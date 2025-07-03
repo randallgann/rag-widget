@@ -329,11 +329,55 @@ export const updateChannel = (req: Request, res: Response) => {
  * Delete a channel
  * @route DELETE /api/channels/:id
  */
-export const deleteChannel = (req: Request, res: Response) => {
-  res.status(200).json({
-    status: 'success',
-    message: 'Delete channel to be implemented'
-  });
+export const deleteChannel = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { id } = req.params;
+    
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    logger.info(`Delete channel request`, { channelId: id, userId: req.user.userId });
+
+    // Validate channel ID format
+    if (!id || !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid channel ID format'
+      });
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Import service dynamically to avoid circular dependencies
+    const { ChannelService } = await import('../../services/youtube/channelService');
+    const channelService = new ChannelService();
+
+    // Perform deletion
+    await channelService.deleteChannel(id, user.id);
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Channel and all associated resources deleted successfully'
+    });
+  } catch (error: any) {
+    logger.error('Error deleting channel', error);
+
+    if (error.message === 'Channel not found or unauthorized') {
+      return res.status(404).json({
+        status: 'error',
+        message: 'Channel not found or you do not have permission to delete it'
+      });
+    }
+
+    // Pass to error handler middleware
+    next(error);
+  }
 };
 
 /**

@@ -40,6 +40,22 @@ export async function fetchChannelVideos(
     }
 
     const data: YouTubeSearchListResponse = await response.json();
+    
+    // Debug logging for YouTube Search API response
+    console.log(`YouTube Search API Response for channel ${channelId}:`, {
+      totalResults: data.pageInfo?.totalResults || 0,
+      resultsPerPage: data.pageInfo?.resultsPerPage || 0,
+      itemsReturned: data.items?.length || 0,
+      nextPageToken: data.nextPageToken || 'none',
+      firstVideoSample: data.items?.[0] ? {
+        videoId: data.items[0].id.videoId,
+        title: data.items[0].snippet.title,
+        channelId: data.items[0].snippet.channelId,
+        channelTitle: data.items[0].snippet.channelTitle,
+        publishedAt: data.items[0].snippet.publishedAt
+      } : 'no videos found'
+    });
+    
     return data;
   } catch (error) {
     console.error('Error fetching channel videos:', error);
@@ -103,6 +119,23 @@ export async function fetchVideoDetails(
       
       if (batchData.items && batchData.items.length > 0) {
         console.log(`Received ${batchData.items.length} videos in batch ${i+1}`);
+        
+        // Debug logging for video details API response
+        console.log(`Video Details API Response - Batch ${i+1}:`, {
+          batchVideoIds: batch,
+          returnedCount: batchData.items.length,
+          expectedCount: batch.length,
+          sampleVideo: batchData.items[0] ? {
+            videoId: batchData.items[0].id,
+            title: batchData.items[0].snippet.title,
+            channelId: batchData.items[0].snippet.channelId,
+            channelTitle: batchData.items[0].snippet.channelTitle,
+            publishedAt: batchData.items[0].snippet.publishedAt,
+            duration: batchData.items[0].contentDetails.duration,
+            viewCount: batchData.items[0].statistics?.viewCount || 'unavailable'
+          } : 'no video data'
+        });
+        
         allResults.items = [...allResults.items, ...batchData.items];
         allResults.pageInfo.totalResults += batchData.items.length;
       }
