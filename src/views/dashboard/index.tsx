@@ -32,7 +32,9 @@ import {
   VideoCameraIcon,
   ArrowRightIcon,
   DocumentTextIcon,
-  CodeBracketIcon
+  CodeBracketIcon,
+  TrashIcon,
+  ArrowPathIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -201,6 +203,9 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [isChannelModalOpen, setIsChannelModalOpen] = useState(false);
+  const [deletingChannelId, setDeletingChannelId] = useState<string | null>(null);
+  const [successMessage, setSuccessMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
   // Create a simple logger for the dashboard
   const dashboardLogger = {
@@ -471,6 +476,53 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
     setIsChannelModalOpen(true);
   };
 
+  // Function to delete a channel
+  const handleDeleteChannel = async (channelId: string) => {
+    if (!confirm('Are you sure you want to delete this channel? This will permanently delete all associated videos, widgets, and chat history. This action cannot be undone.')) {
+      return;
+    }
+    
+    // Show loading state
+    setDeletingChannelId(channelId);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+    
+    try {
+      dashboardLogger.debug(`Deleting channel ${channelId}`);
+      
+      const response = await authenticatedFetch(`/api/channels/${channelId}`, {
+        method: 'DELETE'
+      });
+      
+      const data = await response.json();
+      
+      if (!response.ok) {
+        throw new Error(data.message || `Failed to delete channel: ${response.status} ${response.statusText}`);
+      }
+      
+      // Remove the deleted channel from state
+      setChannels(channels.filter(channel => channel.id !== channelId));
+      
+      // Update stats
+      if (stats) {
+        setStats({
+          ...stats,
+          channelCount: Math.max(0, (stats.channelCount || 0) - 1)
+        });
+      }
+      
+      // Show success message
+      setSuccessMessage('Channel deleted successfully');
+      setTimeout(() => setSuccessMessage(null), 5000);
+    } catch (error: any) {
+      dashboardLogger.error(`Error deleting channel ${channelId}`, error);
+      setErrorMessage(error.message || 'Failed to delete channel. Please try again.');
+      setTimeout(() => setErrorMessage(null), 5000);
+    } finally {
+      setDeletingChannelId(null);
+    }
+  };
+
   return (
     <SidebarLayout
       sidebar={
@@ -562,6 +614,32 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         </Navbar>
       }
     >
+      {/* Success Message */}
+      {successMessage && (
+        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
+          <Text className="text-green-800">{successMessage}</Text>
+          <button 
+            onClick={() => setSuccessMessage(null)}
+            className="text-green-600 hover:text-green-800"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Error Message */}
+      {errorMessage && (
+        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between">
+          <Text className="text-red-800">{errorMessage}</Text>
+          <button 
+            onClick={() => setErrorMessage(null)}
+            className="text-red-600 hover:text-red-800"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Welcome Section */}
       <div className="mb-8">
         <Heading level={2} className="mb-2">Welcome, {user.name || 'User'}</Heading>
@@ -673,7 +751,23 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
                           <Button>Manage</Button>
                         </Link>
                         <Button href={`/channels/${channel.id}/edit`}>Edit</Button>
-                        <Button color="red">Delete</Button>
+                        <Button 
+                          color="red"
+                          onClick={() => handleDeleteChannel(channel.id)}
+                          disabled={deletingChannelId === channel.id}
+                        >
+                          {deletingChannelId === channel.id ? (
+                            <>
+                              <ArrowPathIcon className="w-4 h-4 mr-1 animate-spin" />
+                              Deleting...
+                            </>
+                          ) : (
+                            <>
+                              <TrashIcon className="w-4 h-4 mr-1" />
+                              Delete
+                            </>
+                          )}
+                        </Button>
                       </div>
                     </div>
                   </li>

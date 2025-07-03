@@ -1,5 +1,6 @@
 import Channel from '../../db/models/Channel';
 import Video, { VideoCreationAttributes } from '../../db/models/Video';
+import Widget from '../../db/models/Widget';
 import { 
   fetchChannelVideos, 
   fetchVideoDetails,
@@ -7,6 +8,8 @@ import {
 } from './videoFetcher';
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
+import { kernelService } from '../kernel/kernelService';
+import { Op } from 'sequelize';
 
 /**
  * Interface for channel details from YouTube API validation
@@ -308,8 +311,14 @@ export class ChannelService {
     try {
       let videoIds: string[] = [];
       let nextPageToken: string | undefined;
+      let pageCount = 0;
+      
+      logger.info(`Starting video fetch for channel: ${channelId}`);
       
       do {
+        pageCount++;
+        logger.info(`Fetching page ${pageCount} for channel ${channelId} (maxResults: ${maxResults}, pageToken: ${nextPageToken || 'none'})`);
+        
         // Fetch a page of videos
         const searchResponse = await fetchChannelVideos(
           channelId,
@@ -319,18 +328,31 @@ export class ChannelService {
         );
         
         if (!searchResponse || !searchResponse.items) {
+          logger.warn(`No search response or items for channel ${channelId} on page ${pageCount}`);
           break;
         }
         
         // Extract video IDs from this page
         const pageVideoIds =  extractVideoIdsFromSearchResults(searchResponse);
+        logger.info(`Page ${pageCount} returned ${pageVideoIds.length} video IDs for channel ${channelId}`);
+        
+        if (pageVideoIds.length > 0) {
+          logger.info(`Sample video IDs from page ${pageCount}:`, pageVideoIds.slice(0, 3));
+        }
+        
         videoIds = [...videoIds, ...pageVideoIds];
         
         // Check if there are more pages
         nextPageToken = searchResponse.nextPageToken;
+        
+        if (nextPageToken) {
+          logger.info(`More pages available for channel ${channelId}, continuing with token: ${nextPageToken}`);
+        } else {
+          logger.info(`No more pages for channel ${channelId}, stopping pagination`);
+        }
       } while (nextPageToken);
       
-      logger.info(`Fetched ${videoIds.length} video IDs for channel ${channelId}`);
+      logger.info(`Completed video fetch for channel ${channelId}: ${videoIds.length} total video IDs across ${pageCount} pages`);
       return videoIds;
     } catch (error: any) {
       logger.error('Error fetching all video IDs for channel', {
@@ -358,6 +380,234 @@ export class ChannelService {
         channelId
       });
       // Don't rethrow - this is a non-critical error
+    }
+  }
+
+  /**
+   * Deletes a channel and all associated resources
+   * 
+   * @param channelId - ID of the channel to delete
+   * @param userId - ID of the user who owns the channel
+   * @throws Error if channel not found or unauthorized
+   */
+  async deleteChannel(channelId: string, userId: string): Promise<void> {
+    logger.info(`Starting channel deletion`, { channelId, userId });
+
+    try {
+      // Step 1: Verify channel ownership
+      const channel = await Channel.findOne({
+        where: {
+          id: channelId,
+          userId: userId
+        }
+      });
+
+      if (!channel) {
+        throw new Error('Channel not found or unauthorized');
+      }
+
+      // Step 2: Clean up external resources before database deletion
+      
+      // 2a. Clean up kernel resources if they exist
+      if (channel.kernelStatus === 'created') {
+        try {
+          logger.info(`Cleaning up kernel resources for channel ${channelId}`);
+          await this.cleanupKernelResources(channelId);
+        } catch (error) {
+          logger.error(`Failed to cleanup kernel resources for channel ${channelId}`, error);
+          // Continue with deletion even if kernel cleanup fails
+        }
+      }
+
+      // 2b. Clean up Qdrant collection if it exists
+      if (channel.qdrantCollectionStatus === 'created') {
+        try {
+          logger.info(`Cleaning up Qdrant collection for channel ${channelId}`);
+          await this.cleanupQdrantCollection(channelId);
+        } catch (error) {
+          logger.error(`Failed to cleanup Qdrant collection for channel ${channelId}`, error);
+          // Continue with deletion even if Qdrant cleanup fails
+        }
+      }
+
+      // Step 3: Delete channel from database (cascade will handle videos and widgets)
+      await channel.destroy();
+
+      logger.info(`Successfully deleted channel ${channelId}`);
+    } catch (error) {
+      logger.error(`Failed to delete channel ${channelId}`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Helper function to cleanup kernel resources
+   * 
+   * @param channelId - ID of the channel (used as context ID)
+   */
+  private async cleanupKernelResources(channelId: string): Promise<void> {
+    try {
+      // Delete conversation/kernel from Chat Copilot
+      await this.deleteConversation(channelId);
+      
+      // Delete any associated chat sessions
+      await this.deleteChatSessions(channelId);
+      
+      // Delete any uploaded documents
+      await this.deleteDocuments(channelId);
+    } catch (error) {
+      logger.error(`Error cleaning up kernel resources for channel ${channelId}`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Delete a conversation/kernel
+   * 
+   * @param channelId - ID of the channel (used as context ID)
+   */
+  private async deleteConversation(channelId: string): Promise<void> {
+    const apiUrl = process.env.KERNEL_API_URL || 'http://chat-copilot-webapi:3080';
+    
+    try {
+      const token = await kernelService.getAuthToken();
+      
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
+      const response = await fetch(`${apiUrl}/chats/${channelId}`, {
+        method: 'DELETE',
+        headers,
+      });
+
+      if (!response.ok && response.status !== 404) {
+        throw new Error(`Failed to delete conversation: ${response.statusText}`);
+      }
+    } catch (error) {
+      logger.error(`Failed to delete conversation for channel ${channelId}`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Delete chat sessions associated with a conversation
+   * 
+   * @param channelId - ID of the channel (used as context ID)
+   */
+  private async deleteChatSessions(channelId: string): Promise<void> {
+    const apiUrl = process.env.KERNEL_API_URL || 'http://chat-copilot-webapi:3080';
+    
+    try {
+      const token = await kernelService.getAuthToken();
+      
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
+      // Get all chat sessions for the conversation
+      const sessionsResponse = await fetch(`${apiUrl}/chats?contextId=${channelId}`, {
+        headers,
+      });
+
+      if (!sessionsResponse.ok) {
+        logger.warn(`No chat sessions found for channel ${channelId}`);
+        return;
+      }
+
+      const sessions = await sessionsResponse.json();
+      
+      // Delete each session
+      for (const session of sessions) {
+        await fetch(`${apiUrl}/chats/${session.id}`, {
+          method: 'DELETE',
+          headers,
+        });
+      }
+    } catch (error) {
+      logger.error(`Failed to delete chat sessions for channel ${channelId}`, error);
+      // Don't throw - this is not critical
+    }
+  }
+
+  /**
+   * Delete documents associated with a conversation
+   * 
+   * @param channelId - ID of the channel (used as context ID)
+   */
+  private async deleteDocuments(channelId: string): Promise<void> {
+    const apiUrl = process.env.KERNEL_API_URL || 'http://chat-copilot-webapi:3080';
+    
+    try {
+      const token = await kernelService.getAuthToken();
+      
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
+      const response = await fetch(`${apiUrl}/chats/${channelId}/documents`, {
+        method: 'DELETE',
+        headers,
+      });
+
+      if (!response.ok && response.status !== 404) {
+        logger.warn(`Failed to delete documents for channel ${channelId}`);
+      }
+    } catch (error) {
+      logger.error(`Failed to delete documents for channel ${channelId}`, error);
+      // Don't throw - this is not critical
+    }
+  }
+
+  /**
+   * Helper function to cleanup Qdrant collection
+   * 
+   * @param channelId - ID of the channel
+   */
+  private async cleanupQdrantCollection(channelId: string): Promise<void> {
+    // Since we don't have a direct Qdrant client in this codebase,
+    // we'll make a request to the kernel service to handle this
+    const apiUrl = process.env.KERNEL_API_URL || 'http://chat-copilot-webapi:3080';
+    
+    try {
+      const token = await kernelService.getAuthToken();
+      
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      }
+
+      // The kernel service should handle Qdrant collection deletion
+      // This endpoint might need to be implemented in the kernel service
+      const collectionName = `channel_${channelId}`;
+      const response = await fetch(`${apiUrl}/api/qdrant/collections/${collectionName}`, {
+        method: 'DELETE',
+        headers,
+      });
+
+      if (!response.ok && response.status !== 404) {
+        logger.warn(`Failed to delete Qdrant collection for channel ${channelId}`);
+      }
+      
+      logger.info(`Deleted Qdrant collection ${collectionName}`);
+    } catch (error) {
+      logger.error(`Error cleaning up Qdrant collection for channel ${channelId}`, error);
+      // Don't throw - this is not critical
     }
   }
 }
