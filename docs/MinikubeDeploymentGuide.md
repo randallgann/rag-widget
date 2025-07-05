@@ -177,13 +177,34 @@ kubectl port-forward service/chat-copilot-webapi 3080:3080
 
 # For PostgreSQL database (e.g., to connect with pgAdmin)
 kubectl port-forward service/postgres 5432:5432
+
+# For Qdrant vector database dashboard
+kubectl port-forward service/qdrant 6333:6333
 ```
 
 Then access:
 - Frontend: http://127.0.0.1:3003
 - API Service: http://127.0.0.1:3001
 - Chat Service: http://127.0.0.1:3080
-- PostgreSQL: localhost:5432 (Database: youtube_rag, Username: postgres, Password: postgres)
+- PostgreSQL: localhost:5432 (Database: rag_widget, Username: rag_user, Password: check secrets)
+- Qdrant Dashboard: http://localhost:6333/dashboard
+
+### Connecting pgAdmin to PostgreSQL
+
+After running the PostgreSQL port-forward command above:
+
+1. Open pgAdmin and create a new server connection
+2. Use these connection details:
+   - **Host**: `localhost`
+   - **Port**: `5432`
+   - **Database**: `rag_widget`
+   - **Username**: `rag_user`
+   - **Password**: (retrieve from Kubernetes secret)
+
+To get the PostgreSQL password:
+```bash
+kubectl get secret postgres-secret -o jsonpath='{.data.POSTGRES_PASSWORD}' | base64 -d
+```
 
 ## Troubleshooting
 

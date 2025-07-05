@@ -102,6 +102,9 @@ class KernelStatusMonitor {
           await channel.update({
             kernelLastUpdated: new Date()
           });
+          
+          // Also check and update Qdrant collection status
+          await kernelService.checkQdrantCollectionStatus(channel, authToken);
         }
       } catch (error) {
         logger.error(`Error verifying kernel for channel ${channel.id}:`, error);
@@ -149,6 +152,9 @@ class KernelStatusMonitor {
             kernelError: null
           });
           logger.info(`Updated channel ${channel.id} with created kernel status`);
+          
+          // Also check and update Qdrant collection status
+          await kernelService.checkQdrantCollectionStatus(channel, authToken);
         } else if (channel.kernelStatus === 'creating' && 
                   channel.kernelLastUpdated && 
                   Date.now() - channel.kernelLastUpdated.getTime() > 300000) {

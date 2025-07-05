@@ -11,6 +11,12 @@ import { tokenService } from '../auth/tokenService';
     },
     error: (message: string, data?: any) => {
       console.error(`[KERNEL ERROR] ${message}`, data || '');
+    },
+    warn: (message: string, data?: any) => {
+      console.warn(`[KERNEL WARN] ${message}`, data || '');
+    },
+    info: (message: string, data?: any) => {
+      console.log(`[KERNEL INFO] ${message}`, data || '');
     }
   };
 
@@ -323,10 +329,16 @@ class KernelService {
       });
       
       if (!response.ok) {
-        throw new Error(`Failed to release kernel: ${response.status} ${response.statusText}`);
+        const errorText = await response.text();
+        logger.error(`Failed to release kernel: ${response.status} ${response.statusText} - ${errorText}`);
+        throw new Error(`Failed to release kernel: ${response.status} ${response.statusText} - ${errorText}`);
       }
       
-      logger.debug(`Successfully released kernel for channel ${channelId}`);
+      logger.debug(`Successfully released kernel for channel ${channelId} (userId: ${channel.userId})`);
+      
+      // Don't verify by calling getKernelInfo - it will recreate the kernel!
+      // The chat-copilot service auto-creates kernels when you query for them
+      
       return true;
     } catch (error) {
       logger.error(`Error releasing kernel for channel ${channelId}:`, error);
@@ -340,25 +352,37 @@ class KernelService {
    * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
    */
   async checkQdrantCollectionStatus(channel: Channel, authToken?: string): Promise<void> {
-    // This would be implemented as part of a webhook or polling mechanism
-    // For now, this is a placeholder for future implementation
-    logger.debug(`Checking Qdrant collection status for channel ${channel.id}`);
-    
-    // In a real implementation, this would call an API endpoint to check status
-    // or process webhook notifications from the kernel service
-    
-    // Example of how it might be implemented with token:
-    /*
     try {
-      // Get auth token if not provided
-      const token = authToken || await this.getAuthToken();
+      logger.debug(`Checking Qdrant collection status for channel ${channel.id}`);
       
-      // Make API call with token
-      // ...
+      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-default
+      const collectionName = `cc-${channel.userId}-${channel.id}-default`;
+      
+      // Check if collection exists in Qdrant
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`);
+      
+      if (response.ok) {
+        // Collection exists, update status if not already marked as created
+        if (channel.qdrantCollectionStatus !== 'created') {
+          await channel.update({
+            qdrantCollectionStatus: 'created',
+            qdrantCollectionCreatedAt: new Date(),
+            qdrantCollectionLastUpdated: new Date(),
+            qdrantCollectionError: null
+          });
+          logger.info(`Updated channel ${channel.id} - Qdrant collection found and status set to created`);
+        }
+      } else if (response.status === 404) {
+        // Collection doesn't exist yet
+        logger.debug(`Qdrant collection not yet created for channel ${channel.id}: ${collectionName}`);
+      } else {
+        // Some other error
+        logger.warn(`Error checking Qdrant collection for channel ${channel.id}: ${response.status} ${response.statusText}`);
+      }
     } catch (error) {
       logger.error(`Error checking Qdrant collection status for channel ${channel.id}:`, error);
     }
-    */
   }
   
   /**

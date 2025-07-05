@@ -10,6 +10,86 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-05 (Qdrant Collection Management Fixes - COMPLETED)
+- **Fixed Qdrant Collection Deletion and Status Tracking Issues**:
+  - **Issue 1**: Qdrant collections were not being deleted when channels were deleted
+  - **Issue 2**: Collection status tracking was not working - `qdrantCollectionStatus` remained unset
+  - **Root Causes**: 
+    - Collection cleanup used wrong naming pattern (`channel_{channelId}` vs actual `cc-{userId}-{channelId}-default`)
+    - No mechanism to detect and update collection creation status in database
+    - Chat-copilot creates collections automatically but doesn't notify our application
+  
+- **Solutions Implemented**:
+  - **Fixed Collection Deletion**: Updated `cleanupQdrantCollection()` method to use correct naming pattern
+  - **Direct Qdrant API**: Changed to delete collections directly from Qdrant instead of through chat-copilot
+  - **Status Monitoring**: Added collection status checking to kernel status monitor
+  - **Automatic Detection**: Implemented `checkQdrantCollectionStatus()` to detect existing collections
+  
+- **Technical Changes**:
+  - Modified `cleanupQdrantCollection()` in `channelService.ts` with correct collection naming
+  - Implemented `checkQdrantCollectionStatus()` in `kernelService.ts` 
+  - Added collection status checking to `kernelStatusMonitor.ts`
+  - Added proper logging for collection operations
+  
+- **Files Modified**:
+  - `src/services/youtube/channelService.ts` - Fixed collection cleanup with correct naming
+  - `src/services/kernel/kernelService.ts` - Added collection status checking method
+  - `src/services/kernel/kernelStatusMonitor.ts` - Added collection monitoring to regular checks
+  
+- **Result**: Collections are now properly deleted when channels are deleted, and collection status is accurately tracked
+
+### 2025-07-05 (Qdrant Service Conflict Resolution - COMPLETED)
+- **Fixed Qdrant Collection Visibility Issue**:
+  - **Issue**: Collections were being created successfully but not visible in Qdrant dashboard
+  - **Root Cause**: 
+    - Local Docker Qdrant container was running independently on port 6333
+    - Application was correctly creating collections in Kubernetes Qdrant service
+    - Dashboard access at `localhost:6333` was connecting to the local Docker instance instead of Kubernetes
+    - This created the illusion that collections weren't being created when they actually were
+  
+- **Discovery Process**:
+  - Qdrant logs showed successful collection creation with 200 responses
+  - Collections existed on disk in Kubernetes storage but API showed empty results
+  - Investigation revealed Docker proxy processes on port 6333
+  - Found local Docker container named "qdrant" running for 2+ weeks
+  
+- **Solution Implemented**:
+  - **Stopped Local Container**: `docker stop qdrant && docker rm qdrant`
+  - **Verified Removal**: Ensured no automatic restart mechanisms
+  - **Cleaned Kubernetes Storage**: Reset Qdrant PVC to ensure fresh state
+  - **Restored Original Config**: Reverted to `qdrant:latest` image and original settings
+  
+- **Technical Changes**:
+  - Removed conflicting local Docker Qdrant container
+  - No code changes were needed - issue was environmental
+  
+- **Result**: Qdrant collections are now properly visible in dashboard when created
+- **Future Prevention**: Always check for local Docker conflicts when debugging service issues
+
+### 2025-07-05 (Kernel Cleanup Fix - COMPLETED)
+- **Fixed Kernel Persistence Issue After Channel Deletion**:
+  - **Issue**: Kernels were not being removed from chat-copilot service when channels were deleted
+  - **Root Cause**: 
+    - Attempting to delete non-existent chat conversations was causing 500 errors
+    - Verification check using `getKernelInfo` was auto-creating kernels immediately after deletion
+    - Chat-copilot's `GetUserKernelAsync` automatically creates kernels when queried if they don't exist
+  
+- **Solution Implemented**:
+  - **Simplified Cleanup**: Removed attempts to delete non-existent chat conversations/sessions
+  - **Fixed Verification**: Removed the `getKernelInfo` verification check that was recreating kernels
+  - **Proper Release**: Now only calls `kernelService.releaseKernel()` which correctly removes the kernel
+  
+- **Technical Changes**:
+  - Modified `cleanupKernelResources()` in `channelService.ts` to only release kernels
+  - Removed problematic verification check in `kernelService.releaseKernel()`
+  - Added comments explaining why we don't verify kernel deletion
+  
+- **Files Modified**:
+  - `src/services/youtube/channelService.ts` - Simplified kernel cleanup logic
+  - `src/services/kernel/kernelService.ts` - Removed auto-creating verification check
+  
+- **Result**: Kernels are now properly removed from chat-copilot when channels are deleted
+
 ### 2025-07-02 (YouTube Channel Resolution Fix - COMPLETED)
 - **Fixed Critical Bug with YouTube Channel Resolution**:
   - **Issue**: YouTube Search API was returning incorrect channels with similar names instead of the requested channel

@@ -27,6 +27,8 @@ spec:
           value: "rag-widget"
         - name: KernelMemory__Services__Qdrant__Endpoint
           value: "http://qdrant:6333"
+        - name: ASPNETCORE_PATHBASE
+          value: "/chat-copilot"
         # Don't need to set GOOGLE_APPLICATION_CREDENTIALS as the app uses a default path
         # Instead, mount the secret at the expected path
         volumeMounts:

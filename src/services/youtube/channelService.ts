@@ -447,17 +447,19 @@ export class ChannelService {
    */
   private async cleanupKernelResources(channelId: string): Promise<void> {
     try {
-      // Delete conversation/kernel from Chat Copilot
-      await this.deleteConversation(channelId);
+      // Just release the kernel - no need to delete conversations/chats that don't exist
+      const released = await kernelService.releaseKernel(channelId);
+      if (!released) {
+        logger.warn(`Failed to release kernel for channel ${channelId}, but continuing with deletion`);
+      }
       
-      // Delete any associated chat sessions
-      await this.deleteChatSessions(channelId);
-      
-      // Delete any uploaded documents
-      await this.deleteDocuments(channelId);
+      // Note: We're not deleting conversations/sessions/documents because:
+      // 1. We never create actual chat conversations in chat-copilot
+      // 2. We only create kernels with contextId = channelId
+      // 3. Trying to delete non-existent chats causes 500 errors
     } catch (error) {
       logger.error(`Error cleaning up kernel resources for channel ${channelId}`, error);
-      throw error;
+      // Don't throw - continue with channel deletion even if kernel cleanup fails
     }
   }
 
@@ -577,37 +579,33 @@ export class ChannelService {
    * @param channelId - ID of the channel
    */
   private async cleanupQdrantCollection(channelId: string): Promise<void> {
-    // Since we don't have a direct Qdrant client in this codebase,
-    // we'll make a request to the kernel service to handle this
-    const apiUrl = process.env.KERNEL_API_URL || 'http://chat-copilot-webapi:3080';
-    
     try {
-      const token = await kernelService.getAuthToken();
-      
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
-      
-      if (token !== '') {
-        headers['Authorization'] = `Bearer ${token}`;
+      // Look up the channel to get its userId for the collection name
+      const channel = await Channel.findByPk(channelId);
+      if (!channel) {
+        logger.error(`Channel not found for Qdrant cleanup: ${channelId}`);
+        return;
       }
 
-      // The kernel service should handle Qdrant collection deletion
-      // This endpoint might need to be implemented in the kernel service
-      const collectionName = `channel_${channelId}`;
-      const response = await fetch(`${apiUrl}/api/qdrant/collections/${collectionName}`, {
+      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-default
+      const collectionName = `cc-${channel.userId}-${channelId}-default`;
+      
+      // Delete directly from Qdrant instead of relying on chat-copilot API
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
         method: 'DELETE',
-        headers,
       });
 
-      if (!response.ok && response.status !== 404) {
-        logger.warn(`Failed to delete Qdrant collection for channel ${channelId}`);
+      if (response.ok) {
+        logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
+      } else if (response.status === 404) {
+        logger.debug(`Qdrant collection not found (already deleted): ${collectionName}`);
+      } else {
+        logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
       }
-      
-      logger.info(`Deleted Qdrant collection ${collectionName}`);
     } catch (error) {
       logger.error(`Error cleaning up Qdrant collection for channel ${channelId}`, error);
-      // Don't throw - this is not critical
+      // Don't throw - this is not critical for channel deletion
     }
   }
 }
