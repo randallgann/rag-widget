@@ -1,5 +1,84 @@
 # CLAUDE.md - Development Guide
 
+## YouTube Video Transcription Service Architecture
+
+### Overview
+The transcription service is the 6th microservice in our Kubernetes cluster, handling YouTube video downloads and transcription using Replicate's Whisper API.
+
+### Service Components & Flow
+
+#### 1. API Service (Port 3001)
+- **Initiates Processing**: Publishes video processing requests to Pub/Sub
+- **Receives Status Updates**: Subscribes to progress updates via `videoProcStatusSubscriber`
+- **Updates Database**: Persists processing status in PostgreSQL
+- **Broadcasts to Frontend**: Sends real-time updates via WebSocket
+
+#### 2. YouTube Video Transcriptor Service
+- **Container**: `youtube-video-transcriptor:optimized` (971MB)
+- **Main Script**: `/app/cloud-vm-processor.py`
+- **Listens to**: `video-processing-requests` subscription
+- **Processing Steps**:
+  1. Downloads YouTube video using `yt-dlp-aduio-processor-v1.py`
+  2. Extracts audio and splits into 5-minute chunks
+  3. Uploads chunks to GCS bucket
+  4. Sends chunks to Replicate Whisper API for transcription
+  5. Combines results and uploads to output bucket
+  6. Publishes progress updates throughout
+
+#### 3. GCP Resources
+
+**Pub/Sub Topics & Subscriptions**:
+- `video-processing-requests` → `video-processing-requests-sub` (job queue)
+- `video-processing-progress` → `video-processing-progress-sub` (status updates)
+- `video-processing-results` → `video-processing-results-sub` (completion notifications)
+
+**Cloud Storage Buckets**:
+- `rag-widget-audio-chunks`: Temporary audio chunk storage
+- `rag-widget-transcription-outputs`: Final transcription results
+- `rag-widget-processing-logs`: Service logs
+
+**Service Account**: `pub-sub-publisher@rag-widget.iam.gserviceaccount.com`
+
+#### 4. Message Flow Diagram
+```
+User clicks "Process" → API Service → Pub/Sub Topic → Transcriptor Service
+                           ↑                               ↓
+                      WebSocket ← Status Updates ← Progress Topic
+                           ↑                               ↓
+                      Database ← videoProcStatusSubscriber ←
+```
+
+### Key Configuration
+
+**Environment Variables (API Service)**:
+- `GCP_PUBSUB_STATUS_TOPIC`: Points to `video-processing-progress`
+- `GCP_PUBSUB_TOPIC`: Points to `video-processing-requests`
+
+**Environment Variables (Transcriptor)**:
+- `MAX_MESSAGES`: 10 (concurrent message processing)
+- `TMPDIR`: /tmp/transcription (writable temp directory)
+- `AUDIO_CHUNKS_BUCKET`: rag-widget-audio-chunks
+- `DEFAULT_MODEL_TYPE`: openai or fast (Whisper model selection)
+
+**Kubernetes Resources**:
+- Deployment: `youtube-video-transcriptor`
+- HPA: Scales 1-10 replicas based on CPU
+- Service Account: `transcription-sa`
+- ConfigMap: `gcp-config` (shared configuration)
+
+### Troubleshooting
+
+**Common Issues**:
+1. **"No usable temporary directory"**: Ensure TMPDIR env var is set
+2. **"Bucket does not exist"**: Check AUDIO_CHUNKS_BUCKET in ConfigMap
+3. **"Division by zero"**: MAX_MESSAGES must be > 0
+4. **"Status not updating"**: Verify GCP_PUBSUB_STATUS_TOPIC is set in API service
+
+**Monitoring**:
+- Check logs: `kubectl logs -l app=youtube-video-transcriptor`
+- View status: `kubectl get pods | grep transcriptor`
+- Debug messages: Enable LOG_LEVEL=DEBUG
+
 ## Project Commands
 - Build: `npm run build`
 - Development: `npm run dev`
