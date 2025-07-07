@@ -1,0 +1,31 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gcp-config
+data:
+  # Existing configuration
+  GCP_PROJECT_ID: "rag-widget"
+  GCP_PUBSUB_TOPIC: "video-processing-requests"
+  GCP_STORAGE_BUCKET: "rag-widget-transcription-outputs"
+  
+  # New transcription service configuration
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results"
+  
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-sub"
+  
+  TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-transcription-outputs"
+  TRANSCRIPTION_TEMP_BUCKET: "rag-widget-video-processing-temp"
+  TRANSCRIPTION_LOGS_BUCKET: "rag-widget-processing-logs"
+  
+  # Processing configuration
+  MAX_CONCURRENT_JOBS: "3"
+  PROCESSING_TIMEOUT: "3600"
+  TEMP_CLEANUP_INTERVAL: "300"
+  
+  # Model configuration
+  DEFAULT_MODEL_TYPE: "openai"
+  USE_WAV_FORMAT: "true"

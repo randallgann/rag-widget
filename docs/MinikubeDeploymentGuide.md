@@ -1,13 +1,25 @@
 # Minikube Deployment Guide
 
-This guide provides step-by-step instructions for deploying the RAG Widget application on Minikube for local development and testing.
+This guide provides step-by-step instructions for deploying the RAG Widget application with YouTube Video Transcription service on Minikube for local development and testing.
+
+## Application Architecture
+
+The RAG Widget consists of 6 microservices:
+1. **Frontend Service** - Marketing/landing page (port 3003)
+2. **API Service** - Backend API + Dashboard UI (port 3001)  
+3. **Chat Copilot WebAPI** - Semantic kernel service (port 3080)
+4. **PostgreSQL** - Primary database (port 5432)
+5. **Qdrant** - Vector database (port 6333)
+6. **YouTube Video Transcriptor** - Video transcription service (auto-scaling)
 
 ## Prerequisites
 
 - [Minikube](https://minikube.sigs.k8s.io/docs/start/) installed
 - [kubectl](https://kubernetes.io/docs/tasks/tools/) installed
 - [Docker](https://docs.docker.com/get-docker/) installed
+- [gcloud CLI](https://cloud.google.com/sdk/docs/install) installed and authenticated
 - Access to the project repository
+- **New**: Replicate API token for video transcription (get from [Replicate](https://replicate.com/account))
 
 ## Starting Minikube
 
@@ -33,7 +45,21 @@ minikube status
 
 The application requires both GCP and Auth0 secrets to function properly.
 
-### 1. Set up GCP Secrets
+### 1. Set up GCP Resources (New for Transcription Service)
+
+First, set up the required GCP resources for the transcription service:
+
+```bash
+cd /home/rgann/rag-widget
+bash scripts/setup-gcp-transcription-resources.sh
+```
+
+This creates:
+- Pub/Sub topics and subscriptions for video processing
+- Cloud Storage buckets for transcripts and temporary files
+- Service account with proper IAM roles
+
+### 2. Set up GCP Secrets
 
 ```bash
 cd /home/rgann/rag-widget
@@ -41,12 +67,22 @@ bash scripts/prepare-gcp-secret.sh
 kubectl apply -f kubernetes/gcp-secrets-with-key.yml
 ```
 
-### 2. Set up Auth0 Secrets
+### 3. Set up Auth0 Secrets
 
 ```bash
 cd /home/rgann/rag-widget
 source scripts/set-auth0-env.sh
 bash scripts/setup-auth0-secrets.sh
+```
+
+### 4. Set up Transcription Secrets (New)
+
+Create the Replicate API token secret:
+
+```bash
+# Replace YOUR_REPLICATE_TOKEN with your actual token
+kubectl create secret generic transcription-secrets \
+  --from-literal=replicate-api-token=YOUR_REPLICATE_TOKEN
 ```
 
 ## Building Docker Images for Minikube
@@ -90,6 +126,11 @@ docker build -t rag-widget-postgres:latest -f database/Dockerfile database
 
 # Build frontend image (if you have the frontend repository)
 docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dockerfile /home/rgann/test-landing-page
+
+# Build transcription service image (optimized build)
+cd /home/rgann/youtube-video-transcriptor
+docker build -t youtube-video-transcriptor:optimized \
+  -f Dockerfile.optimized .
 ```
 
 3. Verify that the images were successfully built:
@@ -114,6 +155,9 @@ kubectl apply -f kubernetes/api-service.yml
 kubectl apply -f kubernetes/frontend.yml
 kubectl apply -f kubernetes/chat-copilot-secret.yml
 kubectl apply -f kubernetes/chat-copilot-webapi.yml
+kubectl apply -f kubernetes/qdrant.yml
+kubectl apply -f kubernetes/gcp-config-transcription-only.yml
+kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 kubectl apply -f kubernetes/ingress.yml
 ```
 
@@ -126,11 +170,13 @@ kubectl get pods
 You should see all pods with a "Running" status after a few minutes:
 
 ```
-NAME                              READY   STATUS    RESTARTS   AGE
-api-service-xxxxxxxx-xxxxx        1/1     Running   0          2m
-frontend-xxxxxxxx-xxxxx           1/1     Running   0          2m
-postgres-xxxxxxxx-xxxxx           1/1     Running   0          2m
-chat-copilot-webapi-xxxxx-xxxxx   1/1     Running   0          2m
+NAME                                       READY   STATUS    RESTARTS   AGE
+api-service-xxxxxxxx-xxxxx                 1/1     Running   0          2m
+frontend-xxxxxxxx-xxxxx                    1/1     Running   0          2m
+postgres-xxxxxxxx-xxxxx                    1/1     Running   0          2m
+chat-copilot-webapi-xxxxx-xxxxx            1/1     Running   0          2m
+qdrant-xxxxxxxx-xxxxx                      1/1     Running   0          2m
+youtube-video-transcriptor-xxxxx-xxxxx     1/1     Running   0          2m
 ```
 
 ## Accessing the Application
@@ -180,6 +226,9 @@ kubectl port-forward service/postgres 5432:5432
 
 # For Qdrant vector database dashboard
 kubectl port-forward service/qdrant 6333:6333
+
+# For YouTube Video Transcriptor service (health/metrics)
+kubectl port-forward service/youtube-video-transcriptor 8080:8080
 ```
 
 Then access:
@@ -188,6 +237,7 @@ Then access:
 - Chat Service: http://127.0.0.1:3080
 - PostgreSQL: localhost:5432 (Database: rag_widget, Username: rag_user, Password: check secrets)
 - Qdrant Dashboard: http://localhost:6333/dashboard
+- Transcription Service Health: http://localhost:8080/health
 
 ### Connecting pgAdmin to PostgreSQL
 
@@ -269,6 +319,45 @@ echo "127.0.0.1 rag-widget.local" | sudo tee -a /etc/hosts
 
 Without the tunnel, you will experience connection timeouts when trying to access the Minikube IP directly from WSL.
 
+### Transcription Service Specific Issues
+
+If the YouTube Video Transcriptor service is not working properly:
+
+1. **Check transcription service logs**:
+```bash
+kubectl logs -l app=youtube-video-transcriptor
+```
+
+2. **Verify Replicate API token**:
+```bash
+kubectl get secret transcription-secrets -o jsonpath='{.data.replicate-api-token}' | base64 -d
+```
+
+3. **Check GCP configuration**:
+```bash
+kubectl get configmap gcp-config -o yaml
+```
+
+4. **Verify GCP service account**:
+```bash
+kubectl get secret gcp-secrets -o jsonpath='{.data.gcp-sa-key\.json}' | base64 -d | jq .
+```
+
+5. **Test Pub/Sub connectivity**:
+```bash
+# Check if subscription exists
+gcloud pubsub subscriptions describe video-processing-requests-sub
+
+# Check if messages are being received
+gcloud pubsub subscriptions pull video-processing-requests-sub --limit=1 --auto-ack
+```
+
+6. **Common Issues**:
+   - **Missing Replicate Token**: Ensure the transcription-secrets secret contains a valid Replicate API token
+   - **GCP Permission Errors**: Verify the service account has Pub/Sub and Cloud Storage permissions
+   - **Image Size Issues**: The optimized image should be ~971MB, not 6+ GB
+   - **Resource Limits**: Transcription requires 2-4GB RAM and temporary storage for video processing
+
 ## Cleaning Up
 
 To stop the application and clean up resources:
@@ -278,11 +367,15 @@ To stop the application and clean up resources:
 
 ```bash
 kubectl delete -f kubernetes/frontend.yml
-kubectl delete -f kubernetes/admin-portal.yml
-kubectl delete -f kubernetes/auth-server.yml
+kubectl delete -f kubernetes/api-service.yml
+kubectl delete -f kubernetes/chat-copilot-webapi.yml
 kubectl delete -f kubernetes/postgres.yml
+kubectl delete -f kubernetes/qdrant.yml
+kubectl delete -f kubernetes/youtube-video-transcriptor.yml
+kubectl delete -f kubernetes/gcp-config-transcription-only.yml
 kubectl delete -f kubernetes/gcp-secrets-with-key.yml
 kubectl delete -f kubernetes/auth0-secrets-applied.yml
+kubectl delete secret transcription-secrets
 ```
 
 3. Stop Minikube:

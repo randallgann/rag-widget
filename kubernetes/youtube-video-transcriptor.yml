@@ -1,0 +1,242 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: youtube-video-transcriptor
+  labels:
+    app: youtube-video-transcriptor
+    version: v1.0.0
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: youtube-video-transcriptor
+  template:
+    metadata:
+      labels:
+        app: youtube-video-transcriptor
+        version: v1.0.0
+    spec:
+      # Use dedicated service account for transcription service
+      serviceAccountName: transcription-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      containers:
+      - name: transcriptor
+        image: youtube-video-transcriptor:optimized
+        imagePullPolicy: Never  # Use local image for development
+        ports:
+        - containerPort: 8080
+          name: http
+        - containerPort: 9090
+          name: metrics
+        env:
+        # GCP Configuration
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: "/var/secrets/google/gcp-sa-key.json"
+        - name: PROJECT_ID
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: GCP_PROJECT_ID
+        
+        # Pub/Sub Configuration
+        - name: SUBSCRIPTION_ID
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_SUBSCRIPTION
+        - name: PROGRESS_TOPIC_ID
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_PROGRESS_TOPIC
+        
+        # Storage Configuration
+        - name: BUCKET_NAME
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_OUTPUT_BUCKET
+        - name: AUDIO_CHUNKS_BUCKET
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_TEMP_BUCKET
+        
+        # Processing Configuration
+        - name: MAX_MESSAGES
+          value: "10"  # Process up to 10 messages concurrently
+        - name: MAX_CONCURRENT_JOBS
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: MAX_CONCURRENT_JOBS
+        - name: PROCESSING_TIMEOUT
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: PROCESSING_TIMEOUT
+        - name: TEMP_CLEANUP_INTERVAL
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TEMP_CLEANUP_INTERVAL
+        
+        # Model Configuration
+        - name: DEFAULT_MODEL_TYPE
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: DEFAULT_MODEL_TYPE
+        - name: USE_WAV_FORMAT
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: USE_WAV_FORMAT
+        - name: OPENAI_WHISPER
+          value: "openai/whisper:8099696689d249cf8b122d833c36ac3f75505c666a395ca40ef26f68e7d3d16e"
+        - name: FAST_WHISPER
+          value: "vaibhavs10/incredibly-fast-whisper:3ab86df6c8f54c11309d4d1f930ac292bad43ace52d10c80d87eb258b3c9f79c"
+        
+        # External API Configuration
+        - name: REPLICATE_API_TOKEN
+          valueFrom:
+            secretKeyRef:
+              name: transcription-secrets
+              key: replicate-api-token
+        
+        # Service Configuration
+        - name: PORT
+          value: "8080"
+        - name: METRICS_PORT
+          value: "9090"
+        - name: LOG_LEVEL
+          value: "INFO"
+        - name: TMPDIR
+          value: "/tmp/transcription"
+        
+        # Database Configuration (for job tracking)
+        - name: DB_HOST
+          value: "postgres"
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_NAME
+          value: "youtube_rag"
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_PASSWORD
+        
+        # Qdrant Configuration (for vector storage)
+        - name: QDRANT_HOST
+          value: "qdrant"
+        - name: QDRANT_PORT
+          value: "6333"
+        - name: QDRANT_COLLECTION
+          value: "video_transcripts"
+        
+        resources:
+          requests:
+            memory: "2Gi"
+            cpu: "1000m"
+            ephemeral-storage: "10Gi"
+          limits:
+            memory: "4Gi"
+            cpu: "2000m"
+            ephemeral-storage: "20Gi"
+        
+        volumeMounts:
+        - name: temp-storage
+          mountPath: /tmp/transcription
+        - name: google-cloud-key
+          mountPath: /var/secrets/google
+          readOnly: true
+        
+        # Health checks
+        livenessProbe:
+          httpGet:
+            path: /health
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        readinessProbe:
+          httpGet:
+            path: /ready
+            port: 8080
+          initialDelaySeconds: 5
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 3
+        
+        # Security context
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      
+      volumes:
+      - name: temp-storage
+        emptyDir:
+          sizeLimit: "10Gi"
+      - name: google-cloud-key
+        secret:
+          secretName: gcp-secrets
+          items:
+          - key: gcp-sa-key.json
+            path: gcp-sa-key.json
+      
+      # Graceful shutdown
+      terminationGracePeriodSeconds: 300
+      
+      # Node selection for cost optimization
+      nodeSelector:
+        kubernetes.io/arch: amd64
+      
+      # Tolerations for preemptible nodes
+      tolerations:
+      - key: "cloud.google.com/gke-preemptible"
+        operator: "Equal"
+        value: "true"
+        effect: "NoSchedule"
+
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: youtube-video-transcriptor
+  labels:
+    app: youtube-video-transcriptor
+spec:
+  selector:
+    app: youtube-video-transcriptor
+  ports:
+  - port: 8080
+    targetPort: 8080
+    name: http
+  - port: 9090
+    targetPort: 9090
+    name: metrics
+  type: ClusterIP
+
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: transcription-sa
+  namespace: default
+  annotations:
+    # For GKE Workload Identity (if using managed GKE)
+    iam.gke.io/gcp-service-account: transcription-service@rag-widget.iam.gserviceaccount.com

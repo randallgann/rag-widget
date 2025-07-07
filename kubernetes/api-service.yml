@@ -110,6 +110,11 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: GCP_STORAGE_BUCKET
+        - name: GCP_PUBSUB_STATUS_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_PROGRESS_TOPIC
         # Chat Copilot WebAPI Configuration (internal cluster communication)
         - name: KERNEL_API_URL
           value: "http://chat-copilot-webapi:3080"

@@ -10,6 +10,68 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-07 (Transcription Service Bug Fixes and Documentation)
+- **Fixed Critical Transcription Service Issues**:
+  - **Pub/Sub Flow Control Error**: Fixed division by zero error by changing MAX_MESSAGES from 0 to 10
+  - **Temp Directory Access**: Added TMPDIR=/tmp/transcription environment variable to resolve temp file creation failures
+  - **Bucket Name Mismatch**: Updated ConfigMap to use existing `rag-widget-audio-chunks` bucket instead of non-existent bucket
+  - **Status Updates Not Reaching Frontend**: Added missing GCP_PUBSUB_STATUS_TOPIC environment variable to API service
+  
+- **Verified Complete Processing Pipeline**:
+  - Videos are successfully downloaded and transcribed
+  - Progress updates flow from transcriptor → Pub/Sub → API service → WebSocket → Frontend
+  - Database correctly maintains processing status (no more reverting to pending on refresh)
+  - Real-time progress updates now visible in dashboard UI
+  
+- **Architecture Documentation**: Updated CLAUDE.md with complete transcription service architecture and flow
+
+### 2025-07-06 (YouTube Video Transcription Service Integration - COMPLETED)
+- **Added YouTube Video Transcription as 6th Microservice**:
+  - **New Service**: Integrated standalone YouTube video transcription service into Kubernetes cluster
+  - **Architecture**: Expanded from 5-service to 6-service architecture with proper auto-scaling and monitoring
+  - **Processing Pipeline**: Service downloads YouTube videos, extracts audio, and uses Replicate's Whisper API for transcription
+  - **Pub/Sub Integration**: Leverages existing Pub/Sub infrastructure for job queuing and progress updates
+  - **No API Changes Needed**: Integrates seamlessly with existing dashboard UI via Pub/Sub messaging
+
+- **Docker Image Optimization**:
+  - **Size Reduction**: Optimized Docker image from 6.57GB to 971MB (85% reduction)
+  - **Removed Dependencies**: Eliminated PyTorch, TorchAudio, and local Whisper models since service uses Replicate API
+  - **Faster Deployments**: Significantly reduced container startup time and resource usage
+
+- **Kubernetes Infrastructure**:
+  - **Auto-scaling**: HPA configuration scales 0-10 pods based on Pub/Sub queue depth
+  - **Monitoring**: Prometheus metrics, Grafana dashboard, and comprehensive alerting rules
+  - **Security**: Non-root containers, read-only filesystem, proper RBAC with service accounts
+  - **Resource Management**: Optimized CPU/memory limits with ephemeral storage for temporary files
+
+- **GCP Integration**:
+  - **Pub/Sub Topics**: `video-processing-requests`, `video-processing-progress`, `video-processing-results`
+  - **Cloud Storage**: Organized buckets for outputs, temporary files, and processing logs with lifecycle policies
+  - **Service Account**: Dedicated IAM roles for Pub/Sub and Cloud Storage access
+  - **Existing Credentials**: Reuses existing GCP service account to minimize configuration
+
+- **Technical Implementation**:
+  - **Processing Flow**: Video URL → Pub/Sub → Download → Audio Extraction → Replicate API → GCS Upload → Progress Updates
+  - **Dashboard Integration**: Real-time progress updates via existing `videoProcStatusSubscriber` and WebSocket connections
+  - **Cost Optimization**: Preemptible VMs, automatic temp file cleanup, scale-to-zero capability
+  - **Error Handling**: Graceful shutdown, retry logic, comprehensive logging and monitoring
+
+- **Files Created**:
+  - `scripts/setup-gcp-transcription-resources.sh` - GCP resource setup automation
+  - `kubernetes/youtube-video-transcriptor.yml` - Main service deployment
+  - `kubernetes/transcriptor-hpa.yml` - Auto-scaling configuration
+  - `kubernetes/transcriptor-monitoring.yml` - Monitoring and alerting setup
+  - `scripts/deploy-minikube-with-transcription.sh` - Enhanced deployment script
+  - `docs/TranscriptionServiceDeploymentGuide.md` - Complete deployment documentation
+
+- **Deployment Process**:
+  - Enhanced Minikube deployment script includes transcription service
+  - Automatic subscription creation for missing Pub/Sub endpoints
+  - Health checks and readiness probes ensure reliable startup
+  - Rolling deployment strategy for zero-downtime updates
+
+- **Result**: RAG Widget now supports automated video transcription with scalable, cost-effective processing through external API services
+
 ### 2025-07-05 (Qdrant Collection Management Fixes - COMPLETED)
 - **Fixed Qdrant Collection Deletion and Status Tracking Issues**:
   - **Issue 1**: Qdrant collections were not being deleted when channels were deleted
