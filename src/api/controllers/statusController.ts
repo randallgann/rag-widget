@@ -3,6 +3,7 @@ import WebSocket from 'ws';
 import { Server } from 'http';
 import { logger } from '../../config/logger';
 import { videoProcStatusSubscriber } from '../../services/processing/videoProcStatusSubscriber';
+import { transcriptMemoryService } from '../../services/transcription/transcriptMemoryService';
 
 // Store WebSocket connections
 let connections: WebSocket[] = [];
@@ -92,6 +93,76 @@ export const setupWebSocketServer = (server: Server) => {
     });
     
     logger.debug(`Sent status update to ${sentCount}/${connections.length} active clients`);
+  });
+  
+  // Set up event listeners for transcript memory service
+  transcriptMemoryService.on('statusUpdate', (statusUpdate) => {
+    // Broadcast memory import status updates to WebSocket clients
+    const payload = JSON.stringify({
+      ...statusUpdate,
+      type: 'memory_import',
+      serverTimestamp: new Date().toISOString()
+    });
+    
+    logger.debug(`Broadcasting memory import status for video (DB ID: ${statusUpdate.databaseId}) to ${connections.length} clients`);
+    
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+    
+    logger.debug(`Sent memory import status to ${sentCount}/${connections.length} active clients`);
+  });
+  
+  transcriptMemoryService.on('transcriptImported', (importResult) => {
+    // Broadcast successful import results
+    const payload = JSON.stringify({
+      type: 'transcript_imported',
+      videoId: importResult.videoId,
+      databaseId: importResult.databaseId,
+      messageId: importResult.messageId,
+      collectionName: importResult.collectionName,
+      segmentsImported: importResult.segmentsImported,
+      serverTimestamp: new Date().toISOString()
+    });
+    
+    logger.info(`Broadcasting transcript import success for video ${importResult.videoId} (${importResult.segmentsImported} segments) to ${connections.length} clients`);
+    
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+    
+    logger.debug(`Sent import success to ${sentCount}/${connections.length} active clients`);
+  });
+  
+  transcriptMemoryService.on('transcriptImportError', (errorResult) => {
+    // Broadcast import errors
+    const payload = JSON.stringify({
+      type: 'transcript_import_error',
+      videoId: errorResult.videoId,
+      messageId: errorResult.messageId,
+      error: errorResult.error,
+      serverTimestamp: new Date().toISOString()
+    });
+    
+    logger.error(`Broadcasting transcript import error for video ${errorResult.videoId} to ${connections.length} clients: ${errorResult.error}`);
+    
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+    
+    logger.debug(`Sent import error to ${sentCount}/${connections.length} active clients`);
   });
   
   // Helper function to get WebSocket state as string

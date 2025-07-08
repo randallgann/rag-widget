@@ -12,6 +12,7 @@ import { testDbConnection } from './config/db';
 import sequelize from './config/db';
 import fs from 'fs';
 import { videoProcStatusSubscriber } from './services/processing/videoProcStatusSubscriber';
+import { transcriptMemoryService } from './services/transcription/transcriptMemoryService';
 import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 
@@ -207,6 +208,15 @@ if (process.env.NODE_ENV !== 'test') {
         // Continue application execution even if subscriber fails
       }
       
+      // Start the transcript memory service
+      try {
+        await transcriptMemoryService.start();
+        logger.info('Transcript memory service started');
+      } catch (error) {
+        logger.error('Failed to start transcript memory service:', error);
+        // Continue application execution even if service fails
+      }
+      
       // Start kernel status monitor
       try {
         kernelStatusMonitor.start();
@@ -244,6 +254,11 @@ process.on('SIGTERM', () => {
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
     videoProcStatusSubscriber.stop();
+  }
+  
+  // Stop transcript memory service
+  if (transcriptMemoryService && typeof transcriptMemoryService.stop === 'function') {
+    transcriptMemoryService.stop();
   }
   
   // Close server and exit

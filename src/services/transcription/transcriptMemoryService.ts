@@ -1,0 +1,439 @@
+import { PubSub, Subscription, Message } from '@google-cloud/pubsub';
+import { Storage } from '@google-cloud/storage';
+import { EventEmitter } from 'events';
+import { logger } from '../../config/logger';
+import Video from '../../db/models/Video';
+import Channel from '../../db/models/Channel';
+import { config } from '../../config/environment';
+
+/**
+ * Interface for video processing completion messages
+ */
+interface VideoCompletionMessage {
+  message_id: string;
+  video_id: string; // YouTube video ID
+  video_url: string;
+  status: 'completed' | 'failed';
+  transcript_location?: string; // GCS path to transcript JSON
+  channel_id?: string; // Database channel ID
+  user_id?: string; // Database user ID
+  video_title?: string;
+  error?: string;
+  timestamp: string;
+}
+
+/**
+ * Interface for transcript JSON structure from GCS
+ */
+interface TranscriptData {
+  video_id: string;
+  video_title: string;
+  video_url: string;
+  segments: Array<{
+    text: string;
+    start_time: number;
+    end_time: number;
+  }>;
+  processing_info?: {
+    total_duration?: number;
+    total_segments?: number;
+    model_used?: string;
+    processed_at?: string;
+  };
+}
+
+/**
+ * Interface for chat-copilot import request
+ */
+interface ChatCopilotImportRequest {
+  userId: string;
+  channelId: string;
+  videoId: string;
+  videoTitle: string;
+  videoUrl: string;
+  segments: Array<{
+    text: string;
+    startTime: number;
+    endTime: number;
+  }>;
+}
+
+/**
+ * Interface for chat-copilot import response
+ */
+interface ChatCopilotImportResponse {
+  importId: string;
+  status: string;
+  collectionName: string;
+  segmentsImported: number;
+  error?: string;
+}
+
+/**
+ * Service for processing completed video transcriptions and importing them into memory
+ */
+export class TranscriptMemoryService extends EventEmitter {
+  private pubSubClient: PubSub;
+  private storageClient: Storage;
+  private resultsTopic: string;
+  private subscription: Subscription;
+  private isRunning: boolean = false;
+  private chatCopilotBaseUrl: string;
+
+  constructor() {
+    super();
+    
+    // Initialize GCP clients
+    this.pubSubClient = new PubSub({
+      projectId: config.gcp.projectId,
+    });
+    
+    this.storageClient = new Storage({
+      projectId: config.gcp.projectId,
+    });
+    
+    this.resultsTopic = config.gcp.pubsub.videoProcessingResultsTopic;
+    this.chatCopilotBaseUrl = config.kernelApi?.baseUrl || 'http://chat-copilot-webapi:3080';
+    
+    // Extract topic name and create subscription
+    const topicName = this.resultsTopic.includes('projects/') 
+      ? this.resultsTopic.split('/').pop() 
+      : this.resultsTopic;
+    
+    this.subscription = this.pubSubClient.subscription(`${topicName}-subscription`);
+  }
+
+  /**
+   * Start listening for video completion messages
+   */
+  async start() {
+    if (this.isRunning) return;
+    
+    try {
+      logger.info('Starting transcript memory service');
+      
+      // Ensure subscription exists
+      const [exists] = await this.subscription.exists();
+      if (!exists) {
+        const topicName = this.resultsTopic.includes('projects/') 
+          ? this.resultsTopic.split('/').pop() 
+          : this.resultsTopic;
+          
+        logger.info(`Creating subscription ${topicName}-subscription`);
+        
+        const topic = this.pubSubClient.topic(this.resultsTopic);
+        [this.subscription] = await topic.createSubscription(`${topicName}-subscription`);
+      }
+      
+      // Set up message handler
+      this.subscription.on('message', this.handleCompletionMessage.bind(this));
+      this.subscription.on('error', (error) => {
+        logger.error('Transcript memory subscription error:', error);
+      });
+      
+      this.isRunning = true;
+      logger.info('Transcript memory service started successfully');
+    } catch (error) {
+      logger.error('Failed to start transcript memory service:', error);
+      throw error;
+    }
+  }
+  
+  /**
+   * Stop listening for completion messages
+   */
+  async stop() {
+    if (!this.isRunning) return;
+    
+    try {
+      logger.info('Stopping transcript memory service');
+      await this.subscription.close();
+      this.isRunning = false;
+      logger.info('Transcript memory service stopped successfully');
+    } catch (error) {
+      logger.error('Error stopping transcript memory service:', error);
+      throw error;
+    }
+  }
+  
+  /**
+   * Handle incoming video completion messages
+   */
+  private async handleCompletionMessage(message: Message) {
+    try {
+      const messageStr = Buffer.from(message.data).toString();
+      logger.debug(`Raw completion message: ${messageStr}`);
+      
+      const data: VideoCompletionMessage = JSON.parse(messageStr);
+      
+      logger.info(`Received completion message for video ${data.video_id}:`, {
+        messageId: data.message_id,
+        status: data.status,
+        transcriptLocation: data.transcript_location
+      });
+      
+      // Only process successful completions with transcript location
+      if (data.status !== 'completed' || !data.transcript_location) {
+        logger.info(`Skipping video ${data.video_id} - status: ${data.status}, location: ${data.transcript_location}`);
+        message.ack();
+        return;
+      }
+      
+      // Process the transcript
+      await this.processTranscript(data);
+      
+      message.ack();
+    } catch (error: any) {
+      logger.error(`Error processing completion message: ${error.message}`);
+      logger.error(`Message data: ${Buffer.from(message.data).toString()}`);
+      message.ack(); // Acknowledge to prevent infinite redelivery
+    }
+  }
+  
+  /**
+   * Process a completed transcript by downloading from GCS and importing to chat-copilot
+   */
+  private async processTranscript(completionData: VideoCompletionMessage) {
+    try {
+      const { video_id, transcript_location, message_id } = completionData;
+      
+      logger.info(`Processing transcript for video ${video_id} from ${transcript_location}`);
+      
+      // Find the video in database
+      const video = await this.findVideoByYouTubeId(video_id);
+      if (!video) {
+        logger.error(`Video not found in database for YouTube ID: ${video_id}`);
+        return;
+      }
+      
+      // Update video status to indicate memory import is starting
+      await this.updateVideoStatus(video.id, 'processing', 90, 'memory_import');
+      
+      // Download transcript from GCS
+      const transcriptData = await this.downloadTranscriptFromGCS(transcript_location!);
+      if (!transcriptData) {
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Failed to download transcript from GCS');
+        return;
+      }
+      
+      // Get channel information
+      const channel = await Channel.findByPk(video.channelId);
+      if (!channel) {
+        logger.error(`Channel not found for video ${video_id}`);
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
+        return;
+      }
+      
+      // Prepare import request for chat-copilot
+      const importRequest: ChatCopilotImportRequest = {
+        userId: channel.userId,
+        channelId: video.channelId,
+        videoId: video_id,
+        videoTitle: transcriptData.video_title || video.title,
+        videoUrl: transcriptData.video_url || completionData.video_url,
+        segments: transcriptData.segments.map(segment => ({
+          text: segment.text,
+          startTime: segment.start_time,
+          endTime: segment.end_time
+        }))
+      };
+      
+      logger.info(`Importing ${importRequest.segments.length} transcript segments to chat-copilot for video ${video_id}`);
+      
+      // Update progress
+      await this.updateVideoStatus(video.id, 'processing', 95, 'generating_embeddings');
+      
+      // Import to chat-copilot
+      const importResponse = await this.importToChatCopilot(importRequest);
+      
+      if (importResponse.status === 'success') {
+        // Update video status to completed
+        await this.updateVideoStatus(video.id, 'completed', 100, 'completed');
+        
+        logger.info(`Successfully imported transcript for video ${video_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
+        
+        // Emit success event
+        this.emit('transcriptImported', {
+          videoId: video_id,
+          databaseId: video.id,
+          messageId: message_id,
+          collectionName: importResponse.collectionName,
+          segmentsImported: importResponse.segmentsImported
+        });
+      } else {
+        throw new Error(importResponse.error || 'Unknown import error');
+      }
+      
+    } catch (error: any) {
+      logger.error(`Error processing transcript for video ${completionData.video_id}:`, error);
+      
+      // Try to find video to update status
+      try {
+        const video = await this.findVideoByYouTubeId(completionData.video_id);
+        if (video) {
+          await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', error.message);
+        }
+      } catch (updateError) {
+        logger.error('Failed to update video status after error:', updateError);
+      }
+      
+      // Emit error event
+      this.emit('transcriptImportError', {
+        videoId: completionData.video_id,
+        messageId: completionData.message_id,
+        error: error.message
+      });
+    }
+  }
+  
+  /**
+   * Download transcript JSON from GCS
+   */
+  private async downloadTranscriptFromGCS(gcsPath: string): Promise<TranscriptData | null> {
+    try {
+      // Parse GCS path: gs://bucket/path/to/file.json
+      const pathMatch = gcsPath.match(/^gs:\/\/([^\/]+)\/(.+)$/);
+      if (!pathMatch) {
+        throw new Error(`Invalid GCS path format: ${gcsPath}`);
+      }
+      
+      const [, bucketName, filePath] = pathMatch;
+      
+      logger.debug(`Downloading transcript from bucket: ${bucketName}, path: ${filePath}`);
+      
+      const bucket = this.storageClient.bucket(bucketName);
+      const file = bucket.file(filePath);
+      
+      // Check if file exists
+      const [exists] = await file.exists();
+      if (!exists) {
+        throw new Error(`Transcript file not found: ${gcsPath}`);
+      }
+      
+      // Download file content
+      const [content] = await file.download();
+      const rawData = JSON.parse(content.toString());
+      
+      // Handle different transcript formats
+      let transcriptData: TranscriptData;
+      
+      if (Array.isArray(rawData)) {
+        // Handle array format from transcription service
+        // Convert to expected format
+        const videoMetadata = rawData[0]?.metadata || {};
+        transcriptData = {
+          video_id: videoMetadata.video_id || '',
+          video_title: videoMetadata.title || '',
+          video_url: videoMetadata.video_url || '',
+          segments: rawData.map((item, index) => ({
+            text: item.text || '',
+            start_time: item.metadata?.timestamp_start || (index * 30),
+            end_time: item.metadata?.timestamp_end || ((index + 1) * 30)
+          }))
+        };
+      } else if (rawData.segments) {
+        // Already in expected format
+        transcriptData = rawData as TranscriptData;
+      } else {
+        // Unknown format
+        throw new Error('Unknown transcript format');
+      }
+      
+      logger.debug(`Downloaded transcript with ${transcriptData.segments?.length || 0} segments`);
+      
+      return transcriptData;
+    } catch (error: any) {
+      logger.error(`Error downloading transcript from GCS: ${error.message}`);
+      return null;
+    }
+  }
+  
+  /**
+   * Import transcript to chat-copilot memory
+   */
+  private async importToChatCopilot(request: ChatCopilotImportRequest): Promise<ChatCopilotImportResponse> {
+    try {
+      const url = `${this.chatCopilotBaseUrl}/api/memory/import-transcript`;
+      
+      logger.debug(`Calling chat-copilot import API: ${url}`);
+      
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(request),
+      });
+      
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Chat-copilot API error: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+      
+      const result: ChatCopilotImportResponse = await response.json();
+      
+      logger.debug(`Chat-copilot import response:`, result);
+      
+      return result;
+    } catch (error: any) {
+      logger.error(`Error calling chat-copilot import API: ${error.message}`);
+      throw error;
+    }
+  }
+  
+  /**
+   * Find video by YouTube ID
+   */
+  private async findVideoByYouTubeId(youtubeId: string): Promise<Video | null> {
+    try {
+      return await Video.findOne({ 
+        where: { youtubeId },
+        include: [{ model: Channel, as: 'channel' }]
+      });
+    } catch (error: any) {
+      logger.error(`Error finding video by YouTube ID ${youtubeId}: ${error.message}`);
+      return null;
+    }
+  }
+  
+  /**
+   * Update video status in database
+   */
+  private async updateVideoStatus(
+    videoId: string, 
+    status: 'processing' | 'completed' | 'failed',
+    progress: number,
+    stage?: string,
+    error?: string
+  ) {
+    try {
+      await Video.update({
+        processingStatus: status,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      }, {
+        where: { id: videoId }
+      });
+      
+      logger.debug(`Updated video ${videoId} status: ${status} (${progress}%) - ${stage}`);
+      
+      // Emit status update event for WebSocket broadcasting
+      this.emit('statusUpdate', {
+        databaseId: videoId,
+        processingStatus: status,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      });
+      
+    } catch (updateError: any) {
+      logger.error(`Error updating video status: ${updateError.message}`);
+    }
+  }
+}
+
+// Export singleton instance
+export const transcriptMemoryService = new TranscriptMemoryService();

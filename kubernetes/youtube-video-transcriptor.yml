@@ -52,6 +52,11 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: TRANSCRIPTION_PROGRESS_TOPIC
+        - name: RESULTS_TOPIC_ID
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_RESULTS_TOPIC
         
         # Storage Configuration
         - name: BUCKET_NAME
