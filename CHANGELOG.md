@@ -10,6 +10,54 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-15 (Chat Window Message Rendering - FIXED)
+- **Fixed Chat Window Message Display Issues**:
+  - **Problem Solved**: Messages were not displaying in the chat window despite being successfully fetched from the API
+  - **Root Cause**: Message processing was filtering on incorrect property names - the filter was checking for `createdOn` property but API returns `timestamp`, and checking `role` but API returns `authorRole`
+  - **Solution**: Updated message processing logic to handle the actual API response structure:
+    - Changed filter to check for `timestamp` or `createdOn` properties
+    - Updated role check to use `authorRole === 0` for user messages (instead of `role === 'user'`)
+    - Added proper TypeScript type handling with `any` type for flexible message processing
+  - **Results**: This single fix resolved multiple issues:
+    - Messages now render properly in the chat window
+    - Message ordering is correct (oldest to newest)
+    - Timestamps display correctly
+    - User/assistant message colorization works properly
+  - **File Modified**: `src/views/channels/chat.tsx` (lines 198-209)
+
+### 2025-07-09 (Chat Window Issue Fix Attempt - ISSUE PERSISTS)
+- **Attempted Fix for Chat Window Navigation Issues**:
+  - **Problem**: When navigating back to a chat window after previously being there, three issues occur:
+    1. Chat messages appear in reversed order (newest first instead of oldest first)
+    2. Message coloring is lost (user vs assistant message styling)
+    3. Timestamps display as "Invalid Date"
+  
+- **Root Cause Analysis**:
+  - Created comprehensive analysis document (`docs/ChatWindowIssueAnalysis.md`)
+  - Identified React lifecycle issues with state persistence across navigation
+  - Found stale closure problems in cleanup functions
+  - Discovered date serialization issues with Date objects in component state
+  - Identified message format inconsistencies between API and UI interfaces
+  
+- **Implemented Fixes**:
+  - **State Reset on Navigation**: Added dedicated `useEffect` to clear all state when `channelId` changes
+  - **Fixed Stale Closures**: Added `currentSessionRef` to avoid stale closure issues in cleanup functions
+  - **Message Initialization**: Replaced verbose processing with clean, validated message conversion
+  - **Enhanced Cleanup**: Updated cleanup function to clear all state on component unmount
+  - **SignalR Handler Improvements**: Fixed all SignalR event handlers to use refs and proper validation
+  - **Date Validation**: Added proper timestamp validation with fallbacks for invalid dates
+  - **Consistent Sorting**: Ensured messages are sorted by timestamp in all scenarios
+  
+- **Files Modified**:
+  - `src/views/channels/chat.tsx` - Complete refactoring of state management and lifecycle
+  - `docs/ChatWindowIssueAnalysis.md` - Comprehensive analysis and solution documentation
+  
+- **Result**: **ISSUE PERSISTS** - Despite implementing all recommended fixes based on deep React lifecycle analysis, the chat window issues remain unresolved. The problem may require a more fundamental architectural change or there may be additional factors not yet identified. This will need to be addressed in the next session with potentially different approaches such as:
+  - Complete component refactoring with useReducer pattern
+  - Investigation of SignalR connection persistence across navigation
+  - Analysis of browser caching or React DevTools investigation
+  - Consideration of state management libraries (Redux, Zustand) for complex state
+
 ### 2025-07-08 (Transcript to Qdrant Vector Integration - COMPLETED)
 - **Implemented Complete Transcript-to-Vector Pipeline**:
   - **Chat-Copilot Memory Import API**: Added POST `/api/memory/import-transcript` endpoint to import transcripts into KernelMemory

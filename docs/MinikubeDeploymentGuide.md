@@ -389,3 +389,8 @@ Or completely delete the Minikube cluster:
 ```bash
 minikube delete
 ```
+
+4. Rollout new image after rebuilding:
+```bash
+kubectl rollout restart deployment/api-service
+```
