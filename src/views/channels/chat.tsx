@@ -108,6 +108,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Chat messages state
   const [messages, setMessages] = useState<Message[]>([]);
   
+  // Ref to avoid stale closure in cleanup
+  const currentSessionRef = useRef<ChatSession | null>(null);
+  
   // Use SignalR context instead of managing connection directly
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
 
@@ -183,23 +186,38 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         user?.name // Pass user name if available
       );
       logger.debug(`Loaded ${chatMessages?.length || 0} messages`);
+      logger.debug('[CHAT DEBUG] About to start message processing, chatMessages type:', typeof chatMessages);
+      logger.debug('[CHAT DEBUG] chatMessages is array?', Array.isArray(chatMessages));
+      logger.debug('[CHAT DEBUG] chatMessages:', chatMessages);
       
-      // Convert API messages to our local format if any exist
-      const formattedMessages: Message[] = [];
-      if (chatMessages && chatMessages.length > 0) {
-        chatMessages.forEach(msg => {
-          if (msg && msg.id && msg.content) {
-            formattedMessages.push({
-              id: msg.id,
-              content: msg.content,
-              sender: msg.role === 'user' ? 'user' : 'assistant',
-              timestamp: new Date(msg.createdOn)
-            });
-          }
-        });
+      try {
+        logger.debug('Processing messages from API...');
+        
+        if (chatMessages && Array.isArray(chatMessages) && chatMessages.length > 0) {
+          const formattedMessages: Message[] = chatMessages
+            .filter((msg: any) => msg && msg.id && msg.content && (msg.timestamp || msg.createdOn))
+            .map((msg: any) => {
+              const timestamp = new Date(msg.timestamp || msg.createdOn);
+              const isUser = msg.authorRole === 0 || msg.role === 'user';
+              return {
+                id: msg.id,
+                content: msg.content,
+                sender: isUser ? 'user' : 'assistant' as 'user' | 'assistant',
+                timestamp: isNaN(timestamp.getTime()) ? new Date() : timestamp
+              };
+            })
+            .sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+          
+          logger.debug(`Processed ${formattedMessages.length} messages`);
+          setMessages(formattedMessages);
+        } else {
+          logger.debug('No messages to process');
+          setMessages([]);
+        }
+      } catch (error) {
+        logger.error('Error processing messages:', error);
+        setMessages([]);
       }
-      
-      setMessages(formattedMessages);
       
       return session;
     } catch (error: any) {
@@ -222,9 +240,28 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       // Always set loadingChat to false when done, even if there's an error
       setLoadingChat(false);
     }
-  }, [channelId, authenticatedFetch]);
+  }, [channelId, authenticatedFetch, user]);
   
   // No longer need initializeSignalRConnection - this is handled by the context
+  
+  // Update ref when chatSession changes
+  useEffect(() => {
+    currentSessionRef.current = chatSession;
+  }, [chatSession]);
+  
+  // Reset state when channelId changes
+  useEffect(() => {
+    logger.debug(`Channel changed to: ${channelId}`);
+    
+    // Reset all state when channel changes
+    setMessages([]);
+    setChatSession(null);
+    setError(null);
+    setLoadingChat(true);
+    setIsTyping(false);
+    
+    // No cleanup needed for this effect
+  }, [channelId]);
   
   // Initialize chat session
   useEffect(() => {
@@ -277,12 +314,20 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     
     // Leave chat group on unmount
     return () => {
-      if (chatSession?.id) {
-        logger.debug(`Leaving chat group on unmount: ${chatSession.id}`);
-        leaveGroup(chatSession.id).catch(err => {
+      const sessionToLeave = currentSessionRef.current;
+      if (sessionToLeave?.id) {
+        logger.debug(`Leaving chat group on unmount: ${sessionToLeave.id}`);
+        leaveGroup(sessionToLeave.id).catch(err => {
           logger.error('Error leaving chat group:', err);
         });
       }
+      
+      // Clear all state on unmount
+      setMessages([]);
+      setChatSession(null);
+      setError(null);
+      setIsTyping(false);
+      setLoadingChat(false);
     };
   }, [channelId, connectionStatus, joinGroup, leaveGroup, initializeChatSession]); // Re-run when connectionStatus changes
   
@@ -310,119 +355,119 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     
     logger.debug(`Setting up SignalR subscriptions for chat ${chatSession.id}`);
     
-    // When using the subscribe function, we need to handle the data as a tuple
-    // since the SignalRContext wraps the callback function to handle multiple parameters
-    
-    // Subscribe to message events with a proper wrapper function to handle the tuple
-    const unsubscribeMessage = subscribe<[string, string, any]>('ReceiveMessage', 
-      (data) => {
-        // Destructure the tuple data
-        const [chatId, senderId, message] = data;
-        
-        logger.debug('Received message from SignalR:', { chatId, senderId, message });
-        
-        // Only process messages for our chat session
-        if (chatId !== chatSession.id) {
-          logger.debug(`Ignoring message for different chat session (received: ${chatId}, current: ${chatSession.id})`);
-          return;
-        }
-        
-        // Add message to our local state
-        if (message && message.content) {
-          const newMessage: Message = {
-            id: message.id || Math.random().toString(36).substring(2, 9),
-            content: message.content,
-            sender: 'assistant',
-            timestamp: new Date()
-          };
-          
-          logger.debug('Adding new assistant message to state:', newMessage);
-          
-          setMessages(prev => [...prev, newMessage]);
-          setIsTyping(false);
-          
-          // Clear any error that might have been shown
-          setError(null);
-          
-          // Scroll to bottom to show new message
-          setTimeout(scrollToBottom, 100);
-        } else {
-          logger.debug('Received message with no content, ignoring');
-        }
+    // Helper function to handle ReceiveMessage events
+    const handleReceiveMessage = (data: [string, string, any]) => {
+      const [chatId, senderId, message] = data;
+      
+      logger.debug('Received message from SignalR:', { chatId, senderId, message });
+      
+      // Only process messages for our current chat session
+      if (chatId !== currentSessionRef.current?.id) {
+        logger.debug(`Ignoring message for different chat session (received: ${chatId}, current: ${currentSessionRef.current?.id})`);
+        return;
       }
-    );
+      
+      // Validate and add message to our local state
+      if (message && message.content) {
+        const timestamp = new Date();
+        const newMessage: Message = {
+          id: message.id || `msg-${Date.now()}`,
+          content: message.content,
+          sender: 'assistant' as const,
+          timestamp: timestamp
+        };
+        
+        logger.debug('Adding new assistant message to state:', newMessage);
+        
+        setMessages(prev => {
+          const updated = [...prev, newMessage];
+          return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+        });
+        
+        setIsTyping(false);
+        setError(null);
+        setTimeout(scrollToBottom, 100);
+      } else {
+        logger.debug('Received message with no content, ignoring');
+      }
+    };
+    
+    // Subscribe to message events
+    const unsubscribeMessage = subscribe<[string, string, any]>('ReceiveMessage', handleReceiveMessage);
+    
+    // Helper function to handle ReceiveMessageUpdate events
+    const handleReceiveMessageUpdate = (message: any) => {
+      logger.debug('Received message update from SignalR:', message);
+      
+      // Only process messages for our current chat session
+      if (message.chatId !== currentSessionRef.current?.id) {
+        logger.debug(`Ignoring message update for different chat session (received: ${message.chatId}, current: ${currentSessionRef.current?.id})`);
+        return;
+      }
+      
+      // Update existing message or add new one if it doesn't exist
+      if (message && message.content && message.id) {
+        setMessages(prev => {
+          const existingIndex = prev.findIndex(msg => msg.id === message.id);
+          
+          if (existingIndex >= 0) {
+            // Update existing message
+            const updated = [...prev];
+            updated[existingIndex] = {
+              ...updated[existingIndex],
+              content: message.content,
+              timestamp: new Date()
+            };
+            logger.debug('Updated existing message:', updated[existingIndex]);
+            return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+          } else {
+            // Add new message
+            const newMessage: Message = {
+              id: message.id,
+              content: message.content,
+              sender: 'assistant' as const,
+              timestamp: new Date()
+            };
+            logger.debug('Adding new message from update:', newMessage);
+            const updated = [...prev, newMessage];
+            return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
+          }
+        });
+        
+        setIsTyping(false);
+        setError(null);
+        setTimeout(scrollToBottom, 100);
+      }
+    };
     
     // Subscribe to message updates (streaming bot responses)
-    const unsubscribeMessageUpdate = subscribe<any>('ReceiveMessageUpdate', 
-      (message) => {
-        logger.debug('Received message update from SignalR:', message);
-        
-        // Only process messages for our chat session
-        if (message.chatId !== chatSession.id) {
-          logger.debug(`Ignoring message update for different chat session (received: ${message.chatId}, current: ${chatSession.id})`);
-          return;
-        }
-        
-        // Update existing message or add new one if it doesn't exist
-        if (message && message.content) {
-          setMessages(prev => {
-            const existingIndex = prev.findIndex(msg => msg.id === message.id);
-            
-            if (existingIndex >= 0) {
-              // Update existing message
-              const updated = [...prev];
-              updated[existingIndex] = {
-                ...updated[existingIndex],
-                content: message.content,
-                timestamp: new Date()
-              };
-              logger.debug('Updated existing message:', updated[existingIndex]);
-              return updated;
-            } else {
-              // Add new message
-              const newMessage: Message = {
-                id: message.id,
-                content: message.content,
-                sender: 'assistant',
-                timestamp: new Date()
-              };
-              logger.debug('Adding new message from update:', newMessage);
-              return [...prev, newMessage];
-            }
-          });
-          
-          setIsTyping(false);
-          setError(null);
-          setTimeout(scrollToBottom, 100);
-        }
-      }
-    );
+    const unsubscribeMessageUpdate = subscribe<any>('ReceiveMessageUpdate', handleReceiveMessageUpdate);
 
-    // Subscribe to bot status events with a proper wrapper function to handle the tuple
-    const unsubscribeStatus = subscribe<[string, string]>('ReceiveBotResponseStatus',
-      (data) => {
-        // Destructure the tuple data
-        const [chatId, status] = data;
-        
-        logger.debug('Received bot status:', { chatId, status });
-        
-        // Only process status updates for our chat session
-        if (chatId !== chatSession.id) {
-          logger.debug(`Ignoring status for different chat session (received: ${chatId}, current: ${chatSession.id})`);
-          return;
-        }
-        
-        // Update typing indicator based on status
-        const isGenerating = status === 'generating';
-        logger.debug(`Setting typing indicator to: ${isGenerating}`);
-        setIsTyping(isGenerating);
-        
-        // Scroll to bottom to show typing indicator
-        if (isGenerating) {
-          setTimeout(scrollToBottom, 100);
-        }
+    // Helper function to handle ReceiveBotResponseStatus events
+    const handleReceiveBotResponseStatus = (data: [string, string]) => {
+      const [chatId, status] = data;
+      
+      logger.debug('Received bot status:', { chatId, status });
+      
+      // Only process status updates for our current chat session
+      if (chatId !== currentSessionRef.current?.id) {
+        logger.debug(`Ignoring status for different chat session (received: ${chatId}, current: ${currentSessionRef.current?.id})`);
+        return;
       }
-    );
+      
+      // Update typing indicator based on status
+      const isGenerating = status === 'generating';
+      logger.debug(`Setting typing indicator to: ${isGenerating}`);
+      setIsTyping(isGenerating);
+      
+      // Scroll to bottom to show typing indicator
+      if (isGenerating) {
+        setTimeout(scrollToBottom, 100);
+      }
+    };
+    
+    // Subscribe to bot status events
+    const unsubscribeStatus = subscribe<[string, string]>('ReceiveBotResponseStatus', handleReceiveBotResponseStatus);
     
     // Cleanup subscriptions on unmount or when chat session changes
     return () => {
@@ -705,6 +750,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             </div>
           ) : (
             <>
+              {/* Debug logging */}
+              {(() => {
+                console.log('[CHAT RENDER] Rendering messages:', messages.length, 'messages');
+                console.log('[CHAT RENDER] Message order:', messages.map(m => ({ id: m.id, sender: m.sender })));
+                return null;
+              })()}
               {messages.map((message) => (
                 <div 
                   key={message.id} 
@@ -723,7 +774,10 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                         ? 'text-blue-100'
                         : 'text-gray-500 dark:text-gray-400'
                     }`}>
-                      {message.timestamp.toLocaleTimeString()}
+                      {message.timestamp instanceof Date && !isNaN(message.timestamp.getTime()) 
+                        ? message.timestamp.toLocaleTimeString()
+                        : 'Invalid Date'
+                      }
                     </div>
                   </div>
                 </div>
