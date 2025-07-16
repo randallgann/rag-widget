@@ -10,6 +10,39 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-16 (Environment-Aware Logout with Auth0 Integration - FIXED)
+- **Fixed Logout Redirect for Minikube Environment**:
+  - **Problem**: Logout was always redirecting to `http://localhost:3003`, which doesn't work in Minikube environment where the landing page is at `https://rag-widget.local`
+  - **Solution**: Created environment-aware utility function to determine correct redirect URL:
+    - In Kubernetes/production (hostname includes 'rag-widget.local' or isn't 'localhost'): Redirects to `window.location.origin`
+    - In development (localhost): Redirects to `http://localhost:3003`
+  - **Implementation**:
+    - Created `src/utils/urlUtils.ts` with `getLandingPageUrl()` and `handleLogout()` utility functions
+    - Updated all pages to use the centralized logout handler:
+      - `src/views/dashboard/index.tsx`
+      - `src/views/channels/index.tsx`
+      - `src/views/channels/detail.tsx`
+      - `src/views/channels/chat.tsx`
+      - `src/views/settings/account.tsx`
+
+- **Added Proper Auth0 Logout Integration**:
+  - **Problem**: Logout was only clearing local session/cookies but not logging out from Auth0, leaving users authenticated at Auth0's side
+  - **Solution**: Updated logout endpoint to properly logout from Auth0 with environment-aware returnTo URLs
+  - **Implementation**:
+    - Modified `authController.logout()` to build Auth0 logout URL with proper returnTo parameter
+    - Updated `handleLogout()` utility to redirect to Auth0 logout URL
+    - Auth0 logout URL format: `https://{domain}/v2/logout?client_id={clientId}&returnTo={encodedUrl}`
+  - **Auth0 Configuration Required**: Added `https://rag-widget.local` to Auth0 Dashboard → Settings → Allowed Logout URLs
+  - **Result**: Complete logout from both application and Auth0, with proper redirect to landing page based on environment
+
+- **Fixed Google Profile Images CSP Issue**:
+  - **Problem**: Google profile images from `lh3.googleusercontent.com` were blocked by Content Security Policy, showing CSP violations in console
+  - **Solution**: Added Google image domains to CSP `img-src` directive in `src/app.ts`
+  - **Domains Added**: 
+    - `https://*.googleusercontent.com` (wildcard for all Google user content domains)
+    - `https://lh3.googleusercontent.com` (specific domain for Google profile images)
+  - **Result**: Google profile images now display correctly in user avatars throughout the application
+
 ### 2025-07-15 (Chat Window Message Rendering - FIXED)
 - **Fixed Chat Window Message Display Issues**:
   - **Problem Solved**: Messages were not displaying in the chat window despite being successfully fetched from the API

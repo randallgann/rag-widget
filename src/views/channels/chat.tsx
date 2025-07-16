@@ -6,6 +6,8 @@ import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
 import { SidebarLayout } from '../../components/sidebar-layout';
+import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
+import { systemDescriptionService } from '../../services/systemDescriptionService';
 import { 
   Sidebar, 
   SidebarHeader, 
@@ -104,6 +106,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   const [inputValue, setInputValue] = useState('');
   const [isTyping, setIsTyping] = useState(false);
   const [chatSession, setChatSession] = useState<ChatSession | null>(null);
+  const [hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
   
   // Chat messages state
   const [messages, setMessages] = useState<Message[]>([]);
@@ -248,7 +251,75 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   useEffect(() => {
     currentSessionRef.current = chatSession;
   }, [chatSession]);
+
+  // Fetch user profile if not available
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    logger.debug('Fetching user profile');
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      logger.debug('User profile data received');
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        logger.error('Unexpected profile response structure:', data);
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      logger.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
   
+  // Check if channel has custom system description
+  const checkSystemDescription = async () => {
+    try {
+      const config = await configService.getChatConfig();
+      systemDescriptionService.setApiUrl(config.chatApiUrl);
+      
+      const accessToken = await getAuthToken();
+      const response = await systemDescriptionService.getSystemDescription(channelId!, accessToken);
+      
+      setHasCustomSystemDescription(response.hasCustomSystemDescription || false);
+    } catch (error) {
+      logger.error('Failed to check system description:', error);
+      // Don't set error state, this is just for the indicator
+    }
+  };
+
+  // Fetch user profile if not available
+  useEffect(() => {
+    if (!user) {
+      logger.debug('User not available, fetching user profile');
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+          logger.debug('User profile fetched successfully');
+        })
+        .catch(error => {
+          logger.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, [user, authenticatedFetch]);
+
+  // Check system description when channel loads
+  useEffect(() => {
+    if (channelId) {
+      checkSystemDescription();
+    }
+  }, [channelId]);
+
   // Reset state when channelId changes
   useEffect(() => {
     logger.debug(`Channel changed to: ${channelId}`);
@@ -480,16 +551,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
 
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
-    try {
-      await authenticatedFetch('/api/auth/logout', {
-        method: 'POST'
-      });
-      
-      // Redirect to test landing page after logout
-      window.location.href = 'http://localhost:3003';
-    } catch (error) {
-      console.error('Logout failed:', error);
-    }
+    await handleLogoutUtil(authenticatedFetch);
   };
 
   // Function to send a message using the HTTP API
@@ -718,7 +780,14 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                   Back to Channel
                 </Button>
               </Link>
-              <Heading level={1} className="text-lg font-medium">Channel Chat</Heading>
+              <div className="flex items-center space-x-2">
+                <Heading level={1} className="text-lg font-medium">Channel Chat</Heading>
+                {hasCustomSystemDescription && (
+                  <Badge color="blue" className="text-xs">
+                    Custom AI
+                  </Badge>
+                )}
+              </div>
             </div>
           </NavbarSection>
           <NavbarSpacer />

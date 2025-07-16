@@ -677,6 +677,20 @@ const App: React.FC = () => {
               );
             }} />
             
+            {/* Settings Routes */}
+            <ProtectedRoute exact path="/settings/account" component={(props: any) => {
+              const MyAccountPage = React.lazy(() => import('./settings/account'));
+              return (
+                <React.Suspense fallback={<div>Loading account settings...</div>}>
+                  <MyAccountPage 
+                    {...props} 
+                    authenticatedFetch={authenticatedFetch} 
+                    user={authState.user} 
+                  />
+                </React.Suspense>
+              );
+            }} />
+            
             {/* Catch all route - useful for debugging */}
             <Route path="*" render={props => {
               logger.warn(`Accessed unknown route: ${props.location.pathname}`);

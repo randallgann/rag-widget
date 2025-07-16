@@ -691,9 +691,27 @@ export const logout = (req: Request, res: Response) => {
     });
   }
   
+  // Determine the return URL based on environment
+  let returnToUrl;
+  const referer = req.headers.referer || '';
+  
+  if (referer.includes('rag-widget.local') || !referer.includes('localhost')) {
+    // In production/Kubernetes environment
+    returnToUrl = 'https://rag-widget.local';
+  } else {
+    // In development
+    returnToUrl = 'http://localhost:3003';
+  }
+  
+  // Build Auth0 logout URL
+  const auth0LogoutUrl = `https://${config.auth.auth0.domain}/v2/logout?` +
+    `client_id=${config.auth.auth0.clientId}&` +
+    `returnTo=${encodeURIComponent(returnToUrl)}`;
+  
   res.json({
     status: 'success',
-    message: 'Logged out successfully'
+    message: 'Logged out successfully',
+    logoutUrl: auth0LogoutUrl
   });
 };
 

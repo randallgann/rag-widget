@@ -4,6 +4,8 @@ import { UserProfileResponse, ChannelResponse, VideoResponse } from '../../types
 import { StatusChangeEvent, useVideoProcessing } from '../../contexts/VideoProcessingContext';
 import { VideoProcessingStatus } from '../../components/video-processing-status';
 import { SidebarLayout } from '../../components/sidebar-layout';
+import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
+import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { 
   Sidebar, 
   SidebarHeader, 
@@ -165,6 +167,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   const [sortField, setSortField] = useState<string>('publishedAt');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
 
   // Get video processing status context
   const { processingVideos, registerProcessingVideo, clearStaleProcessingVideos, deselectCompletedVideos, removeVideoFromContext, onStatusChange } = useVideoProcessing();
@@ -453,18 +456,54 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     }
   };
 
+  // Fetch user profile if not available
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    logger.debug('Fetching user profile');
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      logger.debug('User profile data received');
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        logger.error('Unexpected profile response structure:', data);
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      logger.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
+
+  // Fetch user profile if not available
+  useEffect(() => {
+    if (!user) {
+      logger.debug('User not available, fetching user profile');
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+          logger.debug('User profile fetched successfully');
+        })
+        .catch(error => {
+          logger.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, [user, authenticatedFetch]);
+
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
-    try {
-      await authenticatedFetch('/api/auth/logout', {
-        method: 'POST'
-      });
-      
-      // Redirect to test landing page after logout
-      window.location.href = 'http://localhost:3003';
-    } catch (error) {
-      console.error('Logout failed:', error);
-    }
+    await handleLogoutUtil(authenticatedFetch);
   };
 
   // Function to handle video selection
@@ -1137,6 +1176,15 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
             Delete
           </Button>
         </div>
+      </div>
+
+      {/* System Description Settings */}
+      <div className="mb-6">
+        <SystemDescriptionSettings 
+          contextId={channelId!}
+          authenticatedFetch={authenticatedFetch}
+          onUpdate={setHasCustomSystemDescription}
+        />
       </div>
 
       {/* Video Management Controls */}
