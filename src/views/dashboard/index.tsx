@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom';
 import { UserProfileResponse, DashboardStatsResponse, ChannelResponse, WidgetResponse } from '@/types/api';
 import { SidebarLayout } from '@/components/sidebar-layout';
 import { ChannelOnboardingModal } from '@/views/channelOnboarding';
+import { handleLogout as handleLogoutUtil } from '@/utils/urlUtils';
 import { 
   Sidebar, 
   SidebarHeader, 
@@ -447,16 +448,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
 
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
-    try {
-      await authenticatedFetch('/api/auth/logout', {
-        method: 'POST'
-      });
-      
-      // Redirect to test landing page after logout
-      window.location.href = window.location.origin;
-    } catch (error) {
-      console.error('Logout failed:', error);
-    }
+    await handleLogoutUtil(authenticatedFetch);
   };
 
   if (loading) {
