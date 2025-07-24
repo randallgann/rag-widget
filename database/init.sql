@@ -111,6 +111,39 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Chat sessions table - links users to channels with persistent chat state
+CREATE TABLE IF NOT EXISTS chat_sessions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    external_session_id VARCHAR(255), -- ID from chat-copilot-webapi
+    title VARCHAR(255) NOT NULL,
+    system_description TEXT,
+    memory_balance DECIMAL(5,2) DEFAULT 0.5,
+    enabled_plugins JSONB DEFAULT '["YouTubePlugin"]',
+    context_id VARCHAR(255), -- Usually channel_id, but kept for flexibility
+    is_active BOOLEAN DEFAULT TRUE,
+    last_message_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Chat messages table - stores all chat interactions
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    chat_session_id UUID NOT NULL REFERENCES chat_sessions(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    external_message_id VARCHAR(255), -- ID from chat-copilot-webapi
+    author_role VARCHAR(50) NOT NULL CHECK (author_role IN ('user', 'assistant', 'system', 'tool', 'function')),
+    content TEXT NOT NULL,
+    prompt TEXT, -- Original prompt if different from content
+    timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    token_usage JSONB, -- Store token counts
+    citations JSONB, -- Store any citations/sources
+    metadata JSONB DEFAULT '{}', -- Additional properties
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
 -- Create indexes for efficient searches
 CREATE INDEX IF NOT EXISTS idx_video_segments_video_id ON video_segments(video_id);
 CREATE INDEX IF NOT EXISTS idx_videos_youtube_id ON videos(youtube_id);
@@ -129,6 +162,14 @@ CREATE INDEX IF NOT EXISTS idx_sessions_user_id_expires_at ON sessions(user_id, 
 -- Indexes for kernel-related fields
 CREATE INDEX IF NOT EXISTS idx_channels_kernel_status ON channels(kernel_status);
 CREATE INDEX IF NOT EXISTS idx_channels_qdrant_collection_status ON channels(qdrant_collection_status);
+
+-- Indexes for chat-related tables
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_channel ON chat_sessions(user_id, channel_id);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_external_id ON chat_sessions(external_session_id);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_channel_id ON chat_sessions(channel_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(chat_session_id);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_timestamp ON chat_messages(chat_session_id, timestamp);
+CREATE INDEX IF NOT EXISTS idx_chat_messages_external_id ON chat_messages(external_message_id);
 
 -- Add sample data for testing (optional, can be removed for production)
 INSERT INTO users (auth0_id, email, name, role) 

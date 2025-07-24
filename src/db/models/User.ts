@@ -31,10 +31,16 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public createdAt!: Date;
   public updatedAt!: Date;
 
-  // You can define associations here
+  // Define associations
   static associate(models: any) {
-    // define association here
-    // e.g., User.hasMany(models.Channel)
+    User.hasMany(models.Channel, {
+      foreignKey: 'userId',
+      as: 'channels'
+    });
+    User.hasMany(models.ChatSession, {
+      foreignKey: 'userId',
+      as: 'chatSessions'
+    });
   }
 }
 

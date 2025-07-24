@@ -10,6 +10,147 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-24 (Chat Persistence Bot Message Fix - COMPLETED)
+- **Fixed Bot Messages Not Being Saved to Database**:
+  - **Problem**: Bot/assistant messages were not being persisted to the database, only user messages were saved
+  - **Root Causes Identified**:
+    1. **Missing channelId**: The `storeAssistantMessage` function was being called without the channelId parameter
+    2. **Streaming Message Handling**: Bot responses arrive in segments via SignalR streaming, causing multiple save attempts
+  
+- **Implemented Solutions**:
+  - **Added channelId Parameter**: Fixed the SignalR message handlers to properly pass channelId to persistence functions
+  - **Smart Streaming Persistence**: Implemented timeout-based approach to only save complete messages after streaming ends (1.5 second delay)
+  - **Enhanced Logging**: Added detailed logging throughout the persistence flow for debugging
+  - **Cleanup Logic**: Added proper cleanup of pending save timeouts on component unmount
+  - **Fixed Duplicate Saves**: Removed save from ReceiveMessage handler since ReceiveMessageUpdate handles persistence after streaming completes
+  - **Duplicate Persistence Prevention**: Added message tracking system to prevent component re-renders from saving the same message multiple times
+  
+- **Secondary Issue - Component Re-rendering Duplicates**:
+  - **Problem Discovered**: After initial fix, assistant messages were still being saved twice due to component re-rendering
+  - **Root Cause**: Component re-renders triggered by useEffect dependencies caused persistence logic to execute again for already-saved messages
+  - **Solution**: Implemented `persistedMessagesRef` tracking system to mark which messages have already been persisted
+  - **Prevention Logic**: Pre-save checks skip messages already marked as persisted, with cleanup on channel changes and component unmount
+  
+- **Results**:
+  - ✅ Bot messages are now successfully saved to the database
+  - ✅ Chat history properly shows both user and assistant messages when returning to a channel
+  - ✅ No duplicate messages in database (only one save per complete bot response)
+  - ✅ Proper handling of streaming responses with delayed persistence
+  - ✅ Component re-renders no longer cause duplicate persistence attempts
+  
+- **Files Modified**:
+  - `src/views/channels/chat.tsx` - Fixed SignalR handlers and added streaming persistence logic
+  - `src/services/chat/clientChatService.ts` - Enhanced logging and error handling
+
+### 2025-07-18 (Critical Chat Persistence Bug Fixes - COMPLETED)
+- **Fixed Chat Persistence 404 Errors and User Loading Race Conditions**:
+  - **Problem**: Chat persistence was completely broken due to Auth0 ID vs UUID mismatch and race conditions during initialization
+  - **Root Causes Identified**:
+    1. **UUID Type Mismatch**: Chat controllers were trying to use Auth0 IDs (e.g., `auth0|67ccf76a24147f2aec18194a`) directly as UUIDs in database queries, causing PostgreSQL syntax errors
+    2. **User Loading Race Condition**: Chat initialization was happening before user profile was loaded, causing "User ID is required" errors
+    3. **Channel ID vs Chat ID Confusion**: Multiple methods were incorrectly using external chat session IDs instead of channel IDs for API calls, causing 404 "Channel not found" errors
+
+- **Authentication & Database Integration Fixes**:
+  - **UUID Resolution**: Updated all chat controllers (`chatSessionController.ts`, `chatMessageController.ts`) to properly resolve Auth0 IDs to database UUIDs:
+    - Added `User.findOne({ where: { auth0Id } })` lookup in all controller methods
+    - Fixed the mismatch between Auth0 string IDs and database UUID requirements
+  - **User Loading Synchronization**: Fixed race condition in `chat.tsx`:
+    - Added user availability check before chat initialization
+    - Updated useEffect dependencies to re-run when user becomes available
+    - Eliminated "User ID is required for persistent chat sessions" errors
+
+- **API Call Path Correction**:
+  - **Fixed Channel/Chat ID Confusion**: Corrected multiple methods that were using wrong IDs:
+    - `getChatMessages()`: Added `channelId` parameter and updated to use correct channel ID for session lookup
+    - `storeAssistantMessage()`: Fixed SignalR message handler to use channel ID instead of external chat session ID
+    - **Impact**: Eliminated all 404 "Channel not found" errors that were occurring during message persistence
+
+- **Testing Results**:
+  - ✅ PostgreSQL UUID errors completely resolved
+  - ✅ User loading race conditions eliminated  
+  - ✅ 404 channel lookup errors fixed
+  - ✅ Chat messages now properly persist to database
+  - ✅ User and assistant messages both stored correctly
+  - ⚠️ **New Issue Discovered**: Message loading inconsistency after navigation - assistant messages disappear when returning to chat
+
+- **Known Remaining Issue**:
+  - **Symptom**: Initial chat load works perfectly (user messages, bot responses, persistence all working)
+  - **Problem**: When user navigates away from chat and returns, only user messages load - assistant messages are missing
+  - **Status**: Ready for investigation - likely related to message format conversion or filtering during retrieval
+  - **Priority**: High - affects user experience with chat history
+
+- **Impact**: Chat persistence core functionality is now working correctly, but requires additional fix for consistent message loading across navigation events.
+
+### 2025-07-17 (Chat Persistence Implementation - COMPLETED)
+- **Implemented Complete Chat Persistence System**:
+  - **Feature**: Added database persistence for chat sessions and messages to maintain chat history across service restarts
+  - **Problem Solved**: Chat sessions, kernels, and message history were being lost when services restarted or containers were recreated
+  - **Architecture**: Designed clean separation between api-service (database persistence) and chat-copilot-webapi (LLM processing)
+
+- **Database Schema Implementation**:
+  - **Created Tables**: Added `chat_sessions` and `chat_messages` tables to PostgreSQL via `database/init.sql`
+  - **Key Fields**: 
+    - `chat_sessions`: Tracks user sessions with external session ID mapping, channel associations, and configuration
+    - `chat_messages`: Stores all messages with role-based authorization, external message ID tracking, and metadata
+  - **Relationships**: Proper foreign key constraints linking to existing `users` and `channels` tables with CASCADE DELETE
+
+- **Backend Services Implementation**:
+  - **Sequelize Models**: Created `ChatSession.ts` and `ChatMessage.ts` models with full associations
+  - **API Controllers**: 
+    - `chatSessionController.ts` - CRUD operations for sessions with active session management
+    - `chatMessageController.ts` - Message storage/retrieval with bulk operations and pagination
+  - **Service Layer**:
+    - `chatPersistenceService.ts` - Core database operations with format conversion utilities
+    - `persistentChatService.ts` - Integration layer managing sync between database and chat-copilot
+  - **RESTful API Endpoints**: Complete CRUD operations for sessions and messages with authentication
+
+- **Frontend Integration**:
+  - **Client-Side Service**: Created `clientChatService.ts` for frontend API communication (avoiding Sequelize imports)
+  - **Updated Chat Interface**: Modified `chat.tsx` to use persistence through authenticated API calls
+  - **Real-time Persistence**: SignalR message handlers now store messages automatically in database
+  - **Seamless Fallback**: Graceful degradation to original chat service if persistence fails
+
+- **Build System Fix**:
+  - **Problem**: Webpack build failing with 57 errors due to importing server-side Sequelize models in frontend code
+  - **Solution**: Separated frontend (`clientChatService`) and backend (`persistentChatService`) with clean API boundary
+  - **Result**: Successful TypeScript compilation and webpack bundling (4.07 MiB bundle)
+
+- **Key Technical Features**:
+  - **Bi-directional Sync**: Automatic synchronization between api-service database and chat-copilot external sessions
+  - **External ID Mapping**: Maintains relationship between internal persistent sessions and external chat-copilot session IDs
+  - **Message Format Conversion**: Handles conversion between internal database format and chat service format
+  - **Graceful Error Handling**: Continues chat functionality even if persistence operations fail
+  - **Background Sync**: Optional background synchronization for keeping data up-to-date
+
+- **Files Created/Modified**:
+  - `database/init.sql` - Added chat persistence tables
+  - `src/db/models/ChatSession.ts` - Sequelize model for chat sessions
+  - `src/db/models/ChatMessage.ts` - Sequelize model for chat messages  
+  - `src/api/controllers/chatSessionController.ts` - Session API endpoints
+  - `src/api/controllers/chatMessageController.ts` - Message API endpoints
+  - `src/api/routes/chatRoutes.ts` - API routing configuration
+  - `src/services/chat/chatPersistenceService.ts` - Core persistence logic
+  - `src/services/chat/persistentChatService.ts` - Integration service (backend)
+  - `src/services/chat/clientChatService.ts` - Client-side service (frontend)
+  - `src/views/channels/chat.tsx` - Updated to use persistence
+
+- **Implementation Phases Completed**:
+  1. ✅ Database schema and table creation
+  2. ✅ Sequelize models with proper associations  
+  3. ✅ API controllers and routes with authentication
+  4. ✅ Service layer with bi-directional sync capabilities
+  5. ✅ Frontend integration with client-side service
+  6. ✅ Build system fixes for frontend/backend separation
+
+- **Testing Status**: 
+  - ✅ TypeScript compilation successful
+  - ✅ Webpack bundling successful  
+  - ⏳ **PENDING**: End-to-end testing of chat persistence functionality required
+  - ⏳ **PENDING**: Testing of service restart scenarios to verify persistence works as intended
+  - ⏳ **PENDING**: Testing of concurrent user sessions and message synchronization
+
+- **Result**: Complete chat persistence infrastructure is now in place and building successfully. Users should retain their chat history across service restarts once end-to-end testing is completed.
+
 ### 2025-07-16 (Environment-Aware Logout with Auth0 Integration - FIXED)
 - **Fixed Logout Redirect for Minikube Environment**:
   - **Problem**: Logout was always redirecting to `http://localhost:3003`, which doesn't work in Minikube environment where the landing page is at `https://rag-widget.local`
@@ -42,6 +183,34 @@ Each entry should include:
     - `https://*.googleusercontent.com` (wildcard for all Google user content domains)
     - `https://lh3.googleusercontent.com` (specific domain for Google profile images)
   - **Result**: Google profile images now display correctly in user avatars throughout the application
+
+- **Implemented System Description Customization Feature**:
+  - **Feature**: Added ability for users to customize AI assistant behavior per channel through system descriptions
+  - **Components Created**:
+    - `SystemDescriptionSettings` component - Full-featured settings panel with edit/save/reset functionality
+    - `systemDescriptionService` - API service for chat-copilot system description endpoints
+    - Character limit validation (2000 characters) with real-time feedback
+    - Template variable support (e.g., `{{TimePlugin.Now}}`)
+  - **API Integration**:
+    - GET `/userconfig/systemdescription?contextId={channelId}` - Fetch current description
+    - POST `/userconfig/systemdescription` - Update description  
+    - POST `/userconfig/systemdescription/reset?contextId={channelId}` - Reset to default
+    - Automatic authentication via Auth0 tokens
+  - **UI Integration**:
+    - Added system description settings panel to channel detail page
+    - Visual indicator "Custom AI" badge in chat interface when channel has custom description
+    - Inline editing with save/cancel/reset options
+    - Real-time character count and validation
+  - **User Experience**:
+    - Shows current vs. custom description status with badges
+    - Help text explaining template variables and behavior
+    - Error handling for network issues and validation
+    - Changes take effect for new chat sessions
+  - **Files Created/Modified**:
+    - `src/components/system-description-settings.tsx` - Main settings component
+    - `src/services/systemDescriptionService.ts` - API service
+    - `src/views/channels/detail.tsx` - Integrated settings panel
+    - `src/views/channels/chat.tsx` - Added visual indicator badge
 
 ### 2025-07-15 (Chat Window Message Rendering - FIXED)
 - **Fixed Chat Window Message Display Issues**:

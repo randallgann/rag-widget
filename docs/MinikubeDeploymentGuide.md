@@ -108,18 +108,8 @@ If the script is interrupted or fails, you can build the images individually:
 # Switch to Minikube's Docker environment
 eval $(minikube -p minikube docker-env)
 
-# Build admin-portal image
-cd /home/rgann/rag-widget
-docker build -t rag-widget-admin-portal:latest \
-  --build-arg PORT=3000 \
-  --build-arg APP_TYPE=admin-portal \
-  -f Dockerfile .
-
-# Build auth-server image
-docker build -t rag-widget-auth-server:latest \
-  --build-arg PORT=3001 \
-  --build-arg APP_TYPE=auth-server \
-  -f Dockerfile .
+# Build api-service image
+docker build -t rag-widget-api-service:latest --build-arg PORT=3001 --build-arg APP_TYPE=api-service -f Dockerfile .
 
 # Build postgres image
 docker build -t rag-widget-postgres:latest -f database/Dockerfile database
@@ -129,8 +119,10 @@ docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dock
 
 # Build transcription service image (optimized build)
 cd /home/rgann/youtube-video-transcriptor
-docker build -t youtube-video-transcriptor:optimized \
-  -f Dockerfile.optimized .
+docker build -t youtube-video-transcriptor:optimized -f Dockerfile.optimized .
+
+# Build chat-copilot image
+docker build -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot
 ```
 
 3. Verify that the images were successfully built:

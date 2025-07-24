@@ -1,0 +1,410 @@
+import { chatService } from './chatService';
+import { ChatSession, ChatMessage } from './types';
+
+// Create a simple logger
+const logger = {
+  debug: (message: string, data?: any) => {
+    if (process.env.NODE_ENV !== 'production') {
+      console.log(`[CLIENT CHAT DEBUG] ${message}`, data || '');
+    }
+  },
+  error: (message: string, data?: any) => {
+    console.error(`[CLIENT CHAT ERROR] ${message}`, data || '');
+  },
+  warn: (message: string, data?: any) => {
+    console.warn(`[CLIENT CHAT WARN] ${message}`, data || '');
+  },
+  info: (message: string, data?: any) => {
+    console.log(`[CLIENT CHAT INFO] ${message}`, data || '');
+  }
+};
+
+/**
+ * Client-side chat service that uses the API endpoints for persistence
+ * This service maintains chat history across service restarts
+ */
+class ClientChatService {
+  
+  /**
+   * Set the API URL for chat service
+   */
+  setApiUrl(apiUrl: string): void {
+    chatService.setApiUrl(apiUrl);
+  }
+
+  /**
+   * Get or create a chat session with persistence
+   */
+  async getOrCreateChatSession(
+    channelId: string, 
+    authToken: string, 
+    userId?: string, 
+    userName?: string,
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+  ): Promise<ChatSession> {
+    logger.debug(`Getting or creating chat session for channel: ${channelId}, user: ${userId}`);
+    
+    if (!userId) {
+      throw new Error('User ID is required for persistent chat sessions');
+    }
+
+    if (!authenticatedFetch) {
+      // Fallback to original chat service
+      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+    }
+
+    try {
+      // Try to get an existing session from our API
+      const sessionResponse = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}/active`);
+      
+      if (sessionResponse.ok) {
+        const sessionData = await sessionResponse.json();
+        const persistentSession = sessionData.data.chatSession;
+        
+        logger.debug(`Got persistent session ${persistentSession.id} with external ID: ${persistentSession.externalSessionId}`);
+
+        // If we have an external session ID, try to get it from chat-copilot
+        if (persistentSession.externalSessionId) {
+          try {
+            const sessions = await chatService.getChatSessionsByChannel(
+              channelId, 
+              authToken, 
+              0, 
+              -1, 
+              userId, 
+              userName
+            );
+
+            // Find the session with matching external ID
+            const externalSession = sessions.find(s => s.id === persistentSession.externalSessionId);
+            if (externalSession) {
+              logger.debug(`Found existing external session ${externalSession.id}`);
+              return externalSession;
+            } else {
+              logger.warn(`External session ${persistentSession.externalSessionId} not found, creating new one`);
+            }
+          } catch (error) {
+            logger.warn('Failed to find external session, creating new one:', error);
+          }
+        }
+
+        // Create a new session in chat-copilot
+        const externalSession = await chatService.createChatSession(
+          channelId,
+          authToken,
+          userId,
+          userName
+        );
+
+        // Update our persistent session with the external ID
+        await authenticatedFetch(`/api/chat/sessions/${persistentSession.id}`, {
+          method: 'PUT',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify({
+            externalSessionId: externalSession.id
+          })
+        });
+
+        logger.info(`Created external session ${externalSession.id} and linked to persistent session ${persistentSession.id}`);
+
+        return externalSession;
+      } else {
+        // Fallback to original chat service if API fails
+        logger.warn('Failed to get session from API, falling back to original service');
+        return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+      }
+    } catch (error) {
+      logger.error('Error in getOrCreateChatSession:', error);
+      // Fallback to original chat service
+      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+    }
+  }
+
+  /**
+   * Get chat messages with persistence
+   */
+  async getChatMessages(
+    chatId: string, 
+    authToken: string, 
+    skip: number = 0, 
+    count: number = -1,
+    userId?: string,
+    userName?: string,
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>,
+    channelId?: string
+  ): Promise<ChatMessage[]> {
+    logger.debug(`Getting messages for chat ${chatId}`);
+
+    try {
+      // If we have authenticated fetch and user ID, try to get from our API first
+      if (authenticatedFetch && userId && channelId) {
+        try {
+          // Get the session to find the persistent session ID
+          const sessionResponse = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}`);
+          
+          if (sessionResponse.ok) {
+            const sessionData = await sessionResponse.json();
+            const sessions = sessionData.data.chatSessions;
+            
+            // Find the session with matching external ID
+            const persistentSession = sessions.find((s: any) => s.externalSessionId === chatId);
+            
+            if (persistentSession) {
+              const messagesResponse = await authenticatedFetch(
+                `/api/chat/sessions/${persistentSession.id}/messages?limit=${count > 0 ? count : 50}&offset=${skip}`
+              );
+              
+              if (messagesResponse.ok) {
+                const messagesData = await messagesResponse.json();
+                const persistentMessages = messagesData.data.messages;
+                
+                if (persistentMessages.length > 0) {
+                  logger.debug(`Retrieved ${persistentMessages.length} messages from persistence`);
+                  
+                  // Convert to chat service format
+                  return persistentMessages.map((msg: any) => ({
+                    id: msg.externalMessageId || msg.id,
+                    chatId: persistentSession.externalSessionId || persistentSession.id,
+                    role: msg.authorRole === 'user' ? 'user' : (msg.authorRole === 'assistant' ? 'bot' : 'system'),
+                    content: msg.content,
+                    createdOn: msg.timestamp,
+                    timestamp: msg.timestamp
+                  }));
+                }
+              }
+            }
+          }
+        } catch (error) {
+          logger.warn('Failed to get messages from persistence, falling back to external service:', error);
+        }
+      }
+
+      // Fallback to external service
+      return await chatService.getChatMessages(chatId, authToken, skip, count, userId, userName);
+    } catch (error) {
+      logger.error('Error getting chat messages:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Send a chat message with persistence
+   */
+  async sendChatMessage(
+    chatId: string, 
+    message: string, 
+    channelId: string, 
+    authToken: string, 
+    messageType: string = "message",
+    userId?: string,
+    userName?: string,
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+  ): Promise<any> {
+    logger.debug(`Sending message to chat ${chatId}`);
+
+    try {
+      // Store user message in persistence if available
+      if (authenticatedFetch && userId) {
+        try {
+          // Find the persistent session
+          const sessionResponse = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}`);
+          
+          if (sessionResponse.ok) {
+            const sessionData = await sessionResponse.json();
+            const sessions = sessionData.data.chatSessions;
+            const persistentSession = sessions.find((s: any) => s.externalSessionId === chatId);
+            
+            if (persistentSession) {
+              // Store the user message
+              await authenticatedFetch('/api/chat/messages', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json'
+                },
+                body: JSON.stringify({
+                  chatSessionId: persistentSession.id,
+                  authorRole: 'user',
+                  content: message,
+                  metadata: { messageType }
+                })
+              });
+              logger.debug('Stored user message in persistence');
+            }
+          }
+        } catch (error) {
+          logger.warn('Failed to store user message in persistence:', error);
+        }
+      }
+
+      // Send to external service
+      const response = await chatService.sendChatMessage(
+        chatId,
+        message,
+        channelId,
+        authToken,
+        messageType,
+        userId,
+        userName
+      );
+
+      logger.info(`Sent message to external chat service for session ${chatId}`);
+
+      return response;
+    } catch (error) {
+      logger.error('Error sending chat message:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get chat sessions for a channel with persistence
+   */
+  async getChatSessionsByChannel(
+    channelId: string, 
+    authToken: string, 
+    skip: number = 0, 
+    count: number = -1,
+    userId?: string,
+    userName?: string,
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+  ): Promise<ChatSession[]> {
+    logger.debug(`Getting chat sessions for channel ${channelId}`);
+
+    try {
+      // If we have authenticated fetch and user ID, try to get from our API first
+      if (authenticatedFetch && userId) {
+        try {
+          const response = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}`);
+          
+          if (response.ok) {
+            const data = await response.json();
+            const persistentSessions = data.data.chatSessions;
+            
+            if (persistentSessions.length > 0) {
+              logger.debug(`Found ${persistentSessions.length} persistent sessions for channel ${channelId}`);
+              
+              // Convert to chat service format
+              return persistentSessions.map((session: any) => ({
+                id: session.externalSessionId || session.id,
+                title: session.title,
+                createdOn: session.createdAt,
+                systemDescription: session.systemDescription,
+                memoryBalance: session.memoryBalance,
+                enabledPlugins: session.enabledPlugins,
+                contextId: session.contextId
+              }));
+            }
+          }
+        } catch (error) {
+          logger.warn('Failed to get sessions from persistence, falling back to external service:', error);
+        }
+      }
+
+      // Fallback to external service
+      return await chatService.getChatSessionsByChannel(
+        channelId,
+        authToken,
+        skip,
+        count,
+        userId,
+        userName
+      );
+    } catch (error) {
+      logger.error('Error getting chat sessions by channel:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Store an assistant message (typically called from SignalR handlers)
+   */
+  async storeAssistantMessage(
+    chatId: string,
+    content: string,
+    externalMessageId?: string,
+    userId?: string,
+    metadata?: any,
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>,
+    channelId?: string
+  ): Promise<void> {
+    logger.debug('storeAssistantMessage called with:', { 
+      chatId, 
+      hasUserId: !!userId, 
+      hasAuthenticatedFetch: !!authenticatedFetch, 
+      hasChannelId: !!channelId,
+      contentLength: content?.length 
+    });
+
+    if (!userId || !authenticatedFetch || !channelId) {
+      logger.warn('Missing required parameters for assistant message persistence:', {
+        hasUserId: !!userId,
+        hasAuthenticatedFetch: !!authenticatedFetch,
+        hasChannelId: !!channelId
+      });
+      return;
+    }
+
+    try {
+      // Find the persistent session
+      logger.debug(`Looking up sessions for channel: ${channelId}`);
+      const sessionResponse = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}`);
+      
+      if (!sessionResponse.ok) {
+        const errorText = await sessionResponse.text();
+        logger.warn(`Failed to find session for storing assistant message. Status: ${sessionResponse.status}, Error: ${errorText}`);
+        return;
+      }
+
+      const sessionData = await sessionResponse.json();
+      logger.debug('Session lookup response:', sessionData);
+      
+      const sessions = sessionData.data.chatSessions;
+      logger.debug(`Found ${sessions.length} sessions for channel ${channelId}`);
+      
+      const persistentSession = sessions.find((s: any) => s.externalSessionId === chatId);
+      logger.debug(`Looking for session with externalSessionId: ${chatId}`, {
+        found: !!persistentSession,
+        sessionIds: sessions.map((s: any) => ({ id: s.id, externalSessionId: s.externalSessionId }))
+      });
+
+      if (persistentSession) {
+        const messageData = {
+          chatSessionId: persistentSession.id,
+          authorRole: 'assistant',
+          content,
+          externalMessageId,
+          metadata: metadata || {}
+        };
+        
+        logger.debug('Attempting to save assistant message with data:', messageData);
+        
+        const response = await authenticatedFetch('/api/chat/messages', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json'
+          },
+          body: JSON.stringify(messageData)
+        });
+        
+        if (!response.ok) {
+          const errorText = await response.text();
+          logger.error(`Failed to save assistant message. Status: ${response.status}, Error: ${errorText}`);
+          throw new Error(`Failed to save assistant message: ${response.status} - ${errorText}`);
+        }
+        
+        const result = await response.json();
+        logger.debug(`Successfully stored assistant message in persistence for session ${persistentSession.id}`, result);
+      } else {
+        logger.warn(`No persistent session found for external session ${chatId}. Sessions found:`, sessions);
+      }
+    } catch (error) {
+      logger.error('Error storing assistant message:', error);
+      // Don't throw - this shouldn't break the chat flow
+    }
+  }
+}
+
+// Export a singleton instance
+export const clientChatService = new ClientChatService();

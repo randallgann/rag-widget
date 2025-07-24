@@ -63,6 +63,10 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
       foreignKey: 'channelId',
       as: 'videos'
     });
+    Channel.hasMany(models.ChatSession, {
+      foreignKey: 'channelId',
+      as: 'chatSessions'
+    });
   }
 }
 

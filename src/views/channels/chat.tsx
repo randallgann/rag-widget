@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
-import { ChatSession, ChatMessage, ConnectionStatus } from '../../services/chat';
-import { chatService } from '../../services/chat';
+import { ChatSession, ChatMessage, ConnectionStatus } from '../../services/chat/types';
+import { clientChatService } from '../../services/chat/clientChatService';
 import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
@@ -155,7 +155,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       
       // Get chat configuration and set the API URL
       const config = await configService.getChatConfig();
-      chatService.setApiUrl(config.chatApiUrl);
+      clientChatService.setApiUrl(config.chatApiUrl);
       logger.debug(`Chat API URL configured: ${config.chatApiUrl}`);
       
       // Get authentication token
@@ -169,24 +169,27 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         userName: user?.name,
         hasUser: !!user
       });
-      const session = await chatService.getOrCreateChatSession(
+      const session = await clientChatService.getOrCreateChatSession(
         channelId, 
         accessToken,
         user?.id, // Pass user ID if available
-        user?.name // Pass user name if available
+        user?.name, // Pass user name if available
+        authenticatedFetch // Pass authenticated fetch for API calls
       );
       setChatSession(session);
       logger.debug('Chat session initialized:', session);
       
       // Load chat messages with pagination parameters
       logger.debug(`Loading messages for chat session ${session.id}`);
-      const chatMessages = await chatService.getChatMessages(
+      const chatMessages = await clientChatService.getChatMessages(
         session.id, 
         accessToken, 
         0, 
         -1,
         user?.id, // Pass user ID if available
-        user?.name // Pass user name if available
+        user?.name, // Pass user name if available
+        authenticatedFetch, // Pass authenticated fetch for API calls
+        channelId // Pass channel ID for persistence lookup
       );
       logger.debug(`Loaded ${chatMessages?.length || 0} messages`);
       logger.debug('[CHAT DEBUG] About to start message processing, chatMessages type:', typeof chatMessages);
@@ -331,6 +334,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     setLoadingChat(true);
     setIsTyping(false);
     
+    // Clear persisted message tracking for the new channel
+    persistedMessagesRef.current.clear();
+    
     // No cleanup needed for this effect
   }, [channelId]);
   
@@ -344,6 +350,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         // Verify we have a valid channelId
         if (!channelId) {
           throw new Error('Cannot initialize chat: Missing channelId parameter');
+        }
+        
+        // Wait for user to be loaded
+        if (!user) {
+          logger.debug('User not loaded yet, skipping chat initialization');
+          return;
         }
         
         // Wait for connection to be established first
@@ -399,11 +411,20 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       setError(null);
       setIsTyping(false);
       setLoadingChat(false);
+      
+      // Clear persisted message tracking
+      persistedMessagesRef.current.clear();
     };
-  }, [channelId, connectionStatus, joinGroup, leaveGroup, initializeChatSession]); // Re-run when connectionStatus changes
+  }, [channelId, connectionStatus, user, joinGroup, leaveGroup, initializeChatSession]); // Re-run when connectionStatus or user changes
   
   // Auto-scroll reference
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  
+  // Ref to store persistence timeouts for streaming messages
+  const persistenceTimeoutsRef = useRef<Record<string, NodeJS.Timeout>>({});
+  
+  // Ref to track which messages have already been persisted to prevent duplicates
+  const persistedMessagesRef = useRef<Set<string>>(new Set());
   
   // Function to scroll to the bottom of the chat
   const scrollToBottom = useCallback(() => {
@@ -455,6 +476,10 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
         });
         
+        // Store assistant message in persistence
+        // Don't save here - let ReceiveMessageUpdate handle persistence after streaming is complete
+        logger.debug('Received complete message via ReceiveMessage event - persistence will be handled by ReceiveMessageUpdate');
+        
         setIsTyping(false);
         setError(null);
         setTimeout(scrollToBottom, 100);
@@ -505,6 +530,54 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           }
         });
         
+        // Only save to persistence when streaming is complete
+        // We detect completion by waiting for a pause in updates
+        const messageId = message.id;
+        
+        // Use a ref to store timeouts to avoid global window pollution
+        if (!persistenceTimeoutsRef.current) {
+          persistenceTimeoutsRef.current = {};
+        }
+        
+        // Clear any existing timeout for this message
+        if (persistenceTimeoutsRef.current[messageId]) {
+          clearTimeout(persistenceTimeoutsRef.current[messageId]);
+        }
+        
+        // Set a timeout to save the message after streaming appears to be complete
+        persistenceTimeoutsRef.current[messageId] = setTimeout(async () => {
+          // Check if this message has already been persisted
+          if (persistedMessagesRef.current.has(messageId)) {
+            logger.debug(`Message ${messageId} already persisted, skipping duplicate save`);
+            delete persistenceTimeoutsRef.current[messageId];
+            return;
+          }
+          
+          logger.debug('Saving complete assistant message to persistence after streaming ended');
+          
+          try {
+            await clientChatService.storeAssistantMessage(
+              message.chatId,
+              message.content,
+              message.id,
+              user?.id,
+              { signalR: true, update: true, streamingComplete: true },
+              authenticatedFetch,
+              channelId
+            );
+            
+            // Mark this message as persisted
+            persistedMessagesRef.current.add(messageId);
+            logger.debug(`Marked message ${messageId} as persisted`);
+            
+          } catch (error) {
+            logger.error('Failed to persist assistant message update:', error);
+          }
+          
+          // Clean up timeout
+          delete persistenceTimeoutsRef.current[messageId];
+        }, 1500); // Wait 1.5 seconds after last update to ensure streaming is complete
+        
         setIsTyping(false);
         setError(null);
         setTimeout(scrollToBottom, 100);
@@ -542,10 +615,19 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     
     // Cleanup subscriptions on unmount or when chat session changes
     return () => {
-      logger.debug('Cleaning up SignalR subscriptions');
+      logger.debug('Cleaning up SignalR subscriptions and persistence timeouts');
       unsubscribeMessage();
       unsubscribeMessageUpdate();
       unsubscribeStatus();
+      
+      // Clear any pending persistence timeouts
+      Object.values(persistenceTimeoutsRef.current).forEach(timeout => {
+        clearTimeout(timeout);
+      });
+      persistenceTimeoutsRef.current = {};
+      
+      // Clear persisted message tracking for the new session
+      persistedMessagesRef.current.clear();
     };
   }, [chatSession, subscribe, scrollToBottom]); // Re-subscribe when chat session changes
 
@@ -623,14 +705,15 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         hasUser: !!user
       });
       
-      await chatService.sendChatMessage(
+      await clientChatService.sendChatMessage(
         chatSession.id,
         messageContent, // Use saved content
         channelId, // Use channel ID as context
         accessToken,
         'message', // Default message type
         user?.id, // Pass user ID if available
-        user?.name // Pass user name if available
+        user?.name, // Pass user name if available
+        authenticatedFetch // Pass authenticated fetch for API calls
       );
       
       logger.debug('Message sent successfully via HTTP API', messageId);

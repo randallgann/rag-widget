@@ -55,6 +55,8 @@ import Channel from './db/models/Channel';
 import Video from './db/models/Video';
 import User from './db/models/User';
 import Widget from './db/models/Widget';
+import ChatSession from './db/models/ChatSession';
+import ChatMessage from './db/models/ChatMessage';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -65,6 +67,7 @@ import queryRoutes from './api/routes/queryRoutes';
 import videoRoutes from './api/routes/videoRoutes';
 import proxyRoutes from './api/routes/proxyRoutes';
 import webhookRoutes from './api/routes/webhookRoutes';
+import chatRoutes from './api/routes/chatRoutes';
 
 const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
@@ -152,6 +155,7 @@ app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
 app.use('/api/webhooks', webhookRoutes);
+app.use('/api/chat', chatRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
@@ -175,7 +179,7 @@ app.get('*', (req: Request, res: Response, next: NextFunction) => {
 app.use(errorHandler);
 
 // Initialize model associations
-const models = { User, Channel, Video, Widget };
+const models = { User, Channel, Video, Widget, ChatSession, ChatMessage };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
