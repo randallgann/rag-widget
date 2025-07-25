@@ -1184,6 +1184,8 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           contextId={channelId!}
           authenticatedFetch={authenticatedFetch}
           onUpdate={setHasCustomSystemDescription}
+          userId={user?.id}
+          userName={user?.email}
         />
       </div>
 

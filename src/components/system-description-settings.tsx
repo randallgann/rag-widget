@@ -17,6 +17,8 @@ interface SystemDescriptionSettingsProps {
   contextId: string;
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   onUpdate?: (hasCustomDescription: boolean) => void;
+  userId?: string;
+  userName?: string;
 }
 
 interface SystemDescriptionState {
@@ -35,7 +37,9 @@ const CHARACTER_LIMIT = 2000;
 export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps> = ({
   contextId,
   authenticatedFetch,
-  onUpdate
+  onUpdate,
+  userId,
+  userName
 }) => {
   const [state, setState] = useState<SystemDescriptionState>({
     contextId,
@@ -80,6 +84,12 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
 
   // Load system description
   const loadSystemDescription = async () => {
+    // Don't load if user info is not available
+    if (!userId || !userName) {
+      logger.debug('Cannot load system description without user info', { userId, userName });
+      return;
+    }
+
     try {
       setState(prev => ({ ...prev, isLoading: true, error: null }));
       
@@ -92,8 +102,10 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
       const accessToken = await getAuthToken();
       
       // Fetch system description
-      const response = await systemDescriptionService.getSystemDescription(contextId, accessToken);
+      const response = await systemDescriptionService.getSystemDescription(contextId, accessToken, userId, userName);
       logger.debug('System description loaded:', response);
+      logger.debug('systemDescription value:', response.systemDescription);
+      logger.debug('hasCustomSystemDescription value:', response.hasCustomSystemDescription);
       
       setState(prev => ({
         ...prev,
@@ -122,6 +134,12 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
   const saveSystemDescription = async () => {
     if (!state.currentDescription) return;
     
+    // Don't save if user info is not available
+    if (!userId || !userName) {
+      logger.error('Cannot save system description without user info', { userId, userName });
+      return;
+    }
+    
     try {
       setState(prev => ({ ...prev, isLoading: true, error: null }));
       
@@ -130,7 +148,9 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
       const response = await systemDescriptionService.updateSystemDescription(
         contextId,
         state.currentDescription,
-        accessToken
+        accessToken,
+        userId,
+        userName
       );
       
       logger.debug('System description saved:', response);
@@ -161,12 +181,18 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
 
   // Reset to default
   const resetToDefault = async () => {
+    // Don't reset if user info is not available
+    if (!userId || !userName) {
+      logger.error('Cannot reset system description without user info', { userId, userName });
+      return;
+    }
+    
     try {
       setState(prev => ({ ...prev, isLoading: true, error: null }));
       
       const accessToken = await getAuthToken();
       
-      await systemDescriptionService.resetSystemDescription(contextId, accessToken);
+      await systemDescriptionService.resetSystemDescription(contextId, accessToken, userId, userName);
       
       // Reload the description to get the new default
       await loadSystemDescription();
@@ -213,12 +239,19 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
     }));
   };
 
-  // Load data on mount
+  // Load data on mount and when user info becomes available
   useEffect(() => {
-    loadSystemDescription();
-  }, [contextId]);
+    // Only load system description if we have user information
+    if (userId && userName) {
+      logger.debug('User info available, loading system description');
+      loadSystemDescription();
+    } else {
+      logger.debug('Waiting for user info before loading system description', { userId, userName });
+    }
+  }, [contextId, userId, userName]);
 
-  if (state.isLoading && !state.currentDescription) {
+  // Show loading state if we're loading OR waiting for user info
+  if (state.isLoading || (!userId || !userName)) {
     return (
       <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
         <div className="animate-pulse">
