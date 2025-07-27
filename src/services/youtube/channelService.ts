@@ -574,7 +574,7 @@ export class ChannelService {
   }
 
   /**
-   * Helper function to cleanup Qdrant collection
+   * Helper function to cleanup Qdrant collections
    * 
    * @param channelId - ID of the channel
    */
@@ -587,24 +587,36 @@ export class ChannelService {
         return;
       }
 
-      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-default
-      const collectionName = `cc-${channel.userId}-${channelId}-default`;
+      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-{type}
+      const baseCollectionName = `cc-${channel.userId}-${channelId}`;
+      const collections = [
+        `${baseCollectionName}-default`,  // Transcript embeddings
+        `${baseCollectionName}-memory`    // Chat message memory
+      ];
       
       // Delete directly from Qdrant instead of relying on chat-copilot API
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
-      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
-        method: 'DELETE',
-      });
+      
+      for (const collectionName of collections) {
+        try {
+          const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
+            method: 'DELETE',
+          });
 
-      if (response.ok) {
-        logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
-      } else if (response.status === 404) {
-        logger.debug(`Qdrant collection not found (already deleted): ${collectionName}`);
-      } else {
-        logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
+          if (response.ok) {
+            logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
+          } else if (response.status === 404) {
+            logger.debug(`Qdrant collection not found (already deleted): ${collectionName}`);
+          } else {
+            logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
+          }
+        } catch (collectionError) {
+          logger.error(`Error deleting Qdrant collection ${collectionName}`, collectionError);
+          // Continue with next collection even if one fails
+        }
       }
     } catch (error) {
-      logger.error(`Error cleaning up Qdrant collection for channel ${channelId}`, error);
+      logger.error(`Error cleaning up Qdrant collections for channel ${channelId}`, error);
       // Don't throw - this is not critical for channel deletion
     }
   }

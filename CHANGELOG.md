@@ -10,6 +10,24 @@ Each entry should include:
 
 ## Changes
 
+### 2025-07-26 (Channel Deletion Memory Collection Cleanup - COMPLETED)
+- **Enhanced Qdrant Collection Cleanup for Complete Channel Deletion**:
+  - **Problem**: When deleting channels, only the `-default` Qdrant collection (transcript embeddings) was being deleted, but the `-memory` collection (chat message memory) was left behind
+  - **Solution**: Modified `cleanupQdrantCollection()` method to delete both collection types:
+    - `-default` collection: Contains transcript embeddings for RAG functionality
+    - `-memory` collection: Contains chat message history and conversation memory
+  - **Implementation Details**:
+    - Updated collection cleanup logic to iterate through both collection types
+    - Maintained error resilience - if one collection fails to delete, cleanup continues with the next
+    - Enhanced logging to track deletion of both collection types
+    - Preserved existing error handling that allows channel deletion to proceed even if Qdrant cleanup fails
+  - **Technical Changes**:
+    - Modified `src/services/youtube/channelService.ts` - Enhanced `cleanupQdrantCollection()` method
+    - Added array iteration for both `-default` and `-memory` collection patterns
+    - Updated JSDoc comment to reflect plural "collections" cleanup
+    - Added individual try-catch blocks for each collection deletion
+  - **Result**: Channel deletion now properly cleans up all associated Qdrant vector data, preventing orphaned chat memory collections
+
 ### 2025-07-24 (Chat Persistence Bot Message Fix - COMPLETED)
 - **Fixed Bot Messages Not Being Saved to Database**:
   - **Problem**: Bot/assistant messages were not being persisted to the database, only user messages were saved
