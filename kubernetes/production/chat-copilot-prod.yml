@@ -1,0 +1,153 @@
+# Chat Copilot WebAPI Production Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: chat-copilot-config
+  namespace: rag-widget
+data:
+  Authentication__Type: "None"
+  ASPNETCORE_ENVIRONMENT: "Production"
+  ASPNETCORE_PATHBASE: "/chat-copilot"
+  GOOGLE_PROJECT_ID: "rag-widget"
+  KernelMemory__Services__Qdrant__Endpoint: "http://qdrant:6333"
+  # Performance settings
+  DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
+  DOTNET_EnableDiagnostics: "0"
+  # Logging
+  Logging__LogLevel__Default: "Information"
+  Logging__LogLevel__Microsoft: "Warning"
+  Logging__LogLevel__System: "Warning"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: chat-copilot-webapi
+  namespace: rag-widget
+  labels:
+    app: chat-copilot-webapi
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: chat-copilot-webapi
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: chat-copilot-webapi
+        tier: backend
+    spec:
+      serviceAccountName: chat-copilot-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      initContainers:
+      - name: wait-for-qdrant
+        image: busybox:1.36
+        command: ['sh', '-c', 'until wget -q --spider http://qdrant:6333/healthz; do echo waiting for qdrant; sleep 2; done;']
+      containers:
+      - name: chat-copilot-webapi
+        image: registry.llmexpert.io/rag-widget/chat-copilot-webapi:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 8080
+          name: http
+        envFrom:
+        - configMapRef:
+            name: chat-copilot-config
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+        volumeMounts:
+        - name: gcp-key-volume
+          mountPath: "/app/secrets"
+          readOnly: true
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: gcp-key-volume
+        secret:
+          secretName: gcp-secrets
+          defaultMode: 0400
+          items:
+          - key: gcp-sa-key.json
+            path: gcp-sa-key.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: chat-copilot-webapi
+  namespace: rag-widget
+  labels:
+    app: chat-copilot-webapi
+spec:
+  type: ClusterIP
+  selector:
+    app: chat-copilot-webapi
+  ports:
+  - port: 3080
+    targetPort: 8080
+    name: http
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: chat-copilot-sa
+  namespace: rag-widget
+---
+# Horizontal Pod Autoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: chat-copilot-hpa
+  namespace: rag-widget
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: chat-copilot-webapi
+  minReplicas: 2
+  maxReplicas: 8
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
