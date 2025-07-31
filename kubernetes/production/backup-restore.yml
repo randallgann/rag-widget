@@ -1,0 +1,384 @@
+# Backup and Disaster Recovery Configuration
+
+# PostgreSQL Backup CronJob
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: postgres-backup
+  namespace: rag-widget
+spec:
+  schedule: "0 2 * * *"  # Daily at 2:00 AM
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: postgres-backup
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            fsGroup: 999
+          containers:
+          - name: postgres-backup
+            image: postgres:15-alpine
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Starting PostgreSQL backup..."
+              
+              # Create backup filename with timestamp
+              BACKUP_FILE="youtube_rag-$(date +%Y%m%d_%H%M%S).sql.gz"
+              
+              # Create database dump
+              pg_dump -h postgres -U postgres -d youtube_rag --verbose | gzip > /backup/${BACKUP_FILE}
+              
+              # Verify backup file exists and has content
+              if [ -s "/backup/${BACKUP_FILE}" ]; then
+                echo "Backup created successfully: ${BACKUP_FILE}"
+                echo "Backup size: $(du -h /backup/${BACKUP_FILE} | cut -f1)"
+              else
+                echo "ERROR: Backup file is empty or missing"
+                exit 1
+              fi
+              
+              # Keep only last 30 days of backups
+              find /backup -name "youtube_rag-*.sql.gz" -mtime +30 -delete
+              
+              echo "Backup completed successfully"
+            env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_PASSWORD
+            - name: PGHOST
+              value: "postgres"
+            - name: PGUSER
+              valueFrom:
+                secretKeyRef:
+                  name: postgres-secret
+                  key: POSTGRES_USER
+            volumeMounts:
+            - name: backup-storage
+              mountPath: /backup
+            resources:
+              requests:
+                memory: "256Mi"
+                cpu: "100m"
+              limits:
+                memory: "512Mi"
+                cpu: "500m"
+          volumes:
+          - name: backup-storage
+            persistentVolumeClaim:
+              claimName: backup-pvc
+---
+# Backup Storage PVC
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-pvc
+  namespace: rag-widget
+spec:
+  accessModes:
+    - ReadWriteOnce
+  storageClassName: vultr-block-storage
+  resources:
+    requests:
+      storage: 50Gi
+---
+# Qdrant Backup CronJob
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: qdrant-backup
+  namespace: rag-widget
+spec:
+  schedule: "0 3 * * *"  # Daily at 3:00 AM
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 3
+  failedJobsHistoryLimit: 5
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: qdrant-backup
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1000
+            fsGroup: 1000
+          containers:
+          - name: qdrant-backup
+            image: curlimages/curl:8.5.0
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Starting Qdrant backup..."
+              
+              # Create snapshot
+              SNAPSHOT_NAME="qdrant-snapshot-$(date +%Y%m%d_%H%M%S)"
+              
+              # Trigger snapshot creation
+              curl -X POST "http://qdrant:6333/collections/video_transcripts/snapshots" \
+                -H "Content-Type: application/json" \
+                -d "{\"snapshot_name\": \"${SNAPSHOT_NAME}\"}"
+              
+              # Wait for snapshot to complete
+              sleep 30
+              
+              # List snapshots to verify
+              curl -X GET "http://qdrant:6333/collections/video_transcripts/snapshots"
+              
+              echo "Qdrant backup completed: ${SNAPSHOT_NAME}"
+            resources:
+              requests:
+                memory: "64Mi"
+                cpu: "50m"
+              limits:
+                memory: "128Mi"
+                cpu: "100m"
+---
+# Disaster Recovery Job Template
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: postgres-restore-template
+  namespace: rag-widget
+  annotations:
+    job.kubernetes.io/template: "true"
+spec:
+  template:
+    metadata:
+      labels:
+        app: postgres-restore
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 999
+        fsGroup: 999
+      containers:
+      - name: postgres-restore
+        image: postgres:15-alpine
+        command:
+        - /bin/sh
+        - -c
+        - |
+          set -e
+          echo "Starting PostgreSQL restore..."
+          
+          # List available backups
+          echo "Available backups:"
+          ls -la /backup/youtube_rag-*.sql.gz
+          
+          # Use the most recent backup if BACKUP_FILE is not specified
+          if [ -z "$BACKUP_FILE" ]; then
+            BACKUP_FILE=$(ls -t /backup/youtube_rag-*.sql.gz | head -n 1)
+            echo "Using most recent backup: $BACKUP_FILE"
+          fi
+          
+          if [ ! -f "$BACKUP_FILE" ]; then
+            echo "ERROR: Backup file not found: $BACKUP_FILE"
+            exit 1
+          fi
+          
+          # Restore database
+          echo "Restoring from: $BACKUP_FILE"
+          zcat "$BACKUP_FILE" | psql -h postgres -U postgres -d youtube_rag
+          
+          echo "PostgreSQL restore completed successfully"
+        env:
+        - name: PGPASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_PASSWORD
+        - name: PGHOST
+          value: "postgres"
+        - name: PGUSER
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_USER
+        - name: BACKUP_FILE
+          value: ""  # Set this to specific backup file when running restore
+        volumeMounts:
+        - name: backup-storage
+          mountPath: /backup
+        resources:
+          requests:
+            memory: "256Mi"
+            cpu: "100m"
+          limits:
+            memory: "1Gi"
+            cpu: "500m"
+      volumes:
+      - name: backup-storage
+        persistentVolumeClaim:
+          claimName: backup-pvc
+---
+# Backup Verification Job
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: backup-verification
+  namespace: rag-widget
+spec:
+  schedule: "0 4 * * 0"  # Weekly on Sunday at 4:00 AM
+  timeZone: "UTC"
+  concurrencyPolicy: Forbid
+  successfulJobsHistoryLimit: 2
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    spec:
+      template:
+        metadata:
+          labels:
+            app: backup-verification
+        spec:
+          restartPolicy: OnFailure
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 999
+            fsGroup: 999
+          containers:
+          - name: backup-verification
+            image: postgres:15-alpine
+            command:
+            - /bin/sh
+            - -c
+            - |
+              set -e
+              echo "Starting backup verification..."
+              
+              # Find the most recent backup
+              LATEST_BACKUP=$(ls -t /backup/youtube_rag-*.sql.gz | head -n 1)
+              
+              if [ ! -f "$LATEST_BACKUP" ]; then
+                echo "ERROR: No backup files found"
+                exit 1
+              fi
+              
+              echo "Verifying backup: $LATEST_BACKUP"
+              
+              # Check if backup file is valid gzip
+              if ! gzip -t "$LATEST_BACKUP"; then
+                echo "ERROR: Backup file is corrupted (gzip test failed)"
+                exit 1
+              fi
+              
+              # Check if backup contains expected content
+              if ! zcat "$LATEST_BACKUP" | head -n 20 | grep -q "PostgreSQL database dump"; then
+                echo "ERROR: Backup file doesn't appear to be a valid PostgreSQL dump"
+                exit 1
+              fi
+              
+              # Get backup file size and age
+              BACKUP_SIZE=$(du -h "$LATEST_BACKUP" | cut -f1)
+              BACKUP_AGE=$(find "$LATEST_BACKUP" -mtime +1 | wc -l)
+              
+              echo "Backup verification successful:"
+              echo "  File: $LATEST_BACKUP"
+              echo "  Size: $BACKUP_SIZE"
+              echo "  Age: $(stat -c %y "$LATEST_BACKUP")"
+              
+              # Alert if backup is older than 25 hours
+              if [ "$BACKUP_AGE" -gt 0 ]; then
+                echo "WARNING: Latest backup is more than 24 hours old"
+                exit 1
+              fi
+              
+              echo "Backup verification completed successfully"
+            volumeMounts:
+            - name: backup-storage
+              mountPath: /backup
+            resources:
+              requests:
+                memory: "128Mi"
+                cpu: "50m"
+              limits:
+                memory: "256Mi"
+                cpu: "100m"
+          volumes:
+          - name: backup-storage
+            persistentVolumeClaim:
+              claimName: backup-pvc
+---
+# ConfigMap with restore instructions
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: disaster-recovery-guide
+  namespace: rag-widget
+data:
+  README.md: |
+    # Disaster Recovery Guide
+    
+    ## PostgreSQL Restore
+    
+    ### 1. List Available Backups
+    ```bash
+    kubectl exec -n rag-widget deployment/postgres -- ls -la /backup/
+    ```
+    
+    ### 2. Restore from Specific Backup
+    ```bash
+    # Edit the restore job template
+    kubectl create job postgres-restore-$(date +%s) \
+      --from=job/postgres-restore-template \
+      -n rag-widget
+    
+    # Set specific backup file (optional)
+    kubectl set env job/postgres-restore-$(date +%s) \
+      BACKUP_FILE=/backup/youtube_rag-20231201_020000.sql.gz \
+      -n rag-widget
+    ```
+    
+    ### 3. Monitor Restore Progress
+    ```bash
+    kubectl logs -f job/postgres-restore-<timestamp> -n rag-widget
+    ```
+    
+    ## Qdrant Restore
+    
+    ### 1. List Available Snapshots
+    ```bash
+    curl -X GET "http://qdrant:6333/collections/video_transcripts/snapshots"
+    ```
+    
+    ### 2. Restore from Snapshot
+    ```bash
+    curl -X PUT "http://qdrant:6333/collections/video_transcripts/snapshots/recover" \
+      -H "Content-Type: application/json" \
+      -d '{"snapshot_name": "qdrant-snapshot-20231201_030000"}'
+    ```
+    
+    ## Complete Disaster Recovery
+    
+    1. Deploy fresh cluster using production manifests
+    2. Restore PostgreSQL data
+    3. Restore Qdrant snapshots
+    4. Update DNS records if needed
+    5. Verify all services are operational
+    6. Test critical functionality
+    
+    ## Backup Monitoring
+    
+    - Backups run daily at 2:00 AM UTC (PostgreSQL) and 3:00 AM UTC (Qdrant)
+    - Verification runs weekly on Sundays at 4:00 AM UTC
+    - Monitor backup jobs: `kubectl get cronjobs -n rag-widget`
+    - Check backup logs: `kubectl logs -l app=postgres-backup -n rag-widget`

@@ -1,0 +1,244 @@
+# API Service Production Configuration
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: api-service-config
+  namespace: rag-widget
+data:
+  PORT: "3001"
+  NODE_ENV: "production"
+  LOG_LEVEL: "info"
+  DB_HOST: "postgres"
+  DB_PORT: "5432"
+  DB_NAME: "youtube_rag"
+  FRONTEND_URL: "https://llmexpert.io"
+  API_SERVICE_URL: "https://llmexpert.io"
+  KERNEL_API_URL: "http://chat-copilot-webapi:3080"
+  # Rate limiting
+  RATE_LIMIT_WINDOW_MS: "900000"  # 15 minutes
+  RATE_LIMIT_MAX_REQUESTS: "100"
+  # Session configuration
+  SESSION_COOKIE_SECURE: "true"
+  SESSION_COOKIE_HTTPONLY: "true"
+  SESSION_COOKIE_SAMESITE: "strict"
+  SESSION_TIMEOUT: "86400000"  # 24 hours
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api-service
+  namespace: rag-widget
+  labels:
+    app: api-service
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: api-service
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxSurge: 1
+      maxUnavailable: 0
+  template:
+    metadata:
+      labels:
+        app: api-service
+        tier: backend
+    spec:
+      serviceAccountName: api-service-sa
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+      initContainers:
+      - name: wait-for-postgres
+        image: busybox:1.36
+        command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done;']
+      containers:
+      - name: api-service
+        image: registry.llmexpert.io/rag-widget/api-service:latest
+        imagePullPolicy: Always
+        ports:
+        - containerPort: 3001
+          name: http
+        envFrom:
+        - configMapRef:
+            name: api-service-config
+        env:
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_PASSWORD
+        - name: AUTH0_DOMAIN
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: AUTH0_DOMAIN
+        - name: AUTH0_CLIENT_ID
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: AUTH0_CLIENT_ID
+        - name: AUTH0_CLIENT_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: AUTH0_CLIENT_SECRET
+        - name: AUTH0_CALLBACK_URL
+          value: "https://llmexpert.io/api/auth/callback"
+        - name: AUTH0_AUDIENCE
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: AUTH0_AUDIENCE
+        - name: SESSION_KEY
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: SESSION_KEY
+        - name: YOUTUBE_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys-secret
+              key: YOUTUBE_API_KEY
+        - name: GOOGLE_APPLICATION_CREDENTIALS
+          value: "/var/secrets/google/gcp-sa-key.json"
+        - name: GCP_PROJECT_ID
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: GCP_PROJECT_ID
+        - name: GCP_PUBSUB_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: GCP_PUBSUB_TOPIC
+        - name: GCP_STORAGE_BUCKET
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: GCP_STORAGE_BUCKET
+        - name: GCP_PUBSUB_STATUS_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_PROGRESS_TOPIC
+        - name: GCP_PUBSUB_RESULTS_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_RESULTS_TOPIC
+        resources:
+          requests:
+            memory: "512Mi"
+            cpu: "250m"
+          limits:
+            memory: "1Gi"
+            cpu: "1000m"
+        livenessProbe:
+          httpGet:
+            path: /api/health
+            port: 3001
+          initialDelaySeconds: 30
+          periodSeconds: 30
+          timeoutSeconds: 10
+          failureThreshold: 3
+        readinessProbe:
+          httpGet:
+            path: /api/health
+            port: 3001
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 5
+          successThreshold: 1
+          failureThreshold: 3
+        volumeMounts:
+        - name: gcp-key-volume
+          mountPath: "/var/secrets/google"
+          readOnly: true
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: false  # Node.js app needs write access
+          capabilities:
+            drop:
+            - ALL
+      volumes:
+      - name: gcp-key-volume
+        secret:
+          secretName: gcp-secrets
+          defaultMode: 0400
+          items:
+          - key: gcp-sa-key.json
+            path: gcp-sa-key.json
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: api-service
+  namespace: rag-widget
+  labels:
+    app: api-service
+spec:
+  type: ClusterIP
+  selector:
+    app: api-service
+  ports:
+  - port: 3001
+    targetPort: 3001
+    name: http
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: api-service-sa
+  namespace: rag-widget
+---
+# Horizontal Pod Autoscaler
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: api-service-hpa
+  namespace: rag-widget
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: api-service
+  minReplicas: 2
+  maxReplicas: 10
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+  behavior:
+    scaleDown:
+      stabilizationWindowSeconds: 300
+      policies:
+      - type: Percent
+        value: 10
+        periodSeconds: 60
+    scaleUp:
+      stabilizationWindowSeconds: 60
+      policies:
+      - type: Percent
+        value: 100
+        periodSeconds: 30
+      - type: Pods
+        value: 2
+        periodSeconds: 60
