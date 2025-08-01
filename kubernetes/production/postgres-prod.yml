@@ -8,7 +8,7 @@ type: Opaque
 data:
   # IMPORTANT: Replace these with strong passwords before deploying
   POSTGRES_USER: cG9zdGdyZXM=  # base64 encoded "postgres" - CHANGE THIS
-  POSTGRES_PASSWORD: REPLACE_WITH_BASE64_ENCODED_STRONG_PASSWORD
+  POSTGRES_PASSWORD: cG9zdGdyZXM=
 ---
 apiVersion: v1
 kind: ConfigMap
