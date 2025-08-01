@@ -1,6 +1,6 @@
 # Production Deployment Guide for Vultr Cloud
 
-This comprehensive guide covers deploying the RAG Widget application to production on Vultr Cloud infrastructure.
+This comprehensive guide covers deploying the RAG Widget application to production on Vultr Cloud infrastructure. This guide assumes you are working as a non-root user with sudo privileges.
 
 ## Table of Contents
 
@@ -42,28 +42,47 @@ www.llmexpert.io      CNAME llmexpert.io
 
 ### 1. Initial Server Setup
 
+First, create a non-root user if you don't already have one:
+
 ```bash
-# Connect to your Vultr server
+# Connect to your Vultr server as root initially
 ssh root@<VULTR_SERVER_IP>
 
+# Create a new user (replace 'deploy' with your preferred username)
+adduser rgann
+
+# Add user to sudo group
+usermod -aG sudo rgann
+
+# Copy SSH keys to new user (optional but recommended)
+rsync --archive --chown=deploy:deploy ~/.ssh /home/deploy
+
+# Exit and reconnect as the new user
+exit
+ssh deploy@<VULTR_SERVER_IP>
+```
+
+Now continue with the setup as the non-root user:
+
+```bash
 # Update system
-apt update && apt upgrade -y
+sudo apt update && sudo apt upgrade -y
 
 # Install essential packages
-apt install -y curl wget vim ufw fail2ban
+sudo apt install -y curl wget vim ufw fail2ban
 
 # Configure firewall
-ufw default deny incoming
-ufw default allow outgoing
-ufw allow ssh
-ufw allow 80/tcp
-ufw allow 443/tcp
-ufw allow 6443/tcp  # Kubernetes API
-ufw enable
+sudo ufw default deny incoming
+sudo ufw default allow outgoing
+sudo ufw allow ssh
+sudo ufw allow 80/tcp
+sudo ufw allow 443/tcp
+sudo ufw allow 6443/tcp  # Kubernetes API
+sudo ufw --force enable
 
 # Configure fail2ban
-systemctl enable fail2ban
-systemctl start fail2ban
+sudo systemctl enable fail2ban
+sudo systemctl start fail2ban
 ```
 
 ### 2. Docker Installation
@@ -71,13 +90,13 @@ systemctl start fail2ban
 ```bash
 # Install Docker
 curl -fsSL https://get.docker.com -o get-docker.sh
-sh get-docker.sh
+sudo sh get-docker.sh
 
-# Add user to docker group (if using non-root user)
-usermod -aG docker $USER
+# Add your user to docker group to run docker without sudo
+sudo usermod -aG docker $USER
 
 # Configure Docker daemon
-cat > /etc/docker/daemon.json <<EOF
+sudo tee /etc/docker/daemon.json <<EOF
 {
   "log-driver": "json-file",
   "log-opts": {
@@ -88,8 +107,15 @@ cat > /etc/docker/daemon.json <<EOF
 }
 EOF
 
-systemctl restart docker
-systemctl enable docker
+sudo systemctl restart docker
+sudo systemctl enable docker
+
+# Log out and back in for group changes to take effect
+exit
+ssh deploy@<VULTR_SERVER_IP>
+
+# Verify docker works without sudo
+docker ps
 ```
 
 ### 3. GitHub SSH Authentication Setup
@@ -125,16 +151,18 @@ git config --global url."git@github.com:".insteadOf "https://github.com/"
 
 ```bash
 # Install K3s (lightweight Kubernetes)
-curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik" sh -
+curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC="--disable traefik" sh -s - --write-kubeconfig-mode 644
 
-# Copy kubeconfig for local access
+# Make k3s kubeconfig accessible to your user
 mkdir -p ~/.kube
-cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+sudo cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
+sudo chown $(id -u):$(id -g) ~/.kube/config
 chmod 600 ~/.kube/config
 
 # Install kubectl (if not already available)
 curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
-install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
+chmod +x kubectl
+sudo mv kubectl /usr/local/bin/
 
 # Install Helm package manager
 curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
@@ -187,12 +215,15 @@ EOF
 First, clone the repository to your server:
 
 ```bash
+# Navigate to your home directory
+cd ~
+
 # Clone the repository using SSH (assumes you completed GitHub SSH setup above)
 git clone git@github.com:randallgann/rag-widget.git
 cd rag-widget
 
 # Make sure you're in the project root directory
-pwd  # Should show /root/rag-widget or similar
+pwd  # Should show /home/deploy/rag-widget or similar
 
 # If you haven't set up SSH authentication, use HTTPS with a Personal Access Token:
 # git clone https://github.com/randallgann/rag-widget.git
@@ -211,6 +242,9 @@ cp kubernetes/production/secrets-template.yml kubernetes/production/secrets.yml
 # Edit the secrets file and replace all placeholder values
 # Use base64 encoding for all secret values:
 echo -n "your-secret-value" | base64
+
+# Edit the file with your preferred editor
+vim kubernetes/production/secrets.yml
 ```
 
 **Required Secrets:**
@@ -262,7 +296,7 @@ chmod +x scripts/build-production-images.sh
 ./scripts/build-production-images.sh
 
 # Fix line endings if error when trying to run build script
-apt-get update && apt-get install -y dos2unix
+sudo apt-get update && sudo apt-get install -y dos2unix
 dos2unix scripts/build-production-images.sh
 ```
 
@@ -272,7 +306,8 @@ dos2unix scripts/build-production-images.sh
 # Make deployment script executable
 chmod +x scripts/production-deploy.sh
 
-kubectl apply -f kubernetes/secrets.yml
+# Apply secrets
+kubectl apply -f kubernetes/production/secrets.yml
 
 # Run the production deployment
 ./scripts/production-deploy.sh
@@ -364,11 +399,11 @@ kubectl get cronjobs -n rag-widget
 
 **Weekly:**
 - Check backup status: `kubectl get jobs -l app=postgres-backup -n rag-widget`
-- Review security updates: `apt list --upgradable`
+- Review security updates: `sudo apt list --upgradable`
 - Monitor disk usage: `df -h`
 
 **Monthly:**
-- Update system packages: `apt update && apt upgrade`
+- Update system packages: `sudo apt update && sudo apt upgrade`
 - Review and rotate logs
 - Performance optimization review
 
@@ -508,5 +543,44 @@ kubectl create job postgres-restore-$(date +%s) \
 3. **CDN**: Consider using a CDN for static assets
 4. **Caching**: Implement application-level caching where appropriate
 5. **Connection Pooling**: Configure database connection pooling
+
+## Additional Non-Root User Considerations
+
+### File Permissions
+When working as a non-root user, be aware of file permissions:
+
+```bash
+# If you encounter permission issues with volumes or config files
+# Example: fixing permissions for a persistent volume
+sudo chown -R $(id -u):$(id -g) /path/to/volume
+
+# For k3s related files that need specific permissions
+sudo chmod 644 /etc/rancher/k3s/k3s.yaml
+```
+
+### Systemd Services
+If you need to manage systemd services:
+
+```bash
+# Check service status
+sudo systemctl status k3s
+
+# Restart services
+sudo systemctl restart k3s
+
+# View logs
+sudo journalctl -u k3s -f
+```
+
+### Docker Registry Credentials
+Store Docker credentials securely:
+
+```bash
+# Credentials are stored in your home directory
+ls -la ~/.docker/config.json
+
+# Ensure proper permissions
+chmod 600 ~/.docker/config.json
+```
 
 This guide provides a comprehensive foundation for deploying and maintaining your RAG Widget application in production on Vultr Cloud. Remember to adapt the configurations to your specific needs and always test changes in a staging environment first.
