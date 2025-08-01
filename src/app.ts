@@ -74,7 +74,28 @@ const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
-// Session configuration
+// Session configuration - extract domain from callback URL for cookie domain
+const getSessionCookieDomain = (): string | undefined => {
+  if (process.env.NODE_ENV !== 'production') {
+    return undefined; // No domain restriction in development
+  }
+  
+  // Extract domain from AUTH0_CALLBACK_URL or fallback to environment variable
+  const callbackUrl = process.env.AUTH0_CALLBACK_URL || config.auth.auth0.callbackUrl;
+  if (callbackUrl) {
+    try {
+      const url = new URL(callbackUrl);
+      // Return domain without leading dot for better compatibility
+      return url.hostname;
+    } catch (error) {
+      logger.warn('Failed to parse AUTH0_CALLBACK_URL for cookie domain', error);
+    }
+  }
+  
+  // Fallback to environment variable or undefined
+  return process.env.SESSION_COOKIE_DOMAIN || undefined;
+};
+
 const sessionConfig: session.SessionOptions = {
   store: sessionStore,
   secret: config.session.secret || 'your-secret-key',
@@ -86,11 +107,21 @@ const sessionConfig: session.SessionOptions = {
     maxAge: 24 * 60 * 60 * 1000, // 24 hours
     sameSite: 'lax',
     path: '/',
-    domain: process.env.NODE_ENV === 'production' ? '.llmexpert.io' : undefined
+    domain: getSessionCookieDomain()
   },
   name: 'rag-widget.sid',
   proxy: process.env.NODE_ENV === 'production' // Trust proxy in production
 };
+
+// Log session configuration for debugging
+logger.info('Session configuration', {
+  cookieDomain: sessionConfig.cookie?.domain || 'undefined',
+  cookieSecure: sessionConfig.cookie?.secure,
+  cookieSameSite: sessionConfig.cookie?.sameSite,
+  trustProxy: sessionConfig.proxy,
+  sessionName: sessionConfig.name,
+  storeType: sessionStore.constructor.name
+});
 
 // Middleware
 app.use(session(sessionConfig));
