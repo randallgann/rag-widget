@@ -69,7 +69,7 @@ Now continue with the setup as the non-root user:
 sudo apt update && sudo apt upgrade -y
 
 # Install essential packages
-sudo apt install -y curl wget vim ufw fail2ban
+sudo apt install -y curl wget vim ufw fail2ban dos2unix
 
 # Configure firewall
 sudo ufw default deny incoming
@@ -220,6 +220,9 @@ cd ~
 
 # Clone the repository using SSH (assumes you completed GitHub SSH setup above)
 git clone git@github.com:randallgann/rag-widget.git
+git clone chat-copliot
+git clone landing-page
+git clone video-processing-service
 cd rag-widget
 
 # Make sure you're in the project root directory
@@ -293,11 +296,8 @@ docker login registry.llmexpert.io
 
 # Build and push images
 chmod +x scripts/build-production-images.sh
-./scripts/build-production-images.sh
-
-# Fix line endings if error when trying to run build script
-sudo apt-get update && sudo apt-get install -y dos2unix
 dos2unix scripts/build-production-images.sh
+./scripts/build-production-images.sh
 ```
 
 ### 4. Deploy Application

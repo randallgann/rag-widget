@@ -62,48 +62,81 @@ docker build \
     -t $REGISTRY:postgres-latest \
     -f database/Dockerfile ./database
 
+# Get user home directory
+USER_HOME=$(eval echo ~$USER)
+
 # Build Frontend (if landing page repo is available)
-if [ -d "/root/rag-widget-landing-page" ]; then
-    print_status "Building Frontend..."
+# Check multiple possible locations
+LANDING_PAGE_DIR=""
+if [ -d "$USER_HOME/landing-page" ]; then
+    LANDING_PAGE_DIR="$USER_HOME/landing-page"
+elif [ -d "$USER_HOME/test-landing-page" ]; then
+    LANDING_PAGE_DIR="$USER_HOME/test-landing-page"
+elif [ -d "$USER_HOME/rag-widget-landing-page" ]; then
+    LANDING_PAGE_DIR="$USER_HOME/rag-widget-landing-page"
+fi
+
+if [ -n "$LANDING_PAGE_DIR" ]; then
+    print_status "Building Frontend from $LANDING_PAGE_DIR..."
     docker build \
         --platform linux/amd64 \
         -t $REGISTRY:frontend-$VERSION \
         -t $REGISTRY:frontend-latest \
-        /root/rag-widget-landing-page
+        "$LANDING_PAGE_DIR"
 else
-    print_error "Frontend source not found at /home/rgann/test-landing-page"
-    print_error "Please ensure the landing page repository is available"
+    print_error "Frontend source not found in $USER_HOME"
+    print_error "Please ensure the landing page repository is available at one of:"
+    print_error "  - $USER_HOME/landing-page"
+    print_error "  - $USER_HOME/test-landing-page"
+    print_error "  - $USER_HOME/rag-widget-landing-page"
     exit 1
 fi
 
 # Build Chat Copilot WebAPI (if available)
-if [ -d "/root/rag-widget-chat-copilot" ]; then
-    print_status "Building Chat Copilot WebAPI..."
+# Check multiple possible locations
+CHAT_COPILOT_DIR=""
+if [ -d "$USER_HOME/chat-copilot" ]; then
+    CHAT_COPILOT_DIR="$USER_HOME/chat-copilot"
+elif [ -d "$USER_HOME/rag-widget-chat-copilot" ]; then
+    CHAT_COPILOT_DIR="$USER_HOME/rag-widget-chat-copilot"
+fi
+
+if [ -n "$CHAT_COPILOT_DIR" ]; then
+    print_status "Building Chat Copilot WebAPI from $CHAT_COPILOT_DIR..."
     docker build \
         --platform linux/amd64 \
         -t $REGISTRY:chat-copilot-webapi-$VERSION \
         -t $REGISTRY:chat-copilot-webapi-latest \
-        -f /root/rag-widget-chat-copilot/docker/webapi/Dockerfile \
-        /root/rag-widget-chat-copilot
+        -f "$CHAT_COPILOT_DIR/docker/webapi/Dockerfile" \
+        "$CHAT_COPILOT_DIR"
 else
-    print_error "Chat Copilot source not found at /root/rag-widget-chat-copilot"
-    print_error "Please ensure the chat-copilot repository is available"
+    print_error "Chat Copilot source not found in $USER_HOME"
+    print_error "Please ensure the chat-copilot repository is available at one of:"
+    print_error "  - $USER_HOME/chat-copilot"
+    print_error "  - $USER_HOME/rag-widget-chat-copilot"
     exit 1
 fi
 
 # Build YouTube Video Transcriptor
-if [ -d "/root/video-processing-service" ]; then
-    print_status "Building YouTube Video Transcriptor..."
+VIDEO_PROCESSING_DIR=""
+if [ -d "$USER_HOME/video-processing-service" ]; then
+    VIDEO_PROCESSING_DIR="$USER_HOME/video-processing-service"
+elif [ -d "$USER_HOME/youtube-video-transcriptor" ]; then
+    VIDEO_PROCESSING_DIR="$USER_HOME/youtube-video-transcriptor"
+fi
+
+if [ -n "$VIDEO_PROCESSING_DIR" ]; then
+    print_status "Building YouTube Video Transcriptor from $VIDEO_PROCESSING_DIR..."
     docker build \
         --platform linux/amd64 \
         -t $REGISTRY:youtube-video-transcriptor-$VERSION \
         -t $REGISTRY:youtube-video-transcriptor-latest \
-        -f /root/video-processing-service/Dockerfile.optimized \
-        /root/video-processing-service
+        -f "$VIDEO_PROCESSING_DIR/Dockerfile.optimized" \
+        "$VIDEO_PROCESSING_DIR"
 else
-    print_error "Video processing service not found at /root/video-processing-service"
+    print_error "Video processing service not found in $USER_HOME"
     print_error "Please clone the video processing service repository:"
-    print_error "  cd /root"
+    print_error "  cd $USER_HOME"
     print_error "  git clone <video-processing-service-repo-url> video-processing-service"
     exit 1
 fi
