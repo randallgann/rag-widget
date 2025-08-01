@@ -11,6 +11,11 @@ metadata:
     kubernetes.io/ingress.class: "nginx"
     cert-manager.io/cluster-issuer: "letsencrypt-prod"
     
+    # Session Affinity for Auth0 state parameter consistency
+    nginx.ingress.kubernetes.io/affinity: "cookie"
+    nginx.ingress.kubernetes.io/affinity-cookie-name: "api-service-affinity"
+    nginx.ingress.kubernetes.io/affinity-cookie-max-age: "86400"
+    
     # SSL Configuration
     nginx.ingress.kubernetes.io/ssl-redirect: "true"
     nginx.ingress.kubernetes.io/force-ssl-redirect: "true"

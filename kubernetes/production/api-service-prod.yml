@@ -20,7 +20,7 @@ data:
   # Session configuration
   SESSION_COOKIE_SECURE: "true"
   SESSION_COOKIE_HTTPONLY: "true"
-  SESSION_COOKIE_SAMESITE: "strict"
+  SESSION_COOKIE_SAMESITE: "lax"
   SESSION_TIMEOUT: "86400000"  # 24 hours
 ---
 apiVersion: apps/v1
@@ -176,6 +176,10 @@ metadata:
     app: api-service
 spec:
   type: ClusterIP
+  sessionAffinity: ClientIP
+  sessionAffinityConfig:
+    clientIP:
+      timeoutSeconds: 86400  # 24 hours - match session timeout
   selector:
     app: api-service
   ports:
