@@ -98,7 +98,7 @@ if [ -d "/root/video-processing-service" ]; then
         --platform linux/amd64 \
         -t $REGISTRY:youtube-video-transcriptor-$VERSION \
         -t $REGISTRY:youtube-video-transcriptor-latest \
-        -f /root/video-processing-service/Dockerfile \
+        -f /root/video-processing-service/Dockerfile.optimized \
         /root/video-processing-service
 else
     print_error "Video processing service not found at /root/video-processing-service"
