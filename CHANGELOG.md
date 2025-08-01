@@ -10,6 +10,26 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-01 (Production Auth0 Session State Fix Attempt - ISSUE PERSISTS)
+- **Attempted to Fix Auth0 "Invalid state parameter" Error in Production**:
+  - **Problem**: Auth0 callback returning 400 error with "Invalid state parameter" when users try to login from production landing page
+  - **Root Cause Identified**: Multiple api-service pods (2 replicas) without shared session storage causing session state mismatch between login initiation and callback
+  - **Attempted Solutions**:
+    1. **Added Database Session Store**: Implemented `connect-session-sequelize` to share Express sessions across pods
+    2. **Session Configuration Updates**:
+       - Added `sessionStore` configuration in `src/config/sessionStore.ts`
+       - Updated `src/app.ts` to use database-backed session store
+       - Configured session cookies with proper domain (`.llmexpert.io`), sameSite (`lax`), and proxy trust settings
+       - Added custom session name (`rag-widget.sid`) for better debugging
+    3. **Package Installation**: Added `connect-session-sequelize` dependency
+  - **Files Modified**:
+    - `src/config/sessionStore.ts` - Created new session store configuration
+    - `src/app.ts` - Updated session middleware to use database store
+    - `package.json` - Added connect-session-sequelize dependency
+  - **Alternative Solution Provided**: Session affinity configuration via `kubectl patch service api-service -n rag-widget -p '{"spec":{"sessionAffinity":"ClientIP"}}'`
+  - **Result**: **ISSUE PERSISTS** - The database session store was implemented but the Auth0 state parameter error continues to occur
+  - **Next Steps**: Further investigation needed - possible causes include ingress configuration, cookie domain issues, or Auth0 application settings
+
 ### 2025-07-26 (Channel Deletion Memory Collection Cleanup - COMPLETED)
 - **Enhanced Qdrant Collection Cleanup for Complete Channel Deletion**:
   - **Problem**: When deleting channels, only the `-default` Qdrant collection (transcript embeddings) was being deleted, but the `-memory` collection (chat message memory) was left behind
