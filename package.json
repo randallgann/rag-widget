@@ -38,6 +38,7 @@
     "auth0": "^3.6.0",
     "axios": "^1.8.1",
     "clsx": "^2.1.1",
+    "connect-session-sequelize": "^8.0.2",
     "cookie-parser": "^1.4.7",
     "cors": "^2.8.5",
     "dotenv": "^16.3.1",

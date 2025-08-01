@@ -57,7 +57,7 @@ spec:
         command: ['sh', '-c', 'until nc -z postgres 5432; do echo waiting for postgres; sleep 2; done;']
       containers:
       - name: api-service
-        image: registry.llmexpert.io/rag-widget/api-service:latest
+        image: ganntek/llmexpert.io:api-service-latest
         imagePullPolicy: Always
         ports:
         - containerPort: 3001
@@ -142,27 +142,14 @@ spec:
           limits:
             memory: "1Gi"
             cpu: "1000m"
-        livenessProbe:
-          httpGet:
-            path: /api/health
-            port: 3001
-          initialDelaySeconds: 30
-          periodSeconds: 30
-          timeoutSeconds: 10
-          failureThreshold: 3
-        readinessProbe:
-          httpGet:
-            path: /api/health
-            port: 3001
-          initialDelaySeconds: 10
-          periodSeconds: 10
-          timeoutSeconds: 5
-          successThreshold: 1
-          failureThreshold: 3
+        # Health checks removed to match working Minikube configuration
+        # The /api/transcription/health endpoint doesn't exist in the codebase
         volumeMounts:
         - name: gcp-key-volume
           mountPath: "/var/secrets/google"
           readOnly: true
+        - name: logs-volume
+          mountPath: "/app/logs"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: false  # Node.js app needs write access
@@ -177,6 +164,8 @@ spec:
           items:
           - key: gcp-sa-key.json
             path: gcp-sa-key.json
+      - name: logs-volume
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

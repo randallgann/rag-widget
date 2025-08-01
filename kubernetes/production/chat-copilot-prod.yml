@@ -52,7 +52,7 @@ spec:
         command: ['sh', '-c', 'until wget -q --spider http://qdrant:6333/healthz; do echo waiting for qdrant; sleep 2; done;']
       containers:
       - name: chat-copilot-webapi
-        image: registry.llmexpert.io/rag-widget/chat-copilot-webapi:latest
+        image: ganntek/llmexpert.io:chat-copilot-webapi-latest
         imagePullPolicy: Always
         ports:
         - containerPort: 8080
@@ -88,6 +88,8 @@ spec:
         - name: gcp-key-volume
           mountPath: "/app/secrets"
           readOnly: true
+        - name: tmp-volume
+          mountPath: /tmp
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -102,6 +104,8 @@ spec:
           items:
           - key: gcp-sa-key.json
             path: gcp-sa-key.json
+      - name: tmp-volume
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -154,8 +154,8 @@ kubectl apply -f kubernetes/production/qdrant-prod.yml
 
 # Wait for databases to be ready
 print_status "Waiting for databases to be ready..."
-kubectl wait --for=condition=Available --timeout=300s deployment/postgres -n $NAMESPACE
-kubectl wait --for=condition=Available --timeout=300s deployment/qdrant -n $NAMESPACE
+kubectl wait --for=condition=ready --timeout=300s pod/postgres-0 -n $NAMESPACE
+kubectl wait --for=condition=ready --timeout=300s pod -l app=qdrant -n $NAMESPACE
 
 # Deploy application services
 print_status "Deploying application services..."

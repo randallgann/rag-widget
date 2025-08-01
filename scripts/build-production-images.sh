@@ -8,7 +8,7 @@ set -e  # Exit on any error
 echo "🐳 Building Production Docker Images..."
 
 # Configuration
-REGISTRY="registry.llmexpert.io"
+REGISTRY="ganntek/llmexpert.io"
 VERSION="${1:-latest}"  # Use provided version or default to 'latest'
 PROJECT_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
@@ -50,26 +50,26 @@ cd "$PROJECT_ROOT"
 print_status "Building API Service..."
 docker build \
     --platform linux/amd64 \
-    -t $REGISTRY/rag-widget/api-service:$VERSION \
-    -t $REGISTRY/rag-widget/api-service:latest \
+    -t $REGISTRY:api-service-$VERSION \
+    -t $REGISTRY:api-service-latest \
     -f Dockerfile .
 
 # Build PostgreSQL with pgvector
 print_status "Building PostgreSQL with pgvector..."
 docker build \
     --platform linux/amd64 \
-    -t $REGISTRY/rag-widget/postgres:$VERSION \
-    -t $REGISTRY/rag-widget/postgres:latest \
+    -t $REGISTRY:postgres-$VERSION \
+    -t $REGISTRY:postgres-latest \
     -f database/Dockerfile ./database
 
 # Build Frontend (if landing page repo is available)
-if [ -d "/home/rgann/test-landing-page" ]; then
+if [ -d "/root/rag-widget-landing-page" ]; then
     print_status "Building Frontend..."
     docker build \
         --platform linux/amd64 \
-        -t $REGISTRY/rag-widget/frontend:$VERSION \
-        -t $REGISTRY/rag-widget/frontend:latest \
-        /home/rgann/test-landing-page
+        -t $REGISTRY:frontend-$VERSION \
+        -t $REGISTRY:frontend-latest \
+        /root/rag-widget-landing-page
 else
     print_error "Frontend source not found at /home/rgann/test-landing-page"
     print_error "Please ensure the landing page repository is available"
@@ -77,37 +77,51 @@ else
 fi
 
 # Build Chat Copilot WebAPI (if available)
-if [ -d "/home/rgann/chat-copilot" ]; then
+if [ -d "/root/rag-widget-chat-copilot" ]; then
     print_status "Building Chat Copilot WebAPI..."
     docker build \
         --platform linux/amd64 \
-        -t $REGISTRY/rag-widget/chat-copilot-webapi:$VERSION \
-        -t $REGISTRY/rag-widget/chat-copilot-webapi:latest \
-        -f /home/rgann/chat-copilot/docker/webapi/Dockerfile \
-        /home/rgann/chat-copilot
+        -t $REGISTRY:chat-copilot-webapi-$VERSION \
+        -t $REGISTRY:chat-copilot-webapi-latest \
+        -f /root/rag-widget-chat-copilot/docker/webapi/Dockerfile \
+        /root/rag-widget-chat-copilot
 else
-    print_error "Chat Copilot source not found at /home/rgann/chat-copilot"
+    print_error "Chat Copilot source not found at /root/rag-widget-chat-copilot"
     print_error "Please ensure the chat-copilot repository is available"
     exit 1
 fi
 
-# Build YouTube Video Transcriptor (if available)
-# Note: This would need the transcriptor repository/code
-print_status "YouTube Video Transcriptor build skipped - please build manually if available"
-print_status "Expected image: $REGISTRY/rag-widget/youtube-video-transcriptor:$VERSION"
+# Build YouTube Video Transcriptor
+if [ -d "/root/video-processing-service" ]; then
+    print_status "Building YouTube Video Transcriptor..."
+    docker build \
+        --platform linux/amd64 \
+        -t $REGISTRY:youtube-video-transcriptor-$VERSION \
+        -t $REGISTRY:youtube-video-transcriptor-latest \
+        -f /root/video-processing-service/Dockerfile \
+        /root/video-processing-service
+else
+    print_error "Video processing service not found at /root/video-processing-service"
+    print_error "Please clone the video processing service repository:"
+    print_error "  cd /root"
+    print_error "  git clone <video-processing-service-repo-url> video-processing-service"
+    exit 1
+fi
 
 # Push all images
 print_status "Pushing images to registry..."
 
 IMAGES=(
-    "$REGISTRY/rag-widget/api-service:$VERSION"
-    "$REGISTRY/rag-widget/api-service:latest"
-    "$REGISTRY/rag-widget/postgres:$VERSION"
-    "$REGISTRY/rag-widget/postgres:latest"
-    "$REGISTRY/rag-widget/frontend:$VERSION"
-    "$REGISTRY/rag-widget/frontend:latest"
-    "$REGISTRY/rag-widget/chat-copilot-webapi:$VERSION"
-    "$REGISTRY/rag-widget/chat-copilot-webapi:latest"
+    "$REGISTRY:api-service-$VERSION"
+    "$REGISTRY:api-service-latest"
+    "$REGISTRY:postgres-$VERSION"
+    "$REGISTRY:postgres-latest"
+    "$REGISTRY:frontend-$VERSION"
+    "$REGISTRY:frontend-latest"
+    "$REGISTRY:chat-copilot-webapi-$VERSION"
+    "$REGISTRY:chat-copilot-webapi-latest"
+    "$REGISTRY:youtube-video-transcriptor-$VERSION"
+    "$REGISTRY:youtube-video-transcriptor-latest"
 )
 
 for image in "${IMAGES[@]}"; do
@@ -117,23 +131,23 @@ done
 
 # Create multi-arch manifest (optional, for better compatibility)
 print_status "Creating multi-architecture manifests..."
-for service in api-service postgres frontend chat-copilot-webapi; do
+for service in api-service postgres frontend chat-copilot-webapi youtube-video-transcriptor; do
     print_status "Creating manifest for $service..."
     docker manifest create \
-        $REGISTRY/rag-widget/$service:$VERSION \
-        $REGISTRY/rag-widget/$service:$VERSION || true
-    docker manifest push $REGISTRY/rag-widget/$service:$VERSION || true
+        $REGISTRY:$service-$VERSION \
+        $REGISTRY:$service-$VERSION || true
+    docker manifest push $REGISTRY:$service-$VERSION || true
 done
 
 print_success "All images built and pushed successfully!"
 
 echo ""
 print_status "📋 Built Images:"
-echo "   • $REGISTRY/rag-widget/api-service:$VERSION"
-echo "   • $REGISTRY/rag-widget/postgres:$VERSION"
-echo "   • $REGISTRY/rag-widget/frontend:$VERSION"
-echo "   • $REGISTRY/rag-widget/chat-copilot-webapi:$VERSION"
-echo "   • $REGISTRY/rag-widget/youtube-video-transcriptor:$VERSION (manual build required)"
+echo "   • $REGISTRY:api-service-$VERSION"
+echo "   • $REGISTRY:postgres-$VERSION"
+echo "   • $REGISTRY:frontend-$VERSION"
+echo "   • $REGISTRY:chat-copilot-webapi-$VERSION"
+echo "   • $REGISTRY:youtube-video-transcriptor-$VERSION"
 
 echo ""
 print_status "🚀 Next Steps:"

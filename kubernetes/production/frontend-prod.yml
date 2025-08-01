@@ -1,96 +1,5 @@
 # Frontend (Landing Page) Production Configuration
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: frontend-config
-  namespace: rag-widget
-data:
-  nginx.conf: |
-    user nginx;
-    worker_processes auto;
-    error_log /var/log/nginx/error.log warn;
-    pid /var/run/nginx.pid;
-
-    events {
-        worker_connections 1024;
-        use epoll;
-        multi_accept on;
-    }
-
-    http {
-        include /etc/nginx/mime.types;
-        default_type application/octet-stream;
-
-        log_format main '$remote_addr - $remote_user [$time_local] "$request" '
-                        '$status $body_bytes_sent "$http_referer" '
-                        '"$http_user_agent" "$http_x_forwarded_for"';
-
-        access_log /var/log/nginx/access.log main;
-
-        # Performance optimizations
-        sendfile on;
-        tcp_nopush on;
-        tcp_nodelay on;
-        keepalive_timeout 65;
-        types_hash_max_size 2048;
-        server_tokens off;
-
-        # Gzip compression
-        gzip on;
-        gzip_vary on;
-        gzip_proxied any;
-        gzip_comp_level 6;
-        gzip_types text/plain text/css text/xml text/javascript application/json application/javascript application/xml+rss application/rss+xml application/atom+xml image/svg+xml;
-
-        # Security headers
-        add_header X-Frame-Options "SAMEORIGIN" always;
-        add_header X-Content-Type-Options "nosniff" always;
-        add_header X-XSS-Protection "1; mode=block" always;
-        add_header Referrer-Policy "strict-origin-when-cross-origin" always;
-        add_header Content-Security-Policy "default-src 'self' https:; script-src 'self' 'unsafe-inline' 'unsafe-eval' https:; style-src 'self' 'unsafe-inline' https:; img-src 'self' data: https:; font-src 'self' data: https:; connect-src 'self' https: wss:;" always;
-
-        server {
-            listen 80;
-            server_name _;
-            root /usr/share/nginx/html;
-            index index.html;
-
-            # Health check endpoint
-            location /health {
-                access_log off;
-                return 200 "healthy\n";
-                add_header Content-Type text/plain;
-            }
-
-            # API proxy with proper URL rewriting
-            location /api/auth/ {
-                proxy_pass http://api-service:3001/api/auth/;
-                proxy_http_version 1.1;
-                proxy_set_header Host $host;
-                proxy_set_header X-Real-IP $remote_addr;
-                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
-                proxy_set_header X-Forwarded-Proto $scheme;
-                proxy_set_header X-Forwarded-Host $host;
-                proxy_redirect off;
-            }
-
-            # Static assets with caching
-            location ~* \.(js|css|png|jpg|jpeg|gif|ico|svg|woff|woff2|ttf|eot)$ {
-                expires 1y;
-                add_header Cache-Control "public, immutable";
-            }
-
-            # Main app
-            location / {
-                try_files $uri $uri/ /index.html;
-            }
-
-            # Security: Deny access to hidden files
-            location ~ /\. {
-                deny all;
-            }
-        }
-    }
+# Using Docker image's built-in nginx.conf with /config endpoint
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -121,14 +30,14 @@ spec:
         fsGroup: 101
       containers:
       - name: frontend
-        image: registry.llmexpert.io/rag-widget/frontend:latest
+        image: ganntek/llmexpert.io:frontend-latest
         imagePullPolicy: Always
         ports:
         - containerPort: 80
           name: http
         env:
         - name: API_URL
-          value: "https://llmexpert.io"
+          value: "https://llmexpert.io/api"
         resources:
           requests:
             memory: "128Mi"
@@ -154,9 +63,13 @@ spec:
           successThreshold: 1
           failureThreshold: 3
         volumeMounts:
-        - name: nginx-config
-          mountPath: /etc/nginx/nginx.conf
-          subPath: nginx.conf
+        - name: nginx-conf
+          mountPath: /etc/nginx/conf.d
+        - name: nginx-cache
+          mountPath: /var/cache/nginx
+        - name: nginx-run
+          mountPath: /var/run
+        # Removed nginx-config mount to use Docker image's built-in nginx.conf
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -166,9 +79,13 @@ spec:
             add:
             - NET_BIND_SERVICE
       volumes:
-      - name: nginx-config
-        configMap:
-          name: frontend-config
+      # Removed nginx-config volume to use Docker image's built-in nginx.conf
+      - name: nginx-conf
+        emptyDir: {}
+      - name: nginx-cache
+        emptyDir: {}
+      - name: nginx-run
+        emptyDir: {}
 ---
 apiVersion: v1
 kind: Service

@@ -92,6 +92,33 @@ systemctl restart docker
 systemctl enable docker
 ```
 
+### 3. GitHub SSH Authentication Setup
+
+Set up SSH authentication for cloning private repositories:
+
+```bash
+# Generate SSH key for the server
+ssh-keygen -t ed25519 -C "production-server@llmexpert.io" -f ~/.ssh/id_ed25519 -N ""
+
+# Display the public key
+cat ~/.ssh/id_ed25519.pub
+
+# Copy the output above, then add it to your GitHub account:
+# 1. Go to https://github.com/settings/keys
+# 2. Click "New SSH key"
+# 3. Title: "Production Server - Vultr"
+# 4. Key type: Authentication key
+# 5. Paste the public key
+# 6. Click "Add SSH key"
+
+# Test the connection
+ssh -T git@github.com
+# Should see: "Hi username! You've successfully authenticated..."
+
+# Configure Git to use SSH for GitHub
+git config --global url."git@github.com:".insteadOf "https://github.com/"
+```
+
 ## Kubernetes Cluster Setup
 
 ### 1. K3s Installation
@@ -109,8 +136,12 @@ chmod 600 ~/.kube/config
 curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
 install -o root -g root -m 0755 kubectl /usr/local/bin/kubectl
 
-# Verify cluster
+# Install Helm package manager
+curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+
+# Verify installations
 kubectl get nodes
+helm version
 ```
 
 ### 2. Install Required Controllers
@@ -126,8 +157,10 @@ kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/
 kubectl apply -f https://github.com/kubernetes-sigs/metrics-server/releases/latest/download/components.yaml
 
 # Patch metrics-server for self-signed certificates
-kubectl patch deployment metrics-server -n kube-system --type='json' \
-  -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-", "value": "--kubelet-insecure-tls"}]'
+kubectl patch deployment metrics-server -n kube-system --type='json' -p='[{"op": "add", "path": "/spec/template/spec/containers/0/args/-","value":"--kubelet-insecure-tls"}]'
+
+# Configure NGINX Ingress Controller as LoadBalancer (required for external IP)
+kubectl patch svc ingress-nginx-controller -n ingress-nginx -p '{"spec":{"type":"LoadBalancer"}}'
 ```
 
 ### 3. Configure Storage Class
@@ -149,9 +182,27 @@ EOF
 
 ## Application Deployment
 
-### 1. Prepare Secrets
+### 1. Clone the Repository
 
-First, create your production secrets file:
+First, clone the repository to your server:
+
+```bash
+# Clone the repository using SSH (assumes you completed GitHub SSH setup above)
+git clone git@github.com:randallgann/rag-widget.git
+cd rag-widget
+
+# Make sure you're in the project root directory
+pwd  # Should show /root/rag-widget or similar
+
+# If you haven't set up SSH authentication, use HTTPS with a Personal Access Token:
+# git clone https://github.com/randallgann/rag-widget.git
+# Username: your-github-username
+# Password: your-personal-access-token
+```
+
+### 2. Prepare Secrets
+
+Create your production secrets file:
 
 ```bash
 # Copy the template
@@ -169,32 +220,65 @@ echo -n "your-secret-value" | base64
 - Replicate API token
 - PostgreSQL passwords
 
-### 2. Container Registry Setup
+### 3. Container Registry Setup
+
+#### Option A: Using Docker Hub
+
+If you're using Docker Hub with Google authentication, you need an access token:
 
 ```bash
-# Set up your container registry (example with Docker Hub or private registry)
+# First, create a Docker Hub access token:
+# 1. Go to https://hub.docker.com/settings/security
+# 2. Click "New Access Token"
+# 3. Give it a description (e.g., "rag-widget-production")
+# 4. Set permissions to "Read, Write, Delete"
+# 5. Generate and copy the token
+
+# Login to Docker Hub
+docker login -u ganntek
+# Username: your-dockerhub-username
+# Password: ***REMOVED***
+
+# Or login with one command:
+echo "YOUR_ACCESS_TOKEN" | docker login -u YOUR_USERNAME --password-stdin
+```
+
+#### Option B: Using a Private Registry
+
+```bash
+# Login to your private registry
 docker login registry.llmexpert.io
+# Enter credentials as prompted
+```
+
+#### Build and Push Images
+
+```bash
+# Update the build script with your registry URL if needed
+# Edit scripts/build-production-images.sh to use your registry
 
 # Build and push images
 chmod +x scripts/build-production-images.sh
 ./scripts/build-production-images.sh
+
+# Fix line endings if error when trying to run build script
+apt-get update && apt-get install -y dos2unix
+dos2unix scripts/build-production-images.sh
 ```
 
-### 3. Deploy Application
+### 4. Deploy Application
 
 ```bash
-# Clone the repository to your server
-git clone <your-repo-url>
-cd rag-widget
-
 # Make deployment script executable
 chmod +x scripts/production-deploy.sh
+
+kubectl apply -f kubernetes/secrets.yml
 
 # Run the production deployment
 ./scripts/production-deploy.sh
 ```
 
-### 4. Verify Deployment
+### 5. Verify Deployment
 
 ```bash
 # Check all pods are running

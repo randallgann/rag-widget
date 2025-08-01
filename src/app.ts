@@ -8,6 +8,7 @@ import cookieParser from 'cookie-parser';
 import { config } from './config/environment';
 import { logger } from './config/logger';
 import { errorHandler } from './api/middlewares/errorHandler';
+import { sessionStore } from './config/sessionStore';
 import { testDbConnection } from './config/db';
 import sequelize from './config/db';
 import fs from 'fs';
@@ -73,17 +74,26 @@ const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
-// Middleware
-app.use(session({
+// Session configuration
+const sessionConfig: session.SessionOptions = {
+  store: sessionStore,
   secret: config.session.secret || 'your-secret-key',
   resave: false,
   saveUninitialized: false,
   cookie: {
     secure: process.env.NODE_ENV === 'production',
     httpOnly: true,
-    maxAge: 24 * 60 * 60 * 1000 // 24 hours
-  }
-}));
+    maxAge: 24 * 60 * 60 * 1000, // 24 hours
+    sameSite: 'lax',
+    path: '/',
+    domain: process.env.NODE_ENV === 'production' ? '.llmexpert.io' : undefined
+  },
+  name: 'rag-widget.sid',
+  proxy: process.env.NODE_ENV === 'production' // Trust proxy in production
+};
+
+// Middleware
+app.use(session(sessionConfig));
 // Configure CORS with specific options for chat-copilot
 const apiServiceUrl = process.env.API_SERVICE_URL || 'http://localhost:3001';
 const allowedOrigins = ['http://localhost:3000', 'http://localhost:3001', 'http://localhost:3080'];

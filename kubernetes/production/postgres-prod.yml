@@ -11,19 +11,6 @@ data:
   POSTGRES_PASSWORD: REPLACE_WITH_BASE64_ENCODED_STRONG_PASSWORD
 ---
 apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: postgres-data
-  namespace: rag-widget
-spec:
-  accessModes:
-    - ReadWriteOnce
-  storageClassName: vultr-block-storage
-  resources:
-    requests:
-      storage: 50Gi
----
-apiVersion: v1
 kind: ConfigMap
 metadata:
   name: postgres-config
@@ -87,7 +74,7 @@ spec:
         runAsNonRoot: true
       containers:
       - name: postgres
-        image: docker.io/ankane/pgvector:v0.5.1-pg15
+        image: ganntek/llmexpert.io:postgres-latest
         ports:
         - containerPort: 5432
           name: postgres
@@ -154,7 +141,7 @@ spec:
       name: postgres-data
     spec:
       accessModes: ["ReadWriteOnce"]
-      storageClassName: vultr-block-storage
+      storageClassName: local-path
       resources:
         requests:
           storage: 50Gi
@@ -184,8 +171,136 @@ metadata:
   namespace: rag-widget
 data:
   init.sql: |
-    -- Enable pgvector extension
-    CREATE EXTENSION IF NOT EXISTS vector;
+    -- Initialize the YouTube RAG database
+
+    -- Create extensions
+    CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+    CREATE EXTENSION IF NOT EXISTS "pg_trgm";
+    CREATE EXTENSION IF NOT EXISTS "vector";
+
+    -- ENUM types (need to be created before tables that use them)
+    DROP TYPE IF EXISTS user_role_enum CASCADE;
+    DROP TYPE IF EXISTS status_enum CASCADE;
+    DROP TYPE IF EXISTS processing_status_enum CASCADE;
+
+    CREATE TYPE user_role_enum AS ENUM ('admin', 'user');
+    CREATE TYPE status_enum AS ENUM ('active', 'inactive', 'pending');
+    CREATE TYPE processing_status_enum AS ENUM ('pending', 'processing', 'completed', 'failed');
+
+    -- Create basic tables
+    CREATE TABLE IF NOT EXISTS users (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        email VARCHAR(255) NOT NULL UNIQUE,
+        name VARCHAR(255) NOT NULL,
+        auth0_id VARCHAR(255) NOT NULL UNIQUE,
+        last_login TIMESTAMP WITH TIME ZONE,
+        role user_role_enum DEFAULT 'user',
+        picture VARCHAR(255),
+        preferences JSONB DEFAULT '{}',
+        is_active BOOLEAN DEFAULT TRUE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Channels table
+    CREATE TABLE IF NOT EXISTS channels (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        name VARCHAR(255) NOT NULL,
+        description TEXT,
+        user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        config JSONB DEFAULT '{}',
+        status status_enum DEFAULT 'active',
+        kernel_status VARCHAR(20) DEFAULT 'pending' CHECK (kernel_status IN ('pending', 'creating', 'created', 'failed')),
+        kernel_error TEXT,
+        kernel_created_at TIMESTAMP WITH TIME ZONE,
+        kernel_last_updated TIMESTAMP WITH TIME ZONE,
+        qdrant_collection_status VARCHAR(20) DEFAULT 'pending' CHECK (qdrant_collection_status IN ('pending', 'creating', 'created', 'failed')),
+        qdrant_collection_error TEXT,
+        qdrant_collection_created_at TIMESTAMP WITH TIME ZONE,
+        qdrant_collection_last_updated TIMESTAMP WITH TIME ZONE,
+        retry_count INTEGER DEFAULT 0,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Videos table
+    CREATE TABLE IF NOT EXISTS videos (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        youtube_id VARCHAR(50) NOT NULL UNIQUE,
+        title VARCHAR(500) NOT NULL,
+        description TEXT,
+        channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        thumbnail_url VARCHAR(500),
+        published_at TIMESTAMP WITH TIME ZONE,
+        duration VARCHAR(20),
+        duration_seconds INTEGER,
+        view_count BIGINT,
+        processing_status processing_status_enum DEFAULT 'pending',
+        processing_stage VARCHAR(100),
+        processing_last_updated TIMESTAMP WITH TIME ZONE,
+        is_selected BOOLEAN DEFAULT FALSE,
+        completed_at TIMESTAMP WITH TIME ZONE,
+        transcript TEXT,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Widgets table
+    CREATE TABLE IF NOT EXISTS widgets (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        name VARCHAR(255) NOT NULL,
+        description TEXT,
+        channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        config JSONB DEFAULT '{}',
+        status status_enum DEFAULT 'active',
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Chat sessions table
+    CREATE TABLE IF NOT EXISTS chat_sessions (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        external_session_id VARCHAR(255),
+        title VARCHAR(255),
+        context_data JSONB DEFAULT '{}',
+        is_active BOOLEAN DEFAULT TRUE,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Chat messages table
+    CREATE TABLE IF NOT EXISTS chat_messages (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        session_id UUID NOT NULL REFERENCES chat_sessions(id) ON UPDATE CASCADE ON DELETE CASCADE,
+        external_message_id VARCHAR(255),
+        role VARCHAR(20) NOT NULL CHECK (role IN ('user', 'assistant', 'system')),
+        content TEXT NOT NULL,
+        metadata JSONB DEFAULT '{}',
+        timestamp TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+        created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    );
+
+    -- Sessions table for auth
+    CREATE TABLE IF NOT EXISTS sessions (
+        sid VARCHAR NOT NULL COLLATE "default",
+        sess JSON NOT NULL,
+        expire TIMESTAMP(6) NOT NULL
+    ) WITH (OIDS=FALSE);
+
+    ALTER TABLE sessions ADD CONSTRAINT session_pkey PRIMARY KEY (sid) NOT DEFERRABLE INITIALLY IMMEDIATE;
+
+    -- Indexes for performance
+    CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
+    CREATE INDEX IF NOT EXISTS idx_videos_channel_id ON videos(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_videos_youtube_id ON videos(youtube_id);
+    CREATE INDEX IF NOT EXISTS idx_videos_processing_status ON videos(processing_status);
+    CREATE INDEX IF NOT EXISTS idx_widgets_channel_id ON widgets(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_id ON chat_sessions(user_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_sessions_channel_id ON chat_sessions(channel_id);
+    CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(session_id);
+    CREATE INDEX IF NOT EXISTS idx_sessions_expire ON sessions(expire);
     
     -- Create application user with limited privileges
     CREATE USER appuser WITH PASSWORD 'CHANGE_THIS_PASSWORD';

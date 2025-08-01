@@ -31,7 +31,7 @@ spec:
         fsGroup: 1000
       containers:
       - name: transcriptor
-        image: registry.llmexpert.io/rag-widget/youtube-video-transcriptor:latest
+        image: ganntek/llmexpert.io:youtube-video-transcriptor-latest
         imagePullPolicy: Always
         ports:
         - containerPort: 8080
@@ -157,24 +157,8 @@ spec:
           mountPath: /var/secrets/google
           readOnly: true
         
-        # Health checks
-        livenessProbe:
-          httpGet:
-            path: /health
-            port: 8080
-          initialDelaySeconds: 30
-          periodSeconds: 30
-          timeoutSeconds: 10
-          failureThreshold: 3
-        
-        readinessProbe:
-          httpGet:
-            path: /ready
-            port: 8080
-          initialDelaySeconds: 10
-          periodSeconds: 10
-          timeoutSeconds: 5
-          failureThreshold: 3
+        # Health checks removed - transcriptor is a background Pub/Sub service
+        # not an HTTP server, so /health and /ready endpoints don't exist
         
         # Security context
         securityContext:
