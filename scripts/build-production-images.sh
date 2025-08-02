@@ -50,6 +50,7 @@ cd "$PROJECT_ROOT"
 print_status "Building API Service..."
 docker build \
     --platform linux/amd64 \
+    --build-arg NODE_ENV=production \
     -t $REGISTRY:api-service-$VERSION \
     -t $REGISTRY:api-service-latest \
     -f Dockerfile .

@@ -3,11 +3,15 @@
 # Accept build arguments
 ARG PORT=3000
 ARG APP_TYPE=admin-portal
+ARG NODE_ENV
 
 # Build stage
 FROM node:18-alpine AS build
 
 WORKDIR /app
+
+# Set NODE_ENV for build process if provided
+ENV NODE_ENV=${NODE_ENV}
 
 # Copy package files and install dependencies
 COPY package.json package-lock.json ./

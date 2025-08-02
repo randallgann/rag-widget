@@ -1,7 +1,11 @@
 const path = require('path');
+const webpack = require('webpack');
+
+// Use NODE_ENV from environment, default to 'development'
+const mode = process.env.NODE_ENV === 'production' ? 'production' : 'development';
 
 module.exports = {
-  mode: 'development',
+  mode: mode,
   entry: './src/views/index.tsx',
   output: {
     path: path.resolve(__dirname, 'public/js'),
@@ -26,5 +30,11 @@ module.exports = {
       },
     ],
   },
-  devtool: 'source-map',
+  plugins: [
+    // Define NODE_ENV for client-side code
+    new webpack.DefinePlugin({
+      'process.env.NODE_ENV': JSON.stringify(mode),
+    }),
+  ],
+  devtool: mode === 'production' ? 'source-map' : 'eval-source-map',
 };
