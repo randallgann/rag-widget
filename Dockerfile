@@ -20,8 +20,8 @@ RUN npm ci
 # Copy source code
 COPY . .
 
-# Build TypeScript app
-RUN npm run build
+# Build TypeScript app - use production build if NODE_ENV is set to production
+RUN if [ "$NODE_ENV" = "production" ]; then npm run build:production; else npm run build; fi
 
 # Production stage
 FROM node:18-alpine
