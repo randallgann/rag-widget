@@ -20,8 +20,13 @@ RUN npm ci
 # Copy source code
 COPY . .
 
-# Build TypeScript app - set NODE_ENV and PATH to include node_modules binaries
-RUN PATH=$PATH:./node_modules/.bin NODE_ENV=${NODE_ENV} npm run build
+# Debug: Check if tsc exists and what's in node_modules/.bin
+RUN ls -la node_modules/.bin/ | head -10
+RUN which tsc || echo "tsc not found in PATH"
+RUN node_modules/.bin/tsc --version || echo "Direct tsc call failed"
+
+# Build TypeScript app - use direct paths to binaries
+RUN NODE_ENV=${NODE_ENV} ./node_modules/.bin/tsc && NODE_ENV=${NODE_ENV} ./node_modules/.bin/webpack
 
 # Production stage
 FROM node:18-alpine
