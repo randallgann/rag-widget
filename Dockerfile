@@ -20,8 +20,8 @@ RUN npm ci
 # Copy source code
 COPY . .
 
-# Build TypeScript app - set NODE_ENV only for the build command
-RUN NODE_ENV=${NODE_ENV} npm run build
+# Build TypeScript app - set NODE_ENV and PATH to include node_modules binaries
+RUN PATH=$PATH:./node_modules/.bin NODE_ENV=${NODE_ENV} npm run build
 
 # Production stage
 FROM node:18-alpine
