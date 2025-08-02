@@ -3,13 +3,9 @@
 # Accept build arguments
 ARG PORT=3000
 ARG APP_TYPE=admin-portal
-ARG NODE_ENV
 
 # Build stage
 FROM node:18-alpine AS build
-
-# Re-declare build argument for this stage
-ARG NODE_ENV
 
 WORKDIR /app
 
@@ -20,13 +16,8 @@ RUN npm ci
 # Copy source code
 COPY . .
 
-# Debug: Check if tsc exists and what's in node_modules/.bin
-RUN ls -la node_modules/.bin/ | head -10
-RUN which tsc || echo "tsc not found in PATH"
-RUN node_modules/.bin/tsc --version || echo "Direct tsc call failed"
-
-# Build TypeScript app - use direct paths to binaries
-RUN NODE_ENV=${NODE_ENV} ./node_modules/.bin/tsc && NODE_ENV=${NODE_ENV} ./node_modules/.bin/webpack
+# Build TypeScript app
+RUN npm run build
 
 # Production stage
 FROM node:18-alpine
