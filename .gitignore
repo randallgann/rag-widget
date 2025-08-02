@@ -6,8 +6,7 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
-public/js/bundle.js
-public/js/bundle.js.map
+public/js/
 
 # Environment and secrets
 .env
