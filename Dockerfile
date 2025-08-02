@@ -13,9 +13,6 @@ ARG NODE_ENV
 
 WORKDIR /app
 
-# Set NODE_ENV for build process if provided
-ENV NODE_ENV=${NODE_ENV}
-
 # Copy package files and install dependencies
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -23,8 +20,8 @@ RUN npm ci
 # Copy source code
 COPY . .
 
-# Build TypeScript app with NODE_ENV already set via ENV above
-RUN npm run build
+# Build TypeScript app - set NODE_ENV only for the build command
+RUN NODE_ENV=${NODE_ENV} npm run build
 
 # Production stage
 FROM node:18-alpine
