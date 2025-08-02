@@ -10,25 +10,52 @@ Each entry should include:
 
 ## Changes
 
-### 2025-08-01 (Production Auth0 Session State Fix Attempt - ISSUE PERSISTS)
-- **Attempted to Fix Auth0 "Invalid state parameter" Error in Production**:
+### 2025-08-02 (Production Auth0 Session State Fix - RESOLVED)
+- **Successfully Fixed Auth0 "Invalid state parameter" Error in Production**:
   - **Problem**: Auth0 callback returning 400 error with "Invalid state parameter" when users try to login from production landing page
-  - **Root Cause Identified**: Multiple api-service pods (2 replicas) without shared session storage causing session state mismatch between login initiation and callback
-  - **Attempted Solutions**:
-    1. **Added Database Session Store**: Implemented `connect-session-sequelize` to share Express sessions across pods
-    2. **Session Configuration Updates**:
-       - Added `sessionStore` configuration in `src/config/sessionStore.ts`
-       - Updated `src/app.ts` to use database-backed session store
-       - Configured session cookies with proper domain (`.llmexpert.io`), sameSite (`lax`), and proxy trust settings
-       - Added custom session name (`rag-widget.sid`) for better debugging
-    3. **Package Installation**: Added `connect-session-sequelize` dependency
+  - **Root Causes Identified**: 
+    1. **Session Storage Issue**: Multiple api-service pods (2 replicas) without shared session storage - sessions stored in MemoryStore were not accessible across pods
+    2. **Cookie Domain Mismatch**: Session cookie domain was hardcoded to `.llmexpert.io` preventing proper cookie sharing
+    3. **Missing Session Affinity**: No session affinity configured in ingress or service level
+    4. **Docker Build Issue**: Most critically, the Docker image wasn't being properly rebuilt/updated with the new code changes
+  
+  - **Complete Solution Implemented**:
+    1. **Database Session Store**: Successfully implemented `connect-session-sequelize` to share Express sessions across pods
+       - Created `src/config/sessionStore.ts` with SequelizeStore configuration
+       - Sessions now persist in `express_sessions` table in PostgreSQL
+       - Eliminated MemoryStore warning and memory leak risk
+    
+    2. **Dynamic Cookie Domain Configuration**: 
+       - Removed hardcoded `.llmexpert.io` domain from session configuration
+       - Added dynamic domain extraction from `AUTH0_CALLBACK_URL`
+       - Cookie domain now automatically matches the deployment environment
+       - Added fallback to `SESSION_COOKIE_DOMAIN` environment variable
+    
+    3. **Session Affinity Configuration**:
+       - Added nginx ingress session affinity: `nginx.ingress.kubernetes.io/affinity: "cookie"`
+       - Added service-level session affinity: `sessionAffinity: ClientIP`
+       - Fixed cookie SameSite from `strict` to `lax` for Auth0 redirects
+    
+    4. **Enhanced Logging**: Added session configuration logging at startup for better debugging
+  
   - **Files Modified**:
     - `src/config/sessionStore.ts` - Created new session store configuration
-    - `src/app.ts` - Updated session middleware to use database store
+    - `src/app.ts` - Updated session middleware with dynamic domain configuration and logging
     - `package.json` - Added connect-session-sequelize dependency
-  - **Alternative Solution Provided**: Session affinity configuration via `kubectl patch service api-service -n rag-widget -p '{"spec":{"sessionAffinity":"ClientIP"}}'`
-  - **Result**: **ISSUE PERSISTS** - The database session store was implemented but the Auth0 state parameter error continues to occur
-  - **Next Steps**: Further investigation needed - possible causes include ingress configuration, cookie domain issues, or Auth0 application settings
+    - `kubernetes/production/ingress-prod.yml` - Added session affinity annotations
+    - `kubernetes/production/api-service-prod.yml` - Added service session affinity and fixed SameSite
+  
+  - **Lessons Learned**:
+    1. **Always verify Docker builds**: The fix was implemented but not deployed because the Docker image wasn't properly rebuilt
+    2. **Check pod logs carefully**: MemoryStore warning was the key indicator that session store wasn't working
+    3. **Session persistence requires multiple layers**: Database store + session affinity + proper cookie configuration
+    4. **Dynamic configuration is better**: Hardcoded domains cause issues across different environments
+    5. **Auth0 Universal Login state mismatch is normal**: Both working and broken environments showed different state values between Universal Login and callback - this wasn't the actual problem
+  
+  - **Result**: ✅ **ISSUE RESOLVED** - Users can now successfully login in production without "Invalid state parameter" errors
+
+### 2025-08-01 (Production Auth0 Session State Fix Attempt - ISSUE PERSISTS)
+- **Initial Attempt to Fix Auth0 "Invalid state parameter" Error** (See 2025-08-02 for successful resolution)
 
 ### 2025-07-26 (Channel Deletion Memory Collection Cleanup - COMPLETED)
 - **Enhanced Qdrant Collection Cleanup for Complete Channel Deletion**:
