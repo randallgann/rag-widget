@@ -34,10 +34,10 @@ module.exports = {
     ],
   },
   plugins: [
-    // Define NODE_ENV for client-side code based on runtime environment
-    // Since we build in production mode, we need to check the actual NODE_ENV
+    // Define NODE_ENV for client-side code
+    // For production builds, always set to production to hide debug components
     new webpack.DefinePlugin({
-      'process.env.NODE_ENV': JSON.stringify(process.env.NODE_ENV || 'development'),
+      'process.env.NODE_ENV': JSON.stringify('production'),
     }),
   ],
   devtool: mode === 'production' ? 'source-map' : 'eval-source-map',
