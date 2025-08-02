@@ -8,6 +8,9 @@ ARG NODE_ENV
 # Build stage
 FROM node:18-alpine AS build
 
+# Re-declare build argument for this stage
+ARG NODE_ENV
+
 WORKDIR /app
 
 # Set NODE_ENV for build process if provided
