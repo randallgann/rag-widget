@@ -25,6 +25,12 @@ CREATE TABLE IF NOT EXISTS users (
     picture VARCHAR(255),
     preferences JSONB DEFAULT '{}',
     is_active BOOLEAN DEFAULT TRUE,
+    -- Billing fields
+    stripe_customer_id VARCHAR(255),
+    token_balance INTEGER DEFAULT 0,
+    subscription_status VARCHAR(50) DEFAULT 'trial',
+    trial_tokens_remaining INTEGER DEFAULT 10000,
+    trial_expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '7 days'),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -144,6 +150,43 @@ CREATE TABLE IF NOT EXISTS chat_messages (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Subscription plans table
+CREATE TABLE IF NOT EXISTS subscription_plans (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    name VARCHAR(100) NOT NULL,
+    price_cents INTEGER NOT NULL,
+    tokens_included INTEGER NOT NULL,
+    stripe_price_id VARCHAR(255),
+    is_active BOOLEAN DEFAULT TRUE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Token transactions table
+CREATE TABLE IF NOT EXISTS token_transactions (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant')),
+    tokens INTEGER NOT NULL,
+    description TEXT,
+    chat_session_id UUID REFERENCES chat_sessions(id),
+    stripe_charge_id VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Payment intents tracking table
+CREATE TABLE IF NOT EXISTS payment_intents (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    stripe_payment_intent_id VARCHAR(255) NOT NULL UNIQUE,
+    amount_cents INTEGER NOT NULL,
+    tokens_to_credit INTEGER NOT NULL,
+    status VARCHAR(50) NOT NULL DEFAULT 'created',
+    metadata JSONB DEFAULT '{}',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP WITH TIME ZONE
+);
+
 -- Create indexes for efficient searches
 CREATE INDEX IF NOT EXISTS idx_video_segments_video_id ON video_segments(video_id);
 CREATE INDEX IF NOT EXISTS idx_videos_youtube_id ON videos(youtube_id);
@@ -171,7 +214,25 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(chat_se
 CREATE INDEX IF NOT EXISTS idx_chat_messages_timestamp ON chat_messages(chat_session_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_external_id ON chat_messages(external_message_id);
 
+-- Indexes for billing-related tables
+CREATE INDEX IF NOT EXISTS idx_users_stripe_customer_id ON users(stripe_customer_id);
+CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users(subscription_status);
+CREATE INDEX IF NOT EXISTS idx_token_transactions_user_id ON token_transactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_token_transactions_type ON token_transactions(transaction_type);
+CREATE INDEX IF NOT EXISTS idx_token_transactions_created_at ON token_transactions(created_at);
+CREATE INDEX IF NOT EXISTS idx_payment_intents_user_id ON payment_intents(user_id);
+CREATE INDEX IF NOT EXISTS idx_payment_intents_stripe_id ON payment_intents(stripe_payment_intent_id);
+CREATE INDEX IF NOT EXISTS idx_payment_intents_status ON payment_intents(status);
+
 -- Add sample data for testing (optional, can be removed for production)
 INSERT INTO users (auth0_id, email, name, role) 
 VALUES ('auth0|123456789', 'admin@example.com', 'Admin User', 'admin')
 ON CONFLICT (auth0_id) DO NOTHING;
+
+-- Insert default subscription plans
+INSERT INTO subscription_plans (name, price_cents, tokens_included, is_active) 
+VALUES 
+    ('Starter', 1000, 50000, TRUE),
+    ('Pro', 2500, 150000, TRUE),
+    ('Business', 5000, 350000, TRUE)
+ON CONFLICT DO NOTHING;

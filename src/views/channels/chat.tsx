@@ -25,6 +25,8 @@ import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
+import { TokenBalance } from '../../components/token-balance';
+import { PaymentModal } from '../../components/payment-modal';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronDownIcon,
@@ -110,6 +112,11 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   
   // Chat messages state
   const [messages, setMessages] = useState<Message[]>([]);
+  
+  // Token and payment state
+  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  const [tokenError, setTokenError] = useState<string | null>(null);
+  const [estimatedTokens, setEstimatedTokens] = useState<number>(0);
   
   // Ref to avoid stale closure in cleanup
   const currentSessionRef = useRef<ChatSession | null>(null);
@@ -636,6 +643,23 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     await handleLogoutUtil(authenticatedFetch);
   };
 
+  // Estimate token consumption for a message
+  const estimateTokenConsumption = (message: string): number => {
+    // Simple estimation: ~4 characters per token, with minimum of 100 tokens for any message
+    const baseTokens = Math.max(100, Math.ceil(message.length / 4));
+    // Add some overhead for system messages and response generation
+    return Math.ceil(baseTokens * 1.5);
+  };
+  
+  // Update token estimate when input changes
+  useEffect(() => {
+    if (inputValue.trim()) {
+      setEstimatedTokens(estimateTokenConsumption(inputValue));
+    } else {
+      setEstimatedTokens(0);
+    }
+  }, [inputValue]);
+
   // Function to send a message using the HTTP API
   const handleSendMessage = async () => {
     // Log state for debugging
@@ -672,21 +696,57 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     }
     
     try {
+      // Save the message content before any processing
+      const messageContent = inputValue;
+      const estimatedTokensForMessage = estimateTokenConsumption(messageContent);
+      
+      // Clear any previous token errors
+      setTokenError(null);
+      
+      // Process message through billing system first
+      logger.debug('Processing token consumption for message');
+      const billingResponse = await fetch('/api/billing/process-chat-message', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        credentials: 'include',
+        body: JSON.stringify({ 
+          message: messageContent,
+          sessionId: chatSession.id,
+          estimatedTokens: estimatedTokensForMessage
+        }),
+      });
+      
+      if (!billingResponse.ok) {
+        const billingError = await billingResponse.json();
+        
+        if (billingResponse.status === 402) {
+          // Insufficient tokens - show payment modal
+          setTokenError(billingError.message || 'Insufficient tokens to send message');
+          setPaymentModalOpen(true);
+          return;
+        } else {
+          throw new Error(billingError.message || 'Failed to process token consumption');
+        }
+      }
+      
+      const billingData = await billingResponse.json();
+      logger.debug('Token consumption processed successfully:', billingData);
+      
       // Create message object with a temporary ID
       const messageId = Math.random().toString(36).substring(2, 9);
       const userMessage: Message = {
         id: messageId,
-        content: inputValue,
+        content: messageContent,
         sender: 'user',
         timestamp: new Date()
       };
       
-      // Save the message content before clearing the input
-      const messageContent = inputValue;
-      
       // Add to UI immediately (optimistic update)
       setMessages(prev => [...prev, userMessage]);
       setInputValue(''); // Clear input right away
+      setEstimatedTokens(0); // Reset estimate
       
       // Show typing indicator while waiting for response
       setIsTyping(true);
@@ -730,6 +790,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         setError('Network error sending message. Please check your connection and try again.');
       } else if (error.message?.includes('401')) {
         setError('Authentication error sending message. Please refresh the page and try again.');
+      } else if (error.message?.includes('Insufficient tokens')) {
+        setTokenError(error.message);
+        setPaymentModalOpen(true);
       } else {
         setError(`Failed to send message: ${error.message || 'Unknown error'}`);
       }
@@ -740,6 +803,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       // Clear error after 5 seconds
       setTimeout(() => {
         setError(null);
+        setTokenError(null);
       }, 5000);
     }
   };
@@ -875,6 +939,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
+            <TokenBalance 
+              className="mr-4"
+              onAddTokensClick={() => setPaymentModalOpen(true)}
+              showAddButton={true}
+              autoRefresh={true}
+            />
             <Dropdown>
               <DropdownButton as={NavbarItem}>
                 <Avatar 
@@ -978,6 +1048,26 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             </div>
           )}
           
+          {/* Token error message */}
+          {tokenError && (
+            <div className="mb-2 p-3 bg-red-50 border border-red-200 rounded-lg text-center">
+              <div className="text-red-700 font-medium mb-2">{tokenError}</div>
+              <button
+                onClick={() => setPaymentModalOpen(true)}
+                className="text-red-600 hover:text-red-800 underline text-sm"
+              >
+                Add tokens to continue
+              </button>
+            </div>
+          )}
+          
+          {/* Token estimate display */}
+          {estimatedTokens > 0 && (
+            <div className="mb-2 text-xs text-center text-gray-500 dark:text-gray-400">
+              Estimated tokens: ~{estimatedTokens.toLocaleString()}
+            </div>
+          )}
+          
           <div className="flex items-center">
             <textarea
               className="flex-1 p-3 border rounded-l-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:bg-zinc-800 dark:border-zinc-700 dark:text-white"
@@ -1055,6 +1145,21 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           </div>
         </div>
       </div>
+      
+      {/* Payment Modal */}
+      <PaymentModal
+        isOpen={paymentModalOpen}
+        onClose={() => {
+          setPaymentModalOpen(false);
+          setTokenError(null);
+        }}
+        onSuccess={() => {
+          setPaymentModalOpen(false);
+          setTokenError(null);
+          // Refresh token balance will happen automatically via the TokenBalance component
+        }}
+        suggestedTokens={Math.max(50000, estimatedTokens * 10)} // Suggest enough tokens for multiple messages
+      />
     </SidebarLayout>
   );
 };
