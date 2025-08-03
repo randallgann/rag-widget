@@ -10,7 +10,19 @@ Each entry should include:
 
 ## Changes
 
-### 2025-08-03 (Debug Components Visibility Fix - IN PROGRESS)
+### 2025-08-03 (SignalR Production URL Fix - IN PROGRESS)
+- **Issue**: SignalR connections failing in production with CORS error attempting to connect to hardcoded `rag-widget.local` domain
+- **Error**: `Access to fetch at 'https://rag-widget.local/chat-copilot/messageRelayHub/negotiate?negotiateVersion=1' from origin 'https://llmexpert.io' has been blocked by CORS policy`
+- **Root Cause**: Multiple hardcoded references to `rag-widget.local` instead of dynamic domain detection
+- **Solution Implemented**:
+  - **Dynamic SignalR URL**: Updated `/api/config/chat` endpoint to extract domain from request headers instead of hardcoding `rag-widget.local`
+  - **Dynamic CORS Configuration**: Modified CORS setup to include both HTTP and HTTPS versions of the current domain in production
+  - **Dynamic CSP Configuration**: Updated Content Security Policy to dynamically include WebSocket connections for the current domain
+- **Files Modified**:
+  - `src/app.ts` - Fixed `/api/config/chat` endpoint, CORS origins, and CSP connectSrc to be environment-aware
+- **Testing Required**: Deploy to production and verify SignalR connections work with actual production domain
+
+### 2025-08-03 (Debug Components Visibility Fix - RESOLVED)
 - **Issue**: Debug components (Auth status bar and WebSocket debug panel) were showing in production environment
 - **Problem Identified**: 
   - Debug components used `process.env.NODE_ENV` checks which weren't working properly in production builds
@@ -29,8 +41,22 @@ Each entry should include:
   - `src/views/App.tsx` (updated to use config API)
   - `src/contexts/VideoProcessingContext.tsx` (updated debug panel logic)
   - `webpack.config.js` (cleaned up DefinePlugin)
-- **Status**: Changes committed, needs deployment and testing to confirm debug components are hidden in production
-- **Next Steps**: Deploy to production and verify debug panels are no longer visible
+- **Final Fix Applied**: Removed hardcoded webpack DefinePlugin that was forcing all builds to production mode
+- **Status**: ✅ **RESOLVED** - Successfully deployed and tested
+- **Test Results**: 
+  - **Production Environment**: Debug components properly hidden (`showDebug: false`)
+  - **Development Environment**: Debug components properly visible (`showDebug: true`)
+  - **Config API Working**: `/api/config` correctly returns environment-specific configuration
+- **Verification Commands Used**:
+  ```bash
+  # Production test
+  kubectl exec -n rag-widget deployment/api-service -- curl -s localhost:3001/api/config
+  # Returns: {"success":true,"data":{"environment":"production","showDebug":false}}
+  
+  # Development test  
+  kubectl exec deployment/api-service -- curl -s localhost:3001/api/config
+  # Returns: {"success":true,"data":{"environment":"development","showDebug":true}}
+  ```
 
 ### 2025-08-02 (Production Auth0 Session State Fix - RESOLVED)
 - **Successfully Fixed Auth0 "Invalid state parameter" Error in Production**:
