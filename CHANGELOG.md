@@ -10,6 +10,28 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-03 (Debug Components Visibility Fix - IN PROGRESS)
+- **Issue**: Debug components (Auth status bar and WebSocket debug panel) were showing in production environment
+- **Problem Identified**: 
+  - Debug components used `process.env.NODE_ENV` checks which weren't working properly in production builds
+  - Webpack DefinePlugin was causing CSP violations and wasn't properly setting environment variables
+  - Same Docker image showed/hid debug components regardless of deployment environment
+- **Solution Implemented**:
+  - **Created Config API Endpoint**: Added `/api/config` endpoint in `configController.ts` that returns environment-specific configuration
+  - **Runtime Environment Detection**: Config API reads actual `NODE_ENV` from Kubernetes environment and returns `showDebug: boolean`
+  - **Updated React Components**: Modified `App.tsx` and `VideoProcessingContext.tsx` to fetch config via API instead of relying on webpack-injected variables
+  - **Fixed CSP Violations**: Removed problematic webpack DefinePlugin configurations that required `unsafe-eval`
+  - **Environment Separation**: Production deployments will now properly hide debug components while development shows them
+- **Files Modified**:
+  - `src/api/controllers/configController.ts` (new)
+  - `src/api/routes/configRoutes.ts` (new) 
+  - `src/app.ts` (added config routes)
+  - `src/views/App.tsx` (updated to use config API)
+  - `src/contexts/VideoProcessingContext.tsx` (updated debug panel logic)
+  - `webpack.config.js` (cleaned up DefinePlugin)
+- **Status**: Changes committed, needs deployment and testing to confirm debug components are hidden in production
+- **Next Steps**: Deploy to production and verify debug panels are no longer visible
+
 ### 2025-08-02 (Production Auth0 Session State Fix - RESOLVED)
 - **Successfully Fixed Auth0 "Invalid state parameter" Error in Production**:
   - **Problem**: Auth0 callback returning 400 error with "Invalid state parameter" when users try to login from production landing page

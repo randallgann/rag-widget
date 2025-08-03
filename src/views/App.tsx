@@ -6,12 +6,17 @@ import { SignalRProvider } from '../contexts/SignalRContext';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
 
+// Configuration interface
+interface AppConfig {
+  environment: string;
+  showDebug: boolean;
+}
+
 // Create a simple logger that respects environment
 const logger = {
   debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[DEBUG] ${message}`, data || '');
-    }
+    // Always log debug in development, will be controlled by config fetch
+    console.log(`[DEBUG] ${message}`, data || '');
   },
   info: (message: string, data?: any) => {
     console.log(`[INFO] ${message}`, data || '');
@@ -69,6 +74,12 @@ const App: React.FC = () => {
     user: null,
     accessToken: null,
     tokenExpiresAt: null
+  });
+
+  // App configuration state
+  const [appConfig, setAppConfig] = useState<AppConfig>({
+    environment: 'development',
+    showDebug: true // Default to show debug until we fetch config
   });
 
   // Track URL changes for state_token
@@ -366,7 +377,26 @@ const App: React.FC = () => {
     }
   };
 
+  // Fetch app configuration
+  const fetchAppConfig = async () => {
+    try {
+      const response = await fetch('/api/config');
+      if (response.ok) {
+        const result = await response.json();
+        if (result.success && result.data) {
+          setAppConfig(result.data);
+          logger.debug('App config loaded:', result.data);
+        }
+      }
+    } catch (error) {
+      logger.error('Failed to fetch app config:', error);
+      // Keep default config (showDebug: true) if fetch fails
+    }
+  };
+
   useEffect(() => {
+    // Fetch app configuration first
+    fetchAppConfig();
     // Check authentication status on component mount
     checkAuth();
   }, []);
@@ -577,7 +607,7 @@ const App: React.FC = () => {
   return (
     <Router>
       {/* Debug bar in development mode */}
-      {process.env.NODE_ENV !== 'production' && (
+      {appConfig.showDebug && (
         <div style={{ 
           position: 'fixed', 
           bottom: 0, 

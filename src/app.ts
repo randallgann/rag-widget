@@ -69,6 +69,7 @@ import videoRoutes from './api/routes/videoRoutes';
 import proxyRoutes from './api/routes/proxyRoutes';
 import webhookRoutes from './api/routes/webhookRoutes';
 import chatRoutes from './api/routes/chatRoutes';
+import configRoutes from './api/routes/configRoutes';
 
 const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
@@ -197,6 +198,7 @@ app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/config', configRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,

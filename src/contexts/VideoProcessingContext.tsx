@@ -123,8 +123,8 @@ declare global {
   }
 }
 
-// Initialize debug info
-if (typeof window !== 'undefined' && process.env.NODE_ENV !== 'production') {
+// Initialize debug info - will be controlled by runtime config
+if (typeof window !== 'undefined') {
   window.__VIDEO_PROCESSING_DEBUG__ = {
     connections: {
       count: 0,
@@ -473,7 +473,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
         setIsReconnecting(false);
         
         // Update debug info
-        if (process.env.NODE_ENV !== 'production') {
+        if (typeof window !== 'undefined' && window.__VIDEO_PROCESSING_DEBUG__) {
           const updatedDebugInfo = {
             ...debugInfo,
             connections: {
@@ -830,7 +830,24 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
 
   // Create debug panel component that's only rendered in development
   const DebugPanel = () => {
-    if (process.env.NODE_ENV === 'production') return null;
+    const [showDebug, setShowDebug] = useState(false);
+    
+    // Fetch config to determine if debug should be shown
+    useEffect(() => {
+      fetch('/api/config')
+        .then(res => res.json())
+        .then(result => {
+          if (result.success && result.data) {
+            setShowDebug(result.data.showDebug);
+          }
+        })
+        .catch(() => {
+          // Default to false if config fetch fails
+          setShowDebug(false);
+        });
+    }, []);
+    
+    if (!showDebug) return null;
     
     const activeVideos = Object.keys(processingVideos).length;
     
