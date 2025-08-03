@@ -911,7 +911,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
   return (
     <VideoProcessingContext.Provider value={value}>
       {children}
-      {process.env.NODE_ENV !== 'production' && <DebugPanel />}
+      <DebugPanel />
     </VideoProcessingContext.Provider>
   );
 };
