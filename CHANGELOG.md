@@ -10,7 +10,25 @@ Each entry should include:
 
 ## Changes
 
-### 2025-08-03 (SignalR Production URL Fix - IN PROGRESS)
+### 2025-08-04 (Production Database Schema Fix - IN PROGRESS)
+- **Issue**: 500 error when accessing channel details - `column videos.like_count does not exist`
+- **Root Cause**: Production PostgreSQL schema was outdated and missing multiple columns that exist in development
+- **Analysis**: 
+  - Development uses custom Docker image with schema baked in (database/Dockerfile + init.sql)
+  - Production was using ConfigMap with outdated schema definition
+  - Missing columns: `like_count`, `selected_for_processing`, `processing_progress`, `processing_error`, `status`
+- **Solution Implemented**:
+  - Created production Dockerfile at `database/production/Dockerfile` to match development approach
+  - Updated `postgres-prod.yml` to use custom image `postgres-prod-latest` instead of ConfigMap
+  - Updated `build-production-images.sh` to build and push production PostgreSQL image
+  - Removed inline schema ConfigMap from postgres-prod.yml
+- **Benefits**:
+  - Ensures schema consistency between development and production
+  - Simplifies deployment - no need to manage separate ConfigMaps
+  - Aligns with development workflow for easier maintenance
+- **Next Steps**: Build new image, push to registry, and recreate PostgreSQL pod
+
+### 2025-08-03 (SignalR Production URL Fix - RESOLVED)
 - **Issue**: SignalR connections failing in production with CORS error attempting to connect to hardcoded `rag-widget.local` domain
 - **Error**: `Access to fetch at 'https://rag-widget.local/chat-copilot/messageRelayHub/negotiate?negotiateVersion=1' from origin 'https://llmexpert.io' has been blocked by CORS policy`
 - **Root Cause**: Multiple hardcoded references to `rag-widget.local` instead of dynamic domain detection
@@ -20,7 +38,8 @@ Each entry should include:
   - **Dynamic CSP Configuration**: Updated Content Security Policy to dynamically include WebSocket connections for the current domain
 - **Files Modified**:
   - `src/app.ts` - Fixed `/api/config/chat` endpoint, CORS origins, and CSP connectSrc to be environment-aware
-- **Testing Required**: Deploy to production and verify SignalR connections work with actual production domain
+- **Testing Results**: ✅ **CONFIRMED WORKING** - Deployed to production and verified SignalR connections now work correctly with actual production domain
+- **Status**: RESOLVED - SignalR CORS errors eliminated in production environment
 
 ### 2025-08-03 (Debug Components Visibility Fix - RESOLVED)
 - **Issue**: Debug components (Auth status bar and WebSocket debug panel) were showing in production environment

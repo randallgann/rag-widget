@@ -54,13 +54,13 @@ docker build \
     -t $REGISTRY:api-service-latest \
     -f Dockerfile .
 
-# Build PostgreSQL with pgvector
-print_status "Building PostgreSQL with pgvector..."
+# Build PostgreSQL with pgvector (production version)
+print_status "Building PostgreSQL with pgvector (production)..."
 docker build \
     --platform linux/amd64 \
-    -t $REGISTRY:postgres-$VERSION \
-    -t $REGISTRY:postgres-latest \
-    -f database/Dockerfile ./database
+    -t $REGISTRY:postgres-prod-$VERSION \
+    -t $REGISTRY:postgres-prod-latest \
+    -f database/production/Dockerfile ./database
 
 # Get user home directory
 USER_HOME=$(eval echo ~$USER)
@@ -147,8 +147,8 @@ print_status "Pushing images to registry..."
 IMAGES=(
     "$REGISTRY:api-service-$VERSION"
     "$REGISTRY:api-service-latest"
-    "$REGISTRY:postgres-$VERSION"
-    "$REGISTRY:postgres-latest"
+    "$REGISTRY:postgres-prod-$VERSION"
+    "$REGISTRY:postgres-prod-latest"
     "$REGISTRY:frontend-$VERSION"
     "$REGISTRY:frontend-latest"
     "$REGISTRY:chat-copilot-webapi-$VERSION"
@@ -162,22 +162,12 @@ for image in "${IMAGES[@]}"; do
     docker push "$image"
 done
 
-# Create multi-arch manifest (optional, for better compatibility)
-print_status "Creating multi-architecture manifests..."
-for service in api-service postgres frontend chat-copilot-webapi youtube-video-transcriptor; do
-    print_status "Creating manifest for $service..."
-    docker manifest create \
-        $REGISTRY:$service-$VERSION \
-        $REGISTRY:$service-$VERSION || true
-    docker manifest push $REGISTRY:$service-$VERSION || true
-done
-
 print_success "All images built and pushed successfully!"
 
 echo ""
 print_status "📋 Built Images:"
 echo "   • $REGISTRY:api-service-$VERSION"
-echo "   • $REGISTRY:postgres-$VERSION"
+echo "   • $REGISTRY:postgres-prod-$VERSION"
 echo "   • $REGISTRY:frontend-$VERSION"
 echo "   • $REGISTRY:chat-copilot-webapi-$VERSION"
 echo "   • $REGISTRY:youtube-video-transcriptor-$VERSION"
