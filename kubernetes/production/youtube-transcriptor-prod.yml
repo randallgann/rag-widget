@@ -114,6 +114,10 @@ spec:
         - name: TMPDIR
           value: "/tmp/transcription"
         
+        # yt-dlp configuration to avoid bot detection
+        - name: YT_DLP_CONFIG
+          value: "--user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' --sleep-interval 1 --max-sleep-interval 5"
+        
         # Database Configuration
         - name: DB_HOST
           value: "postgres"
@@ -153,6 +157,8 @@ spec:
         volumeMounts:
         - name: temp-storage
           mountPath: /tmp/transcription
+        - name: cache-storage
+          mountPath: /home/transcriber/.cache
         - name: google-cloud-key
           mountPath: /var/secrets/google
           readOnly: true
@@ -172,6 +178,9 @@ spec:
       - name: temp-storage
         emptyDir:
           sizeLimit: "10Gi"
+      - name: cache-storage
+        emptyDir:
+          sizeLimit: "1Gi"
       - name: google-cloud-key
         secret:
           secretName: gcp-secrets
