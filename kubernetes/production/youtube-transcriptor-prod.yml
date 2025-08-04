@@ -116,7 +116,7 @@ spec:
         
         # yt-dlp configuration to avoid bot detection
         - name: YT_DLP_CONFIG
-          value: "--user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' --sleep-interval 1 --max-sleep-interval 5"
+          value: "--cookies /var/secrets/youtube/cookies.txt --user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' --sleep-interval 1 --max-sleep-interval 5"
         
         # Database Configuration
         - name: DB_HOST
@@ -162,6 +162,9 @@ spec:
         - name: google-cloud-key
           mountPath: /var/secrets/google
           readOnly: true
+        - name: youtube-cookies
+          mountPath: /var/secrets/youtube
+          readOnly: true
         
         # Health checks removed - transcriptor is a background Pub/Sub service
         # not an HTTP server, so /health and /ready endpoints don't exist
@@ -188,6 +191,13 @@ spec:
           items:
           - key: gcp-sa-key.json
             path: gcp-sa-key.json
+      - name: youtube-cookies
+        secret:
+          secretName: youtube-cookies
+          defaultMode: 0400
+          items:
+          - key: cookies.txt
+            path: cookies.txt
       
       # Graceful shutdown
       terminationGracePeriodSeconds: 300
