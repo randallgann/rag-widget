@@ -1,6 +1,10 @@
-# Production Deployment Guide for Vultr Cloud
+# Production Deployment Guide
 
-This comprehensive guide covers deploying the RAG Widget application to production on Vultr Cloud infrastructure. This guide assumes you are working as a non-root user with sudo privileges.
+This comprehensive guide covers deploying the RAG Widget application to production on either Vultr Cloud infrastructure or a local on-premise server. This guide assumes you are working as a non-root user with sudo privileges.
+
+**Note**: This guide includes instructions for both:
+- **Vultr Cloud Deployment**: Using Vultr's cloud infrastructure with block storage
+- **Local Server Deployment**: Using an on-premise Ubuntu server (like your business server at 192.168.4.85)
 
 ## Table of Contents
 
@@ -14,7 +18,9 @@ This comprehensive guide covers deploying the RAG Widget application to producti
 
 ## Infrastructure Setup
 
-### 1. Vultr Server Specifications
+### 1. Server Specifications
+
+#### Option A: Vultr Cloud Server
 
 **Recommended Configuration for Production:**
 - **Instance Type**: Regular Performance
@@ -25,18 +31,37 @@ This comprehensive guide covers deploying the RAG Widget application to producti
 - **Additional Storage**: 100GB Block Storage for persistent data
 - **Estimated Cost**: ~$90/month
 
+#### Option B: Local On-Premise Server
+
+**Recommended Configuration for Production:**
+- **CPU**: 8+ cores (Intel/AMD x86_64)
+- **RAM**: 16GB minimum (32GB recommended)
+- **Storage**: 500GB+ SSD for OS and persistent volumes
+- **OS**: Ubuntu 22.04 LTS
+- **Network**: Gigabit Ethernet with static IP (e.g., 192.168.4.85)
+- **Additional Requirements**: 
+  - UPS for power protection
+  - Adequate cooling
+  - Reliable internet connection with static public IP
+
 ### 2. DNS Configuration
 
 Before deployment, configure your DNS:
 
 ```bash
-# A Record
+# For Vultr Cloud Deployment:
 llmexpert.io          A    <VULTR_SERVER_IP>
 www.llmexpert.io      A    <VULTR_SERVER_IP>
 
-# Optional CNAME for www redirect
+# For Local Server Deployment:
+llmexpert.io          A    <YOUR_PUBLIC_IP>
+www.llmexpert.io      A    <YOUR_PUBLIC_IP>
+
+# Optional CNAME for www redirect (for either deployment)
 www.llmexpert.io      CNAME llmexpert.io
 ```
+
+**Note for Local Server**: Ensure your router/firewall is configured to forward ports 80 and 443 to your server's local IP (e.g., 192.168.4.85).
 
 ## Server Configuration
 
@@ -55,11 +80,11 @@ adduser rgann
 usermod -aG sudo rgann
 
 # Copy SSH keys to new user (optional but recommended)
-rsync --archive --chown=deploy:deploy ~/.ssh /home/deploy
+rsync --archive --chown=rgann:rgann ~/.ssh /home/rgann
 
 # Exit and reconnect as the new user
 exit
-ssh deploy@<VULTR_SERVER_IP>
+ssh rgann@<VULTR_SERVER_IP>
 ```
 
 Now continue with the setup as the non-root user:
@@ -193,6 +218,10 @@ kubectl patch svc ingress-nginx-controller -n ingress-nginx -p '{"spec":{"type":
 
 ### 3. Configure Storage Class
 
+#### For Vultr Cloud Deployment:
+
+If you're deploying on Vultr Cloud with block storage:
+
 ```bash
 # Create Vultr Block Storage class
 cat <<EOF | kubectl apply -f -
@@ -208,6 +237,27 @@ allowVolumeExpansion: true
 EOF
 ```
 
+#### For Local Server Deployment:
+
+If you're deploying on a local server (like your business Ubuntu server), K3s includes a default local storage provisioner:
+
+```bash
+# Verify local-path storage class is available (comes with K3s by default)
+kubectl get storageclass
+
+# You should see:
+# NAME                   PROVISIONER             RECLAIMPOLICY   VOLUMEBINDINGMODE      
+# local-path (default)   rancher.io/local-path   Delete          WaitForFirstConsumer   
+
+# If you need to make local-path the default storage class:
+kubectl patch storageclass local-path -p '{"metadata": {"annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}'
+
+# No additional storage configuration needed for local deployments
+# K3s will automatically create persistent volumes on the local disk
+```
+
+**Note**: For production local server deployments, ensure you have adequate disk space on your server's local storage. The persistent volumes will be created under `/var/lib/rancher/k3s/storage/` by default.
+
 ## Application Deployment
 
 ### 1. Clone the Repository
@@ -220,9 +270,9 @@ cd ~
 
 # Clone the repository using SSH (assumes you completed GitHub SSH setup above)
 git clone git@github.com:randallgann/rag-widget.git
-git clone chat-copliot
-git clone landing-page
-git clone video-processing-service
+git clone git@github.com:randallgann/rag-widget-chat-copilot.git
+git clone git@github.com:randallgann/rag-widget-landing-page.git
+git clone git@github.com:randallgann/video-processing-service.git
 cd rag-widget
 
 # Make sure you're in the project root directory
@@ -382,13 +432,21 @@ helm install prometheus prometheus-community/kube-prometheus-stack -n monitoring
 
 ### 2. Configure Backups
 
+**Important for Local Server Deployments**: 
+If you're using a local server instead of Vultr, you'll need to update the storage class in `backup-restore.yml`:
+
 ```bash
-# Deploy backup infrastructure
+# For local deployments, first update the storage class
+sed -i 's/storageClassName: vultr-block-storage/storageClassName: local-path/g' kubernetes/production/backup-restore.yml
+
+# Then deploy backup infrastructure
 kubectl apply -f kubernetes/production/backup-restore.yml
 
 # Verify backup jobs
 kubectl get cronjobs -n rag-widget
 ```
+
+For Vultr deployments, you can apply the file directly without modifications.
 
 ### 3. Regular Maintenance Tasks
 
