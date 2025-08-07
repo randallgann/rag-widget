@@ -355,6 +355,10 @@ dos2unix scripts/build-production-images.sh
 ```bash
 # Make deployment script executable
 chmod +x scripts/production-deploy.sh
+dos2unix scripts/production-deploy.sh
+
+# Create the namespace first
+kubectl apply -f kubernetes/production/namespace.yml
 
 # Apply secrets
 kubectl apply -f kubernetes/production/secrets.yml
@@ -480,6 +484,129 @@ kubectl scale deployment frontend --replicas=3 -n rag-widget
 ```bash
 # Update resource limits in manifests and apply
 kubectl apply -f kubernetes/production/api-service-prod.yml
+```
+
+## SSL Certificate Setup and Troubleshooting
+
+### Dealing with ISP Port 80 Blocking
+
+Many residential ISPs block inbound connections on port 80 to prevent customers from running web servers. This causes Let's Encrypt HTTP-01 challenges to fail. Here's how to diagnose and resolve this issue:
+
+#### Symptoms
+- Certificate stuck in `READY = False` state
+- Challenge errors showing: "Timeout during connect (likely firewall problem)"
+- Port checker tools show port 80 as closed but port 443 as open
+- HTTP to HTTPS redirect works but uses self-signed certificate
+
+#### Testing for Port 80 Blocking
+
+```bash
+# Test if port 80 is accessible from outside
+# From another network (e.g., mobile phone on cellular):
+curl http://YOUR_PUBLIC_IP
+
+# Use online port checker
+# Go to portchecker.co and test port 80 on your public IP
+
+# Test with alternative port
+# In router, forward external port 8080 to internal port 30080
+# Then test: http://YOUR_PUBLIC_IP:8080
+# If this works but port 80 doesn't, your ISP is blocking port 80
+```
+
+#### Solution: Manual DNS-01 Challenge with acme.sh
+
+When port 80 is blocked, use DNS-01 challenge which validates domain ownership through DNS TXT records:
+
+##### Step 1: Install acme.sh
+
+```bash
+# Install acme.sh
+curl https://get.acme.sh | sh
+source ~/.bashrc
+
+# Configure for Let's Encrypt
+~/.acme.sh/acme.sh --register-account -m your-email@example.com --server letsencrypt
+~/.acme.sh/acme.sh --set-default-ca --server letsencrypt
+```
+
+##### Step 2: Generate Certificate Request
+
+```bash
+# Request certificate with manual DNS mode
+~/.acme.sh/acme.sh --issue --dns -d llmexpert.io -d www.llmexpert.io \
+  --yes-I-know-dns-manual-mode-enough-go-ahead-please --server letsencrypt
+```
+
+This will output TXT records to add to your DNS.
+
+##### Step 3: Add DNS Records
+
+Add the TXT records to your DNS provider (e.g., Namecheap):
+
+1. Log into your DNS provider
+2. Go to DNS management for your domain
+3. Add TXT records:
+   - Host: `_acme-challenge`
+   - Value: `[value provided by acme.sh]`
+   - TTL: 300 or Automatic
+
+4. If you have www subdomain, add:
+   - Host: `_acme-challenge.www`
+   - Value: `[value provided by acme.sh]`
+
+##### Step 4: Verify DNS Propagation
+
+```bash
+# Check if records are visible
+dig TXT _acme-challenge.yourdomain.com
+
+# Check directly with your DNS provider's nameservers
+dig @dns1.registrar-servers.com TXT _acme-challenge.yourdomain.com
+```
+
+##### Step 5: Complete Certificate Generation
+
+```bash
+# Once DNS records are propagated (5-15 minutes)
+~/.acme.sh/acme.sh --renew -d llmexpert.io -d www.llmexpert.io \
+  --yes-I-know-dns-manual-mode-enough-go-ahead-please --server letsencrypt
+```
+
+##### Step 6: Create Kubernetes Secret
+
+```bash
+# Create or update the TLS secret
+kubectl create secret tls llmexpert-tls \
+  --cert=/home/YOUR_USER/.acme.sh/yourdomain.com_ecc/fullchain.cer \
+  --key=/home/YOUR_USER/.acme.sh/yourdomain.com_ecc/yourdomain.com.key \
+  -n rag-widget --dry-run=client -o yaml | kubectl apply -f -
+
+# Restart ingress to pick up new certificate
+kubectl rollout restart deployment ingress-nginx-controller -n ingress-nginx
+
+# Test HTTPS
+curl -I https://yourdomain.com
+```
+
+### Alternative Solutions
+
+#### Using Cloudflare (Recommended for ISP Blocking)
+
+If your domain can use Cloudflare's DNS:
+
+1. **Transfer DNS to Cloudflare** (free tier available)
+2. **Enable Cloudflare Proxy** - This hides your origin IP and handles SSL
+3. **Use Cloudflare Origin Certificates** or continue with cert-manager using Cloudflare DNS-01
+
+#### Using Alternative Ports
+
+Some ISPs only block port 80 but allow other ports:
+
+```bash
+# Configure cert-manager to use port 8080 for challenges
+# Update router to forward port 8080 to your server
+# This requires custom cert-manager configuration
 ```
 
 ## Troubleshooting

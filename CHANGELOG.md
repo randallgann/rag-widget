@@ -10,6 +10,35 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-07 (SSL Certificate Issue with ISP Port 80 Blocking - RESOLVED)
+- **Issue**: Let's Encrypt HTTP-01 challenge failing with timeout errors preventing SSL certificate issuance
+- **Root Cause**: ISP (residential internet provider) blocking inbound connections on port 80, which Let's Encrypt requires for HTTP-01 domain validation
+- **Symptoms**:
+  - Certificate stuck in `READY = False` state
+  - ACME challenge showing: "Timeout during connect (likely firewall problem)"
+  - Port 443 working but port 80 blocked by ISP
+  - Ingress redirecting HTTP to HTTPS but certificate using self-signed instead of Let's Encrypt
+- **Solution Attempted**: 
+  - Tried DNS-01 challenge with Namecheap webhook for cert-manager
+  - Webhook appeared to work but DNS records were not actually being created
+  - Namecheap API integration with cert-manager webhook failed silently
+- **Infrastructure Changes**:
+  - Changed NGINX Ingress from LoadBalancer to NodePort type for on-premise deployment
+  - Configured NodePort with ports 30080 (HTTP) and 30443 (HTTPS)
+  - Updated router port forwarding: External 80→30080, External 443→30443
+  - This was necessary because bare-metal K3s doesn't provide external IPs for LoadBalancer services
+- **Final Solution**: 
+  - Used acme.sh tool for manual DNS-01 challenge
+  - Manually added TXT records to Namecheap DNS: `_acme-challenge.llmexpert.io` and `_acme-challenge.www.llmexpert.io`
+  - Generated certificate with: `~/.acme.sh/acme.sh --renew -d llmexpert.io -d www.llmexpert.io`
+  - Created Kubernetes secret: `kubectl create secret tls llmexpert-tls --cert=/path/to/fullchain.cer --key=/path/to/key -n rag-widget`
+- **Key Learnings**:
+  - Many residential ISPs block port 80 to prevent home web hosting
+  - DNS-01 challenges bypass port restrictions by using DNS TXT records for validation
+  - Cert-manager webhooks can fail silently - always verify DNS records are actually created
+  - Manual certificate generation with acme.sh provides more control and visibility
+- **Testing**: ✅ HTTPS now working correctly with valid Let's Encrypt certificate
+
 ### 2025-08-04 (Production Database Schema Fix - RESOLVED)
 - **Issue**: 500 error when accessing channel details - `column videos.like_count does not exist`
 - **Root Cause**: Production PostgreSQL schema was outdated and missing multiple columns that exist in development
