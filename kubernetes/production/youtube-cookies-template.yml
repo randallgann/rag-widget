@@ -1,0 +1,44 @@
+# YouTube Cookies Secret Template
+# 
+# INSTRUCTIONS FOR CREATING YOUTUBE COOKIES:
+# 
+# 1. Open Chrome/Firefox and go to youtube.com
+# 2. Sign in to your YouTube account
+# 3. Export cookies using one of these methods:
+#
+#    Method A - Browser Extension (Recommended):
+#    - Install "Get cookies.txt LOCALLY" extension
+#    - Visit youtube.com 
+#    - Click the extension icon and export cookies
+#
+#    Method B - Developer Tools:
+#    - Press F12 -> Application/Storage tab -> Cookies -> https://youtube.com
+#    - Copy all cookies to Netscape format
+#
+# 4. Save the cookies as cookies.txt file
+# 5. Base64 encode the file: cat cookies.txt | base64 -w 0
+# 6. Replace COOKIES_BASE64_ENCODED_HERE with the output
+# 7. Apply: kubectl apply -f youtube-cookies.yml
+#
+# MAINTENANCE:
+# - Cookies typically expire every 30-60 days
+# - When video processing starts failing, repeat steps 1-7
+# - Monitor logs for "Sign in to confirm you're not a bot" errors
+#
+# SECURITY NOTE:
+# - Keep this file secure - cookies contain authentication data
+# - Don't commit the actual cookies to git
+# - Consider using kubectl create secret instead:
+#   kubectl create secret generic youtube-cookies --from-file=cookies.txt=./cookies.txt -n rag-widget
+
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: youtube-cookies
+  namespace: rag-widget
+type: Opaque
+data:
+  # Replace with base64-encoded cookies.txt content
+  # Use: cat cookies.txt | base64 -w 0
+  cookies.txt: ***REMOVED***

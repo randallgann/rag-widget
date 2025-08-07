@@ -695,12 +695,19 @@ export const logout = (req: Request, res: Response) => {
   let returnToUrl;
   const referer = req.headers.referer || '';
   
-  if (referer.includes('rag-widget.local') || !referer.includes('localhost')) {
-    // In production/Kubernetes environment
-    returnToUrl = 'https://rag-widget.local';
-  } else {
+  if (referer.includes('localhost')) {
     // In development
     returnToUrl = 'http://localhost:3003';
+  } else {
+    // In production/Kubernetes environment - extract origin from referer
+    try {
+      const refererUrl = new URL(referer);
+      returnToUrl = refererUrl.origin;
+    } catch (error) {
+      // Fallback if referer parsing fails
+      logger.warn('Failed to parse referer URL for logout redirect, using default', { referer, error });
+      returnToUrl = 'https://rag-widget.local';
+    }
   }
   
   // Build Auth0 logout URL

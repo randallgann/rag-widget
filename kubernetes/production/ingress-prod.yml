@@ -30,10 +30,10 @@ metadata:
     nginx.ingress.kubernetes.io/upstream-keepalive-time: "1h"
     nginx.ingress.kubernetes.io/upstream-keepalive-timeout: "60"
     
-    # Rate Limiting
-    nginx.ingress.kubernetes.io/limit-rps: "10"
-    nginx.ingress.kubernetes.io/limit-rpm: "100"
-    nginx.ingress.kubernetes.io/limit-connections: "20"
+    # Rate Limiting - Increased for dashboard API calls
+    nginx.ingress.kubernetes.io/limit-rps: "50"
+    nginx.ingress.kubernetes.io/limit-rpm: "1000"
+    nginx.ingress.kubernetes.io/limit-connections: "50"
     
     # Security Headers
     nginx.ingress.kubernetes.io/configuration-snippet: |

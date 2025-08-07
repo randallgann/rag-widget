@@ -10,6 +10,103 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-07 (SSL Certificate Issue with ISP Port 80 Blocking - RESOLVED)
+- **Issue**: Let's Encrypt HTTP-01 challenge failing with timeout errors preventing SSL certificate issuance
+- **Root Cause**: ISP (residential internet provider) blocking inbound connections on port 80, which Let's Encrypt requires for HTTP-01 domain validation
+- **Symptoms**:
+  - Certificate stuck in `READY = False` state
+  - ACME challenge showing: "Timeout during connect (likely firewall problem)"
+  - Port 443 working but port 80 blocked by ISP
+  - Ingress redirecting HTTP to HTTPS but certificate using self-signed instead of Let's Encrypt
+- **Solution Attempted**: 
+  - Tried DNS-01 challenge with Namecheap webhook for cert-manager
+  - Webhook appeared to work but DNS records were not actually being created
+  - Namecheap API integration with cert-manager webhook failed silently
+- **Infrastructure Changes**:
+  - Changed NGINX Ingress from LoadBalancer to NodePort type for on-premise deployment
+  - Configured NodePort with ports 30080 (HTTP) and 30443 (HTTPS)
+  - Updated router port forwarding: External 80→30080, External 443→30443
+  - This was necessary because bare-metal K3s doesn't provide external IPs for LoadBalancer services
+- **Final Solution**: 
+  - Used acme.sh tool for manual DNS-01 challenge
+  - Manually added TXT records to Namecheap DNS: `_acme-challenge.llmexpert.io` and `_acme-challenge.www.llmexpert.io`
+  - Generated certificate with: `~/.acme.sh/acme.sh --renew -d llmexpert.io -d www.llmexpert.io`
+  - Created Kubernetes secret: `kubectl create secret tls llmexpert-tls --cert=/path/to/fullchain.cer --key=/path/to/key -n rag-widget`
+- **Key Learnings**:
+  - Many residential ISPs block port 80 to prevent home web hosting
+  - DNS-01 challenges bypass port restrictions by using DNS TXT records for validation
+  - Cert-manager webhooks can fail silently - always verify DNS records are actually created
+  - Manual certificate generation with acme.sh provides more control and visibility
+- **Testing**: ✅ HTTPS now working correctly with valid Let's Encrypt certificate
+
+### 2025-08-04 (Production Database Schema Fix - RESOLVED)
+- **Issue**: 500 error when accessing channel details - `column videos.like_count does not exist`
+- **Root Cause**: Production PostgreSQL schema was outdated and missing multiple columns that exist in development
+- **Analysis**: 
+  - Development uses custom Docker image with schema baked in (database/Dockerfile + init.sql)
+  - Production was using ConfigMap with outdated schema definition
+  - Missing columns: `like_count`, `selected_for_processing`, `processing_progress`, `processing_error`, `status`
+- **Solution Implemented**:
+  - Created production Dockerfile at `database/production/Dockerfile` to match development approach
+  - Updated `postgres-prod.yml` to use custom image `postgres-prod-latest` instead of ConfigMap
+  - Updated `build-production-images.sh` to build and push production PostgreSQL image
+  - Removed inline schema ConfigMap from postgres-prod.yml
+- **Benefits**:
+  - Ensures schema consistency between development and production
+  - Simplifies deployment - no need to manage separate ConfigMaps
+  - Aligns with development workflow for easier maintenance
+- **Testing Results**: ✅ **CONFIRMED WORKING** - Deployed to production and verified channel API endpoints now work correctly
+- **Status**: RESOLVED - Channel details page loads without errors
+
+### 2025-08-03 (SignalR Production URL Fix - RESOLVED)
+- **Issue**: SignalR connections failing in production with CORS error attempting to connect to hardcoded `rag-widget.local` domain
+- **Error**: `Access to fetch at 'https://rag-widget.local/chat-copilot/messageRelayHub/negotiate?negotiateVersion=1' from origin 'https://llmexpert.io' has been blocked by CORS policy`
+- **Root Cause**: Multiple hardcoded references to `rag-widget.local` instead of dynamic domain detection
+- **Solution Implemented**:
+  - **Dynamic SignalR URL**: Updated `/api/config/chat` endpoint to extract domain from request headers instead of hardcoding `rag-widget.local`
+  - **Dynamic CORS Configuration**: Modified CORS setup to include both HTTP and HTTPS versions of the current domain in production
+  - **Dynamic CSP Configuration**: Updated Content Security Policy to dynamically include WebSocket connections for the current domain
+- **Files Modified**:
+  - `src/app.ts` - Fixed `/api/config/chat` endpoint, CORS origins, and CSP connectSrc to be environment-aware
+- **Testing Results**: ✅ **CONFIRMED WORKING** - Deployed to production and verified SignalR connections now work correctly with actual production domain
+- **Status**: RESOLVED - SignalR CORS errors eliminated in production environment
+
+### 2025-08-03 (Debug Components Visibility Fix - RESOLVED)
+- **Issue**: Debug components (Auth status bar and WebSocket debug panel) were showing in production environment
+- **Problem Identified**: 
+  - Debug components used `process.env.NODE_ENV` checks which weren't working properly in production builds
+  - Webpack DefinePlugin was causing CSP violations and wasn't properly setting environment variables
+  - Same Docker image showed/hid debug components regardless of deployment environment
+- **Solution Implemented**:
+  - **Created Config API Endpoint**: Added `/api/config` endpoint in `configController.ts` that returns environment-specific configuration
+  - **Runtime Environment Detection**: Config API reads actual `NODE_ENV` from Kubernetes environment and returns `showDebug: boolean`
+  - **Updated React Components**: Modified `App.tsx` and `VideoProcessingContext.tsx` to fetch config via API instead of relying on webpack-injected variables
+  - **Fixed CSP Violations**: Removed problematic webpack DefinePlugin configurations that required `unsafe-eval`
+  - **Environment Separation**: Production deployments will now properly hide debug components while development shows them
+- **Files Modified**:
+  - `src/api/controllers/configController.ts` (new)
+  - `src/api/routes/configRoutes.ts` (new) 
+  - `src/app.ts` (added config routes)
+  - `src/views/App.tsx` (updated to use config API)
+  - `src/contexts/VideoProcessingContext.tsx` (updated debug panel logic)
+  - `webpack.config.js` (cleaned up DefinePlugin)
+- **Final Fix Applied**: Removed hardcoded webpack DefinePlugin that was forcing all builds to production mode
+- **Status**: ✅ **RESOLVED** - Successfully deployed and tested
+- **Test Results**: 
+  - **Production Environment**: Debug components properly hidden (`showDebug: false`)
+  - **Development Environment**: Debug components properly visible (`showDebug: true`)
+  - **Config API Working**: `/api/config` correctly returns environment-specific configuration
+- **Verification Commands Used**:
+  ```bash
+  # Production test
+  kubectl exec -n rag-widget deployment/api-service -- curl -s localhost:3001/api/config
+  # Returns: {"success":true,"data":{"environment":"production","showDebug":false}}
+  
+  # Development test  
+  kubectl exec deployment/api-service -- curl -s localhost:3001/api/config
+  # Returns: {"success":true,"data":{"environment":"development","showDebug":true}}
+  ```
+
 ### 2025-08-02 (Production Auth0 Session State Fix - RESOLVED)
 - **Successfully Fixed Auth0 "Invalid state parameter" Error in Production**:
   - **Problem**: Auth0 callback returning 400 error with "Invalid state parameter" when users try to login from production landing page

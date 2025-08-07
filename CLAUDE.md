@@ -178,6 +178,53 @@ This project has TWO separate frontend applications serving different purposes:
 - Both frontends are essential - landing page for marketing, dashboard for functionality
 - In production deployments, ensure both are properly configured and accessible
 
+## Configuration API Endpoint
+### Purpose
+The `/api/config` endpoint provides environment-specific configuration to the frontend. This is the recommended pattern for passing backend-only environment variables to the React frontend.
+
+### Usage
+```javascript
+// Frontend code
+fetch('/api/config')
+  .then(res => res.json())
+  .then(result => {
+    if (result.success && result.data) {
+      // Use configuration values
+      const { environment, showDebug } = result.data;
+    }
+  });
+```
+
+### Adding New Configuration Values
+When you need to expose backend environment variables to the frontend:
+
+1. **Update the config controller** (`src/api/controllers/configController.ts`):
+```typescript
+const config = {
+  environment,
+  showDebug: !isProduction,
+  // Add new config values here
+  apiUrl: process.env.EXTERNAL_API_URL,
+  featureFlags: {
+    enableNewFeature: process.env.ENABLE_NEW_FEATURE === 'true'
+  }
+};
+```
+
+2. **Use in React components**:
+```typescript
+const [config, setConfig] = useState({});
+useEffect(() => {
+  fetch('/api/config').then(/* ... */);
+}, []);
+```
+
+### Benefits
+- **Security**: Backend secrets never exposed to frontend
+- **Runtime Configuration**: Changes without rebuilding
+- **Environment Separation**: Different configs per deployment
+- **Type Safety**: Can add TypeScript interfaces for config shape
+
 ## Kubernetes Deployment Architecture
 
 ### Critical URL Configuration Principle
