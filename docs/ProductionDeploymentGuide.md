@@ -306,6 +306,7 @@ dos2unix scripts/build-production-images.sh
 # Make deployment script executable
 chmod +x scripts/production-deploy.sh
 
+
 # Apply secrets
 kubectl apply -f kubernetes/production/secrets.yml
 
