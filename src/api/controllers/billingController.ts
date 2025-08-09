@@ -204,6 +204,30 @@ export const getPaymentIntentStatus = async (req: Request, res: Response, next: 
 };
 
 /**
+ * Get Stripe configuration for frontend
+ * @route GET /api/billing/config
+ */
+export const getStripeConfig = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const publishableKey = process.env.STRIPE_PUBLISHABLE_KEY || '';
+    
+    if (!publishableKey) {
+      logger.warn('Stripe publishable key not configured');
+    }
+    
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        publishableKey
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error getting Stripe config:', error);
+    next(error);
+  }
+};
+
+/**
  * Initialize trial for new user
  * @route POST /api/billing/initialize-trial
  */

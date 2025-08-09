@@ -4,7 +4,14 @@ import { validateAuth0Token } from '../middlewares/auth';
 
 const router = express.Router();
 
-// All billing routes require authentication
+/**
+ * @route   GET /api/billing/config
+ * @desc    Get Stripe configuration (publishable key) for frontend
+ * @access  Public
+ */
+router.get('/config', billingController.getStripeConfig);
+
+// All other billing routes require authentication
 router.use(validateAuth0Token);
 
 /**

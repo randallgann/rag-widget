@@ -134,6 +134,11 @@ spec:
             secretKeyRef:
               name: stripe-secret
               key: STRIPE_WEBHOOK_SECRET
+        - name: STRIPE_PUBLISHABLE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PUBLISHABLE_KEY
         volumeMounts:
         - name: gcp-key-volume
           mountPath: "/var/secrets/google"
