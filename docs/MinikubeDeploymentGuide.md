@@ -43,7 +43,7 @@ minikube status
 
 ## Setting Up Secrets
 
-The application requires both GCP and Auth0 secrets to function properly.
+The application uses a consolidated secrets template for easier management in non-production environments.
 
 ### 1. Set up GCP Resources (New for Transcription Service)
 
@@ -59,31 +59,56 @@ This creates:
 - Cloud Storage buckets for transcripts and temporary files
 - Service account with proper IAM roles
 
-### 2. Set up GCP Secrets
+### 2. Configure Consolidated Secrets Template
+
+The new deployment uses a consolidated secrets template that includes all required secrets:
 
 ```bash
 cd /home/rgann/rag-widget
-bash scripts/prepare-gcp-secret.sh
-kubectl apply -f kubernetes/gcp-secrets-with-key.yml
+cp kubernetes/secrets-template.yml kubernetes/secrets-configured.yml
 ```
 
-### 3. Set up Auth0 Secrets
+### 3. Update Secret Values
+
+Edit `kubernetes/secrets-configured.yml` and replace the placeholder values:
+
+**Required Values to Replace:**
+- `REPLACE_WITH_BASE64_ENCODED_AUTH0_DOMAIN` - Your Auth0 tenant domain
+- `REPLACE_WITH_BASE64_ENCODED_AUTH0_CLIENT_ID` - Auth0 application client ID
+- `REPLACE_WITH_BASE64_ENCODED_AUTH0_CLIENT_SECRET` - Auth0 application client secret
+- `REPLACE_WITH_BASE64_ENCODED_AUTH0_AUDIENCE` - Auth0 API audience
+- `REPLACE_WITH_BASE64_ENCODED_32_BYTE_SESSION_KEY` - Generate: `openssl rand -hex 32 | base64`
+- `REPLACE_WITH_BASE64_ENCODED_YOUTUBE_API_KEY` - YouTube Data API v3 key
+- `REPLACE_WITH_BASE64_ENCODED_REPLICATE_API_TOKEN` - Replicate API token for transcription
+- `REPLACE_WITH_BASE64_ENCODED_GCP_SERVICE_ACCOUNT_KEY` - GCP service account JSON (base64 encoded)
+- `REPLACE_WITH_BASE64_ENCODED_STRIPE_SECRET_KEY` - Stripe test secret key (sk_test_...)
+- `REPLACE_WITH_BASE64_ENCODED_STRIPE_WEBHOOK_SECRET` - Stripe webhook signing secret
+
+**Base64 Encoding Helper:**
+```bash
+# For single values:
+echo -n "your-value" | base64
+
+# For JSON files (like GCP service account):
+cat service-account-key.json | base64 -w 0
+```
+
+### 4. Apply All Secrets
+
+Apply the configured secrets template:
 
 ```bash
-cd /home/rgann/rag-widget
-source scripts/set-auth0-env.sh
-bash scripts/setup-auth0-secrets.sh
+kubectl apply -f kubernetes/secrets-configured.yml
 ```
 
-### 4. Set up Transcription Secrets (New)
-
-Create the Replicate API token secret:
-
-```bash
-# Replace YOUR_REPLICATE_TOKEN with your actual token
-kubectl create secret generic transcription-secrets \
-  --from-literal=replicate-api-token=YOUR_REPLICATE_TOKEN
-```
+This single command creates all required secrets:
+- `auth0-secret` - Authentication configuration
+- `postgres-secret` - Database credentials (defaults included)
+- `api-keys-secret` - YouTube API key
+- `transcription-secrets` - Replicate API token
+- `gcp-secrets` - GCP service account key
+- `stripe-secret` - Stripe payment processing credentials
+- `chat-copilot-secret` - Chat service API key (if needed)
 
 ## Building Docker Images for Minikube
 
@@ -365,9 +390,7 @@ kubectl delete -f kubernetes/postgres.yml
 kubectl delete -f kubernetes/qdrant.yml
 kubectl delete -f kubernetes/youtube-video-transcriptor.yml
 kubectl delete -f kubernetes/gcp-config-transcription-only.yml
-kubectl delete -f kubernetes/gcp-secrets-with-key.yml
-kubectl delete -f kubernetes/auth0-secrets-applied.yml
-kubectl delete secret transcription-secrets
+kubectl delete -f kubernetes/secrets-configured.yml
 ```
 
 3. Stop Minikube:

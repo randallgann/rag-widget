@@ -14,6 +14,8 @@ public/js/
 !.env.example
 rag-widget-*.json
 *-secrets-applied.yml
+secrets-configured.yml
+kubernetes/secrets-configured.yml
 *.pem
 *.key
 *.cert

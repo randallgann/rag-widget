@@ -51,6 +51,7 @@ import {
   HomeIcon,
   QuestionMarkCircleIcon,
   SparklesIcon,
+  TicketIcon,
 } from '@heroicons/react/20/solid';
 
 interface ChannelDetailPageProps {
@@ -1060,6 +1061,10 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
               <SidebarItem href="/widgets">
                 <CodeBracketIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/settings/billing">
+                <TicketIcon />
+                <SidebarLabel>Billing</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/settings">
                 <Cog6ToothIcon />

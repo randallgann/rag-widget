@@ -135,6 +135,16 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: TRANSCRIPTION_RESULTS_TOPIC
+        - name: STRIPE_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_SECRET_KEY
+        - name: STRIPE_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_WEBHOOK_SECRET
         resources:
           requests:
             memory: "512Mi"

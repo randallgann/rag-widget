@@ -58,6 +58,9 @@ import User from './db/models/User';
 import Widget from './db/models/Widget';
 import ChatSession from './db/models/ChatSession';
 import ChatMessage from './db/models/ChatMessage';
+import SubscriptionPlan from './db/models/SubscriptionPlan';
+import TokenTransaction from './db/models/TokenTransaction';
+import PaymentIntent from './db/models/PaymentIntent';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -69,7 +72,9 @@ import videoRoutes from './api/routes/videoRoutes';
 import proxyRoutes from './api/routes/proxyRoutes';
 import webhookRoutes from './api/routes/webhookRoutes';
 import chatRoutes from './api/routes/chatRoutes';
+import billingRoutes from './api/routes/billingRoutes';
 import configRoutes from './api/routes/configRoutes';
+
 
 const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
@@ -181,9 +186,11 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"], // Allow Stripe JavaScript SDK
       styleSrc: ["'self'", "'unsafe-inline'"], // Allow inline styles for React-generated styles
       imgSrc: ["'self'", "data:", "https://s.gravatar.com", "https://*.gravatar.com", "https://*.auth0.com", "https://cdn.auth0.com", "https://*.wp.com", "https://i0.wp.com", "https://i1.wp.com", "https://i2.wp.com", "https://i3.wp.com", "https://i.ytimg.com", "https://*.googleusercontent.com", "https://lh3.googleusercontent.com"],
+      connectSrc: ["'self'", "https://*.auth0.com", "https://api.stripe.com", "http://localhost:3080", "ws://localhost:3080", "http://rag-widget.local", "ws://rag-widget.local"], // Allow connections to Auth0, Stripe API, chat-copilot webapi, and Kubernetes ingress
+      frameSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"] // Allow Stripe iframe for payment elements
       connectSrc: connectSrcList // Dynamic list based on environment
     }
   }
@@ -228,6 +235,7 @@ app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/chat', chatRoutes);
+app.use('/api/billing', billingRoutes);
 app.use('/api/config', configRoutes);
 
 // SPA fallback routes

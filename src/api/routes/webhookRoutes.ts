@@ -10,4 +10,11 @@ const router = express.Router();
  */
 router.post('/kernel', webhookController.handleKernelWebhook);
 
+/**
+ * @route   POST /api/webhooks/stripe
+ * @desc    Handle webhook notifications from Stripe
+ * @access  Public - Secured with webhook signature verification
+ */
+router.post('/stripe', express.raw({ type: 'application/json' }), webhookController.handleStripeWebhook);
+
 export default router;

@@ -123,6 +123,22 @@ spec:
         # Chat Copilot WebAPI Configuration (internal cluster communication)
         - name: KERNEL_API_URL
           value: "http://chat-copilot-webapi:3080"
+        # Stripe Payment Processing Configuration
+        - name: STRIPE_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_SECRET_KEY
+        - name: STRIPE_WEBHOOK_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_WEBHOOK_SECRET
+        - name: STRIPE_PUBLISHABLE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PUBLISHABLE_KEY
         volumeMounts:
         - name: gcp-key-volume
           mountPath: "/var/secrets/google"

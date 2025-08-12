@@ -11,12 +11,18 @@ interface UserAttributes {
   preferences: object;
   picture: string | null;
   isActive: boolean;
+  // Billing fields
+  stripeCustomerId: string | null;
+  tokenBalance: number;
+  subscriptionStatus: string;
+  trialTokensRemaining: number;
+  trialExpiresAt: Date | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture'> {}
+interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'trialExpiresAt'> {}
 
 class User extends Model<UserAttributes, UserCreationAttributes> implements UserAttributes {
   public id!: string;
@@ -28,6 +34,12 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public preferences!: object;
   public picture!: string | null;
   public isActive!: boolean;
+  // Billing fields
+  public stripeCustomerId!: string | null;
+  public tokenBalance!: number;
+  public subscriptionStatus!: string;
+  public trialTokensRemaining!: number;
+  public trialExpiresAt!: Date | null;
   public createdAt!: Date;
   public updatedAt!: Date;
 
@@ -91,6 +103,32 @@ User.init(
       type: DataTypes.BOOLEAN,
       defaultValue: true,
       field: 'is_active' // Map to snake_case column name in database
+    },
+    // Billing fields
+    stripeCustomerId: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      field: 'stripe_customer_id'
+    },
+    tokenBalance: {
+      type: DataTypes.INTEGER,
+      defaultValue: 0,
+      field: 'token_balance'
+    },
+    subscriptionStatus: {
+      type: DataTypes.STRING,
+      defaultValue: 'trial',
+      field: 'subscription_status'
+    },
+    trialTokensRemaining: {
+      type: DataTypes.INTEGER,
+      defaultValue: 10000,
+      field: 'trial_tokens_remaining'
+    },
+    trialExpiresAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'trial_expires_at'
     },
     createdAt: {
       type: DataTypes.DATE,
