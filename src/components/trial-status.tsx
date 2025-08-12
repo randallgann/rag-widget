@@ -14,61 +14,23 @@ interface TrialStatusData {
 }
 
 interface TrialStatusProps {
+  data?: TrialStatusData | null;
   className?: string;
   onUpgradeClick?: () => void;
   showUpgradeButton?: boolean;
-  autoRefresh?: boolean;
-  refreshInterval?: number;
+  loading?: boolean;
+  error?: string | null;
 }
 
 export function TrialStatus({
+  data: trialData = null,
   className,
   onUpgradeClick,
   showUpgradeButton = true,
-  autoRefresh = true,
-  refreshInterval = 60000 // 1 minute
+  loading = false,
+  error = null
 }: TrialStatusProps) {
-  const [trialData, setTrialData] = useState<TrialStatusData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchTrialStatus = async () => {
-    try {
-      const response = await fetch('/api/billing/trial-status', {
-        credentials: 'include'
-      });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          setError('Authentication required');
-          return;
-        }
-        throw new Error(`Failed to fetch trial status: ${response.status}`);
-      }
-
-      const data = await response.json();
-      setTrialData(data.data);
-      setError(null);
-    } catch (err: any) {
-      console.error('Error fetching trial status:', err);
-      setError(err.message || 'Failed to load trial status');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTrialStatus();
-
-    let interval: NodeJS.Timeout;
-    if (autoRefresh) {
-      interval = setInterval(fetchTrialStatus, refreshInterval);
-    }
-
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [autoRefresh, refreshInterval]);
+  // Component now receives trial data as props - no internal fetching
 
   if (loading) {
     return (

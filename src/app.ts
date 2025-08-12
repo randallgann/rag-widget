@@ -157,10 +157,11 @@ app.use(helmet({
   contentSecurityPolicy: {
     directives: {
       defaultSrc: ["'self'"],
-      scriptSrc: ["'self'"],
+      scriptSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"], // Allow Stripe JavaScript SDK
       styleSrc: ["'self'", "'unsafe-inline'"], // Allow inline styles for React-generated styles
       imgSrc: ["'self'", "data:", "https://s.gravatar.com", "https://*.gravatar.com", "https://*.auth0.com", "https://cdn.auth0.com", "https://*.wp.com", "https://i0.wp.com", "https://i1.wp.com", "https://i2.wp.com", "https://i3.wp.com", "https://i.ytimg.com", "https://*.googleusercontent.com", "https://lh3.googleusercontent.com"],
-      connectSrc: ["'self'", "https://*.auth0.com", "http://localhost:3080", "ws://localhost:3080", "http://rag-widget.local", "ws://rag-widget.local"] // Allow connections to Auth0, chat-copilot webapi, and Kubernetes ingress
+      connectSrc: ["'self'", "https://*.auth0.com", "https://api.stripe.com", "http://localhost:3080", "ws://localhost:3080", "http://rag-widget.local", "ws://rag-widget.local"], // Allow connections to Auth0, Stripe API, chat-copilot webapi, and Kubernetes ingress
+      frameSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"] // Allow Stripe iframe for payment elements
     }
   }
 }));

@@ -15,50 +15,29 @@ interface PricingPlan {
 }
 
 interface PricingPlansProps {
+  plans?: PricingPlan[];
   onSelectPlan?: (plan: PricingPlan) => void;
   selectedPlanId?: string;
   className?: string;
   showHeader?: boolean;
   compact?: boolean;
   currentBalance?: number;
+  loading?: boolean;
+  error?: string | null;
 }
 
 export function PricingPlans({
+  plans = [],
   onSelectPlan,
   selectedPlanId,
   className,
   showHeader = true,
   compact = false,
-  currentBalance = 0
+  currentBalance = 0,
+  loading = false,
+  error = null
 }: PricingPlansProps) {
-  const [plans, setPlans] = useState<PricingPlan[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  useEffect(() => {
-    const fetchPlans = async () => {
-      try {
-        const response = await fetch('/api/billing/plans', {
-          credentials: 'include'
-        });
-        
-        if (!response.ok) {
-          throw new Error(`Failed to fetch plans: ${response.status}`);
-        }
-        
-        const data = await response.json();
-        setPlans(data.data);
-        setError(null);
-      } catch (err: any) {
-        console.error('Error fetching pricing plans:', err);
-        setError(err.message || 'Failed to load pricing plans');
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchPlans();
-  }, []);
+  // Component now receives plans as props - no internal fetching
 
   if (loading) {
     return (

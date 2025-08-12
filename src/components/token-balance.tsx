@@ -11,68 +11,36 @@ interface TokenBalanceData {
 
 interface TokenBalanceProps {
   className?: string;
+  balance?: number;
+  trialTokens?: number;
+  subscriptionStatus?: string;
   onLowBalance?: (balance: number) => void;
   onAddTokensClick?: () => void;
   showAddButton?: boolean;
-  autoRefresh?: boolean;
-  refreshInterval?: number;
+  loading?: boolean;
+  error?: string | null;
 }
 
 export function TokenBalance({ 
   className,
+  balance = 0,
+  trialTokens = 0,
+  subscriptionStatus = 'active',
   onLowBalance,
   onAddTokensClick,
   showAddButton = true,
-  autoRefresh = true,
-  refreshInterval = 30000 // 30 seconds
+  loading = false,
+  error = null
 }: TokenBalanceProps) {
-  const [balance, setBalance] = useState<TokenBalanceData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
-  const fetchBalance = async () => {
-    try {
-      const response = await fetch('/api/billing/balance', {
-        credentials: 'include'
-      });
-      
-      if (!response.ok) {
-        if (response.status === 401) {
-          setError('Authentication required');
-          return;
-        }
-        throw new Error(`Failed to fetch balance: ${response.status}`);
-      }
-      
-      const data = await response.json();
-      setBalance(data.data);
-      setError(null);
-      
-      // Check for low balance
-      const totalBalance = data.data.tokenBalance + data.data.trialTokensRemaining;
-      if (totalBalance < 1000 && onLowBalance) {
-        onLowBalance(totalBalance);
-      }
-    } catch (err: any) {
-      console.error('Error fetching token balance:', err);
-      setError(err.message || 'Failed to load balance');
-    } finally {
-      setLoading(false);
-    }
-  };
-
+  // Component now receives data as props - no internal fetching
+  
+  // Check for low balance on prop change
   useEffect(() => {
-    fetchBalance();
-    
-    let interval: NodeJS.Timeout;
-    if (autoRefresh) {
-      interval = setInterval(fetchBalance, refreshInterval);
+    const totalBalance = balance + trialTokens;
+    if (totalBalance < 1000 && onLowBalance) {
+      onLowBalance(totalBalance);
     }
-    
-    return () => {
-      if (interval) clearInterval(interval);
-    };
-  }, [autoRefresh, refreshInterval]);
+  }, [balance, trialTokens, onLowBalance]);
 
   if (loading) {
     return (
@@ -93,11 +61,7 @@ export function TokenBalance({
     );
   }
 
-  if (!balance) {
-    return null;
-  }
-
-  const totalTokens = balance.tokenBalance + balance.trialTokensRemaining;
+  const totalTokens = balance + trialTokens;
   const isLowBalance = totalTokens < 1000;
   const isCriticalBalance = totalTokens < 100;
 
@@ -136,14 +100,14 @@ export function TokenBalance({
             </span>
           </Badge>
           
-          {balance.trialTokensRemaining > 0 && (
+          {trialTokens > 0 && (
             <Badge color="blue" className="text-xs">
-              {balance.trialTokensRemaining.toLocaleString()} trial
+              {trialTokens.toLocaleString()} trial
             </Badge>
           )}
         </div>
         
-        {balance.subscriptionStatus === 'trial' && (
+        {subscriptionStatus === 'trial' && (
           <Badge color="cyan" className="text-xs">
             Free Trial
           </Badge>

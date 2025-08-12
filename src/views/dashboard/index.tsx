@@ -21,6 +21,7 @@ import { Avatar } from '@/components/avatar';
 import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
 import { Button } from '@/components/button';
+import { TokenBalance } from '../../components/token-balance';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronDownIcon,
@@ -207,6 +208,10 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   const [deletingChannelId, setDeletingChannelId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  
+  // Billing data state - fetched like other dashboard data
+  const [tokenBalance, setTokenBalance] = useState<number>(0);
+  const [trialStatus, setTrialStatus] = useState<any>(null);
 
   // Create a simple logger for the dashboard
   const dashboardLogger = {
@@ -259,12 +264,14 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           shouldFetchProfile
         });
         
-        // Fetch full user profile and other data
+        // Fetch full user profile and other data including billing
         return Promise.all([
           shouldFetchProfile ? fetchUserProfile() : Promise.resolve(user),
           fetchDashboardStats(),
           fetchUserChannels(),
-          fetchUserWidgets()
+          fetchUserWidgets(),
+          fetchTokenBalance(),
+          fetchTrialStatus()
         ]);
       })
       .then(results => {
@@ -274,16 +281,20 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
             userDataSuccess: !!results[0],
             statsSuccess: !!results[1],
             channelsSuccess: !!results[2],
-            widgetsSuccess: !!results[3]
+            widgetsSuccess: !!results[3],
+            tokenBalanceSuccess: !!results[4],
+            trialStatusSuccess: !!results[5]
           });
           
-          const [userData, statsData, channelsData, widgetsData] = results;
+          const [userData, statsData, channelsData, widgetsData, balanceData, trialData] = results;
 
           // Update user with full profile data
           setUser(userData);
           setStats(statsData);
           setChannels(channelsData);
           setWidgets(widgetsData);
+          setTokenBalance(balanceData);
+          setTrialStatus(trialData);
         } else {
           dashboardLogger.debug('No results from API calls');
         }
@@ -424,6 +435,44 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
     }
   };
 
+  const fetchTokenBalance = async (): Promise<number> => {
+    dashboardLogger.debug('Fetching token balance');
+    try {
+      const response = await authenticatedFetch('/api/billing/balance');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch token balance: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      dashboardLogger.debug('Token balance data received');
+      return data.data.tokenBalance || 0;
+    } catch (error) {
+      dashboardLogger.error('Error fetching token balance:', error);
+      // Return 0 on error - non-critical for dashboard
+      return 0;
+    }
+  };
+
+  const fetchTrialStatus = async (): Promise<any> => {
+    dashboardLogger.debug('Fetching trial status');
+    try {
+      const response = await authenticatedFetch('/api/billing/trial-status');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch trial status: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      dashboardLogger.debug('Trial status data received');
+      return data.data;
+    } catch (error) {
+      dashboardLogger.error('Error fetching trial status:', error);
+      // Return null on error - non-critical for dashboard
+      return null;
+    }
+  };
+
   const updateUserPreferences = async (preferences: any): Promise<void> => {
     const response = await authenticatedFetch('/api/auth/profile', {
       method: 'PUT',
@@ -540,7 +589,11 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
                 <CodeBracketIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
               </SidebarItem>
-              <SidebarItem href="/settings">
+              <SidebarItem href="/settings/billing">
+                <TicketIcon />
+                <SidebarLabel>Billing</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/settings/account">
                 <Cog6ToothIcon />
                 <SidebarLabel>Settings</SidebarLabel>
               </SidebarItem>
@@ -589,6 +642,14 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
+            <TokenBalance 
+              balance={tokenBalance}
+              trialTokens={trialStatus?.trialTokensRemaining || 0}
+              subscriptionStatus={trialStatus?.subscriptionStatus || 'active'}
+              showAddButton={true} 
+              onAddTokensClick={() => window.location.href = '/settings/billing'}
+              loading={loading}
+            />
             <Button color="blue" onClick={handleAddChannel}>
               <PlusIcon className="w-5 h-5 mr-2" />
               Add Channel

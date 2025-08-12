@@ -45,6 +45,7 @@ import {
   HomeIcon,
   QuestionMarkCircleIcon,
   SparklesIcon,
+  TicketIcon,
 } from '@heroicons/react/20/solid';
 
 interface ChannelChatProps {
@@ -875,6 +876,10 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                 <CodeBracketIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
               </SidebarItem>
+              <SidebarItem href="/settings/billing">
+                <TicketIcon />
+                <SidebarLabel>Billing</SidebarLabel>
+              </SidebarItem>
               <SidebarItem href="/settings">
                 <Cog6ToothIcon />
                 <SidebarLabel>Settings</SidebarLabel>
@@ -943,7 +948,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
               className="mr-4"
               onAddTokensClick={() => setPaymentModalOpen(true)}
               showAddButton={true}
-              autoRefresh={true}
             />
             <Dropdown>
               <DropdownButton as={NavbarItem}>

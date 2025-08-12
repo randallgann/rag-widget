@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { logger } from '../../config/logger';
 import { stripeService } from '../../services/billing/stripeService';
 import { tokenTrackingService, InsufficientTokensError } from '../../services/billing/tokenTrackingService';
+import { userService } from '../../services/userService';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
 import PaymentIntent from '../../db/models/PaymentIntent';
 import TokenTransaction from '../../db/models/TokenTransaction';
@@ -14,13 +15,23 @@ import { validateAuth0Token } from '../middlewares/auth';
  */
 export const createPaymentIntent = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+    const userId = user.id;
 
     const { tokens } = req.body;
     
@@ -54,13 +65,23 @@ export const createPaymentIntent = async (req: Request, res: Response, next: Nex
  */
 export const getTokenBalance = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+    const userId = user.id;
 
     const balance = await tokenTrackingService.getTokenBalance(userId);
     
@@ -120,13 +141,23 @@ export const getSubscriptionPlans = async (req: Request, res: Response, next: Ne
  */
 export const getTransactionHistory = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+    const userId = user.id;
 
     const { page = 1, limit = 20, type } = req.query;
     const offset = (Number(page) - 1) * Number(limit);
@@ -168,13 +199,23 @@ export const getTransactionHistory = async (req: Request, res: Response, next: N
  */
 export const getPaymentIntentStatus = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+    const userId = user.id;
 
     const { id } = req.params;
     
@@ -233,24 +274,34 @@ export const getStripeConfig = async (req: Request, res: Response, next: NextFun
  */
 export const initializeTrial = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
 
-    // Check if user already has trial
-    const user = await User.findByPk(userId);
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
       return res.status(404).json({
         status: 'error',
         message: 'User not found'
       });
     }
+    const userId = user.id;
 
-    if (user.subscriptionStatus !== 'trial' || user.trialTokensRemaining <= 0) {
+    // Check if user already has trial
+    const userRecord = await User.findByPk(userId);
+    if (!userRecord) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User record not found'
+      });
+    }
+
+    if (userRecord.subscriptionStatus !== 'trial' || userRecord.trialTokensRemaining <= 0) {
       return res.status(400).json({
         status: 'error',
         message: 'Trial already used or not available'
@@ -280,22 +331,32 @@ export const initializeTrial = async (req: Request, res: Response, next: NextFun
  */
 export const getTrialStatus = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
 
-    const user = await User.findByPk(userId, {
-      attributes: ['subscriptionStatus', 'trialTokensRemaining', 'trialExpiresAt', 'tokenBalance']
-    });
-
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
       return res.status(404).json({
         status: 'error',
         message: 'User not found'
+      });
+    }
+    const userId = user.id;
+
+    const userRecord = await User.findByPk(userId, {
+      attributes: ['subscriptionStatus', 'trialTokensRemaining', 'trialExpiresAt', 'tokenBalance']
+    });
+
+    if (!userRecord) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User record not found'
       });
     }
 
@@ -304,13 +365,13 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
     let daysRemaining = 0;
     let reason = '';
 
-    if (user.subscriptionStatus === 'trial' && user.trialExpiresAt) {
-      if (now < user.trialExpiresAt && user.trialTokensRemaining > 0) {
+    if (userRecord.subscriptionStatus === 'trial' && userRecord.trialExpiresAt) {
+      if (now < userRecord.trialExpiresAt && userRecord.trialTokensRemaining > 0) {
         isTrialActive = true;
-        daysRemaining = Math.ceil((user.trialExpiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      } else if (now >= user.trialExpiresAt) {
+        daysRemaining = Math.ceil((userRecord.trialExpiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
+      } else if (now >= userRecord.trialExpiresAt) {
         reason = 'expired';
-      } else if (user.trialTokensRemaining <= 0) {
+      } else if (userRecord.trialTokensRemaining <= 0) {
         reason = 'tokens_exhausted';
       }
     } else {
@@ -321,12 +382,12 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
       status: 'success',
       data: {
         isTrialActive,
-        trialTokensRemaining: user.trialTokensRemaining,
-        trialExpiresAt: user.trialExpiresAt,
+        trialTokensRemaining: userRecord.trialTokensRemaining,
+        trialExpiresAt: userRecord.trialExpiresAt,
         daysRemaining,
         reason,
-        subscriptionStatus: user.subscriptionStatus,
-        tokenBalance: user.tokenBalance
+        subscriptionStatus: userRecord.subscriptionStatus,
+        tokenBalance: userRecord.tokenBalance
       }
     });
   } catch (error: any) {
@@ -385,13 +446,23 @@ export const estimateTokens = async (req: Request, res: Response, next: NextFunc
  */
 export const processChatMessage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'User authentication required'
       });
     }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+    const userId = user.id;
 
     const { message, chatSessionId } = req.body;
     

@@ -8,8 +8,31 @@ import { Badge } from './badge';
 import { TokenBalance } from './token-balance';
 import { PricingPlansCompact } from './pricing-plans';
 
-// Initialize Stripe - In production, this should come from environment variables
-const stripePromise = loadStripe(process.env.REACT_APP_STRIPE_PUBLISHABLE_KEY || 'pk_test_placeholder');
+// Initialize Stripe - Get publishable key from API
+let stripePromise: Promise<Stripe | null> | null = null;
+
+const getStripePromise = async (): Promise<Stripe | null> => {
+  if (!stripePromise) {
+    try {
+      const response = await fetch('/api/billing/config', {
+        credentials: 'include',
+      });
+      
+      if (!response.ok) {
+        throw new Error('Failed to get Stripe configuration');
+      }
+      
+      const data = await response.json();
+      stripePromise = loadStripe(data.publishableKey);
+    } catch (error) {
+      console.error('Error loading Stripe configuration:', error);
+      // Fallback to empty promise to prevent crashes
+      stripePromise = Promise.resolve(null);
+    }
+  }
+  
+  return stripePromise;
+};
 
 interface PricingPlan {
   id: string;
@@ -43,14 +66,23 @@ export function PaymentModal({
   const [step, setStep] = useState<'plans' | 'payment'>('plans');
   const [error, setError] = useState<string>('');
   const [loading, setLoading] = useState(false);
+  const [stripe, setStripe] = useState<Stripe | null>(null);
 
-  // Reset state when modal opens/closes
+  // Reset state when modal opens/closes and initialize Stripe
   useEffect(() => {
     if (isOpen) {
       setStep('plans');
       setSelectedPlan(null);
       setClientSecret('');
       setError('');
+      
+      // Initialize Stripe
+      getStripePromise().then(stripeInstance => {
+        setStripe(stripeInstance);
+      }).catch(err => {
+        console.error('Failed to initialize Stripe:', err);
+        setError('Failed to initialize payment system. Please refresh and try again.');
+      });
     }
   }, [isOpen]);
 
@@ -139,8 +171,8 @@ export function PaymentModal({
                 Current Balance
               </h3>
               <TokenBalance 
+                balance={currentBalance}
                 showAddButton={false}
-                autoRefresh={false}
                 className="justify-start"
               />
             </div>
@@ -179,9 +211,9 @@ export function PaymentModal({
                 )}
               </div>
             ) : (
-              clientSecret && (
+              clientSecret && stripe && (
                 <Elements 
-                  stripe={stripePromise} 
+                  stripe={stripe} 
                   options={{ 
                     clientSecret,
                     appearance: {

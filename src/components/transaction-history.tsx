@@ -23,67 +23,41 @@ interface TransactionHistoryData {
 }
 
 interface TransactionHistoryProps {
+  data?: TransactionHistoryData | null;
   className?: string;
   pageSize?: number;
   showFilters?: boolean;
   compact?: boolean;
+  loading?: boolean;
+  error?: string | null;
+  onPageChange?: (page: number) => void;
+  onTypeFilter?: (type: string) => void;
 }
 
 export function TransactionHistory({
+  data = null,
   className,
   pageSize = 10,
   showFilters = true,
-  compact = false
+  compact = false,
+  loading = false,
+  error = null,
+  onPageChange,
+  onTypeFilter
 }: TransactionHistoryProps) {
-  const [data, setData] = useState<TransactionHistoryData | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-  const [currentPage, setCurrentPage] = useState(1);
   const [selectedType, setSelectedType] = useState<string>('all');
 
-  const fetchTransactions = async (page: number = 1, type: string = 'all') => {
-    setLoading(true);
-    try {
-      const params = new URLSearchParams({
-        page: page.toString(),
-        limit: pageSize.toString(),
-        ...(type !== 'all' && { type })
-      });
-
-      const response = await fetch(`/api/billing/transactions?${params}`, {
-        credentials: 'include'
-      });
-
-      if (!response.ok) {
-        if (response.status === 401) {
-          throw new Error('Authentication required');
-        }
-        throw new Error(`Failed to fetch transactions: ${response.status}`);
-      }
-
-      const result = await response.json();
-      setData(result.data);
-      setError(null);
-    } catch (err: any) {
-      console.error('Error fetching transactions:', err);
-      setError(err.message || 'Failed to load transaction history');
-      setData(null);
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    fetchTransactions(currentPage, selectedType);
-  }, [currentPage, selectedType, pageSize]);
-
   const handlePageChange = (page: number) => {
-    setCurrentPage(page);
+    if (onPageChange) {
+      onPageChange(page);
+    }
   };
 
   const handleTypeFilter = (type: string) => {
     setSelectedType(type);
-    setCurrentPage(1); // Reset to first page when filtering
+    if (onTypeFilter) {
+      onTypeFilter(type);
+    }
   };
 
   const getTransactionIcon = (type: string) => {
@@ -184,7 +158,7 @@ export function TransactionHistory({
     return (
       <div className={clsx('text-center py-8', className)}>
         <div className="text-red-600 mb-4">{error}</div>
-        <Button color="zinc" onClick={() => fetchTransactions(currentPage, selectedType)}>
+        <Button color="zinc" onClick={() => window.location.reload()}>
           Retry
         </Button>
       </div>

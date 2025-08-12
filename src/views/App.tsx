@@ -678,6 +678,18 @@ const App: React.FC = () => {
             }} />
             
             {/* Settings Routes */}
+            <ProtectedRoute exact path="/settings/billing" component={(props: any) => {
+              const BillingPage = React.lazy(() => import('./settings/billing'));
+              return (
+                <React.Suspense fallback={<div>Loading billing settings...</div>}>
+                  <BillingPage 
+                    {...props} 
+                    authenticatedFetch={authenticatedFetch} 
+                    user={authState.user} 
+                  />
+                </React.Suspense>
+              );
+            }} />
             <ProtectedRoute exact path="/settings/account" component={(props: any) => {
               const MyAccountPage = React.lazy(() => import('./settings/account'));
               return (
