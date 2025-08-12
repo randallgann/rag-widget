@@ -1,7 +1,14 @@
 const path = require('path');
+const webpack = require('webpack');
+
+// Default to production mode for all builds
+// This ensures CSP compatibility and smaller bundles
+// For local development with webpack --watch, NODE_ENV will be undefined and use production
+// Debug components will still show based on runtime NODE_ENV in the browser
+const mode = 'production';
 
 module.exports = {
-  mode: 'development',
+  mode: mode,
   entry: './src/views/index.tsx',
   output: {
     path: path.resolve(__dirname, 'public/js'),
@@ -26,5 +33,8 @@ module.exports = {
       },
     ],
   },
-  devtool: 'source-map',
+  plugins: [
+    // Removed DefinePlugin - using config API for environment detection
+  ],
+  devtool: mode === 'production' ? 'source-map' : 'eval-source-map',
 };

@@ -73,6 +73,8 @@ import proxyRoutes from './api/routes/proxyRoutes';
 import webhookRoutes from './api/routes/webhookRoutes';
 import chatRoutes from './api/routes/chatRoutes';
 import billingRoutes from './api/routes/billingRoutes';
+import configRoutes from './api/routes/configRoutes';
+
 
 const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
@@ -138,13 +140,25 @@ if (!allowedOrigins.includes(apiServiceUrl)) {
   allowedOrigins.push(apiServiceUrl);
 }
 
-// Also add rag-widget.local if we're in a Kubernetes environment
-if (apiServiceUrl.includes('rag-widget.local')) {
+// Add environment-specific origins for Kubernetes deployments
+if (process.env.KUBERNETES_SERVICE_HOST) {
   // Extract the base URL (remove /api path if present)
   const baseUrl = new URL(apiServiceUrl).origin;
-  allowedOrigins.push(baseUrl);
-  // Also add the plain domain
-  allowedOrigins.push('http://rag-widget.local');
+  if (!allowedOrigins.includes(baseUrl)) {
+    allowedOrigins.push(baseUrl);
+  }
+  
+  // Also add both http and https versions of the domain for production compatibility
+  const url = new URL(apiServiceUrl);
+  const httpOrigin = `http://${url.hostname}`;
+  const httpsOrigin = `https://${url.hostname}`;
+  
+  if (!allowedOrigins.includes(httpOrigin)) {
+    allowedOrigins.push(httpOrigin);
+  }
+  if (!allowedOrigins.includes(httpsOrigin)) {
+    allowedOrigins.push(httpsOrigin);
+  }
 }
 
 app.use(cors({
@@ -153,6 +167,21 @@ app.use(cors({
   allowedHeaders: ['Content-Type', 'Authorization', 'X-User-Id', 'X-User-Name'],
   credentials: true
 }));
+
+// Build dynamic CSP connectSrc based on environment
+const connectSrcList = ["'self'", "https://*.auth0.com", "http://localhost:3080", "ws://localhost:3080"];
+
+// Add current domain for WebSocket connections in Kubernetes
+if (process.env.KUBERNETES_SERVICE_HOST) {
+  const url = new URL(apiServiceUrl);
+  const httpWs = `http://${url.hostname}`;
+  const httpsWs = `https://${url.hostname}`;
+  const wsHttp = `ws://${url.hostname}`;
+  const wsHttps = `wss://${url.hostname}`;
+  
+  connectSrcList.push(httpWs, httpsWs, wsHttp, wsHttps);
+}
+
 app.use(helmet({
   contentSecurityPolicy: {
     directives: {
@@ -162,6 +191,7 @@ app.use(helmet({
       imgSrc: ["'self'", "data:", "https://s.gravatar.com", "https://*.gravatar.com", "https://*.auth0.com", "https://cdn.auth0.com", "https://*.wp.com", "https://i0.wp.com", "https://i1.wp.com", "https://i2.wp.com", "https://i3.wp.com", "https://i.ytimg.com", "https://*.googleusercontent.com", "https://lh3.googleusercontent.com"],
       connectSrc: ["'self'", "https://*.auth0.com", "https://api.stripe.com", "http://localhost:3080", "ws://localhost:3080", "http://rag-widget.local", "ws://rag-widget.local"], // Allow connections to Auth0, Stripe API, chat-copilot webapi, and Kubernetes ingress
       frameSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"] // Allow Stripe iframe for payment elements
+      connectSrc: connectSrcList // Dynamic list based on environment
     }
   }
 }));
@@ -183,7 +213,10 @@ app.get('/api/config/chat', (req: Request, res: Response) => {
   
   if (process.env.KUBERNETES_SERVICE_HOST) {
     // In Kubernetes, frontend must connect through external ingress
-    chatApiUrl = 'https://rag-widget.local/chat-copilot';
+    // Extract the domain from the request host instead of hardcoding rag-widget.local
+    const host = req.get('host') || req.get('x-forwarded-host') || 'rag-widget.local';
+    const protocol = req.get('x-forwarded-proto') || (req.secure ? 'https' : 'http');
+    chatApiUrl = `${protocol}://${host}/chat-copilot`;
   } else {
     // In development, frontend connects directly to localhost
     chatApiUrl = 'http://localhost:3080';
@@ -203,6 +236,7 @@ app.use('/api/proxy', proxyRoutes);
 app.use('/api/webhooks', webhookRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/billing', billingRoutes);
+app.use('/api/config', configRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
