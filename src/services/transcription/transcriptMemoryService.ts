@@ -95,12 +95,13 @@ export class TranscriptMemoryService extends EventEmitter {
     this.resultsTopic = config.gcp.pubsub.videoProcessingResultsTopic;
     this.chatCopilotBaseUrl = config.kernelApi?.baseUrl || 'http://chat-copilot-webapi:3080';
     
-    // Extract topic name and create subscription
-    const topicName = this.resultsTopic.includes('projects/') 
-      ? this.resultsTopic.split('/').pop() 
-      : this.resultsTopic;
+    // Use the pre-configured subscription name from environment
+    // The transcriptor service publishes to 'video-processing-results-sub'
+    const subscriptionName = config.gcp.pubsub.videoProcessingResultsSubscription || 
+      process.env.TRANSCRIPTION_RESULTS_SUBSCRIPTION || 
+      'video-processing-results-sub';
     
-    this.subscription = this.pubSubClient.subscription(`${topicName}-subscription`);
+    this.subscription = this.pubSubClient.subscription(subscriptionName);
   }
 
   /**
@@ -112,18 +113,14 @@ export class TranscriptMemoryService extends EventEmitter {
     try {
       logger.info('Starting transcript memory service');
       
-      // Ensure subscription exists
+      // Ensure subscription exists (it should be created by transcriptor service)
       const [exists] = await this.subscription.exists();
       if (!exists) {
-        const topicName = this.resultsTopic.includes('projects/') 
-          ? this.resultsTopic.split('/').pop() 
-          : this.resultsTopic;
-          
-        logger.info(`Creating subscription ${topicName}-subscription`);
-        
-        const topic = this.pubSubClient.topic(this.resultsTopic);
-        [this.subscription] = await topic.createSubscription(`${topicName}-subscription`);
+        logger.error(`Subscription ${this.subscription.name} does not exist. It should be created by the transcriptor service.`);
+        throw new Error(`Missing subscription: ${this.subscription.name}`);
       }
+      
+      logger.info(`Using existing subscription: ${this.subscription.name}`);
       
       // Set up message handler
       this.subscription.on('message', this.handleCompletionMessage.bind(this));

@@ -31,7 +31,7 @@ metadata:
   labels:
     app: api-service
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: api-service
@@ -135,11 +135,21 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: TRANSCRIPTION_RESULTS_TOPIC
+        - name: GCP_PUBSUB_RESULTS_SUBSCRIPTION
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_RESULTS_SUBSCRIPTION
         - name: STRIPE_SECRET_KEY
           valueFrom:
             secretKeyRef:
               name: stripe-secret
               key: STRIPE_SECRET_KEY
+        - name: STRIPE_PUBLISHABLE_KEY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PUBLISHABLE_KEY
         - name: STRIPE_WEBHOOK_SECRET
           valueFrom:
             secretKeyRef:
@@ -214,7 +224,7 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: api-service
-  minReplicas: 2
+  minReplicas: 1
   maxReplicas: 10
   metrics:
   - type: Resource

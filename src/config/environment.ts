@@ -58,6 +58,7 @@ interface Config {
       videoProcessingTopic: string;
       videoProcessingStatusTopic: string;
       videoProcessingResultsTopic: string;
+      videoProcessingResultsSubscription: string;
     };
     storage: {
       bucket: string;
@@ -126,6 +127,7 @@ export const config: Config = {
       videoProcessingTopic: process.env.GCP_PUBSUB_TOPIC || 'video-processing-queue',
       videoProcessingStatusTopic: process.env.GCP_PUBSUB_STATUS_TOPIC || 'video-processing-status',
       videoProcessingResultsTopic: process.env.GCP_PUBSUB_RESULTS_TOPIC || 'video-processing-results',
+      videoProcessingResultsSubscription: process.env.GCP_PUBSUB_RESULTS_SUBSCRIPTION || 'video-processing-results-sub',
     },
     storage: {
       bucket: process.env.GCP_STORAGE_BUCKET || 'rag-widget-processed-videos',
