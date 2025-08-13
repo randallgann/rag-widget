@@ -26,7 +26,7 @@ metadata:
   labels:
     app: chat-copilot-webapi
 spec:
-  replicas: 2
+  replicas: 1
   selector:
     matchLabels:
       app: chat-copilot-webapi
@@ -140,7 +140,7 @@ spec:
     apiVersion: apps/v1
     kind: Deployment
     name: chat-copilot-webapi
-  minReplicas: 2
+  minReplicas: 1
   maxReplicas: 8
   metrics:
   - type: Resource

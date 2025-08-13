@@ -10,6 +10,7 @@ Each entry should include:
 
 ## Changes
 
+<<<<<<< Updated upstream
 
 ### 2025-08-02 (Payment Processing Phase 1: Foundation Implementation - COMPLETED)
 - **Implemented Token-Based Billing Infrastructure Foundation**:
@@ -242,6 +243,33 @@ Each entry should include:
 
 - **Phase 3 Complete**: Frontend payment system fully operational and ready for production deployment
 - **Next Phase Ready**: Production deployment, monitoring, and analytics (Phase 4)
+
+### 2025-08-07 (Video Processing Issues - RESOLVED)
+- **Issue**: Video processing getting stuck at 90% completion and intermittent failures
+- **Root Causes**:
+  1. **Incorrect GCS Bucket Configuration**: YouTube transcriptor was configured to use non-existent bucket `rag-widget-video-processing-temp`
+  2. **Multi-Pod Pub/Sub Race Conditions**: Multiple API service pods competing for the same Pub/Sub completion messages
+- **Symptoms**:
+  - Videos processed successfully but UI showed stuck at 90%
+  - Intermittent "bucket does not exist" errors during audio chunk upload
+  - Some videos succeeded while others failed with identical configuration
+- **Solutions Implemented**:
+  1. **Fixed Bucket Configuration**:
+     - Updated ConfigMap `gcp-config` to use existing bucket `rag-widget-audio-chunks` instead of `rag-widget-video-processing-temp`
+     - Restarted YouTube transcriptor service to pick up new configuration
+  2. **Eliminated Pub/Sub Race Conditions**:
+     - Scaled all services to single replica (1 pod each) to prevent message delivery conflicts
+     - Updated HPA (Horizontal Pod Autoscaler) minimum replicas from 2 to 1 for all services
+     - Services affected: `api-service`, `chat-copilot-webapi`, `frontend`
+- **Technical Details**:
+  - Multiple pods with identical subscription names caused only one pod to receive completion messages
+  - Completion message might be delivered to a different pod than the one handling WebSocket broadcasts
+  - HPA stabilization window delayed scale-down after changing minReplicas
+- **Infrastructure Changes**:
+  - All Kubernetes deployments now run with 1 replica each
+  - HPA configurations updated to maintain minimum 1 replica
+  - Single-pod deployment eliminates message delivery race conditions
+- **Testing**: ✅ Video processing now completes consistently with proper UI updates to 100%
 
 ### 2025-08-07 (SSL Certificate Issue with ISP Port 80 Blocking - RESOLVED)
 - **Issue**: Let's Encrypt HTTP-01 challenge failing with timeout errors preventing SSL certificate issuance
