@@ -1,72 +1,72 @@
 <svg width="150" height="150" viewBox="0 0 150 150" xmlns="http://www.w3.org/2000/svg">
-  <defs>
-    <!-- Gradient definitions for futuristic look -->
-    <radialGradient id="coreGradient" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" style="stop-color:#00f5ff;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#0080ff;stop-opacity:1" />
-    </radialGradient>
-    
-    <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:#ff6b35;stop-opacity:1" />
-      <stop offset="50%" style="stop-color:#f7931e;stop-opacity:1" />
-      <stop offset="100%" style="stop-color:#ffcc02;stop-opacity:1" />
-    </linearGradient>
-    
-    <!-- Glow effect -->
-    <filter id="glow">
-      <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
-      <feMerge> 
-        <feMergeNode in="coloredBlur"/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-  </defs>
-  
-  <!-- Background circle -->
-  <circle cx="75" cy="75" r="70" fill="#1a1a2e" stroke="#16213e" stroke-width="2"/>
-  
-  <!-- Outer ring -->
-  <circle cx="75" cy="75" r="55" fill="none" stroke="url(#ringGradient)" stroke-width="3" opacity="0.8"/>
-  
-  <!-- Middle ring with dashed pattern -->
-  <circle cx="75" cy="75" r="45" fill="none" stroke="#00f5ff" stroke-width="2" stroke-dasharray="8,4" opacity="0.7">
-    <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="0 75 75" to="360 75 75" dur="20s" repeatCount="indefinite"/>
-  </circle>
-  
-  <!-- Inner core -->
-  <circle cx="75" cy="75" r="25" fill="url(#coreGradient)" filter="url(#glow)"/>
-  
-  <!-- Central hexagon -->
-  <polygon points="75,55 89,65 89,85 75,95 61,85 61,65" fill="#ffffff" opacity="0.9"/>
-  
-  <!-- Inner hexagon details -->
-  <polygon points="75,62 83,68 83,82 75,88 67,82 67,68" fill="#00f5ff" opacity="0.8"/>
-  
-  <!-- Central dot -->
-  <circle cx="75" cy="75" r="4" fill="#ffffff"/>
-  
-  <!-- Rotating outer elements -->
-  <g transform="rotate(0 75 75)">
-    <circle cx="105" cy="75" r="3" fill="#ff6b35" opacity="0.8">
-      <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="0 75 75" to="360 75 75" dur="15s" repeatCount="indefinite"/>
-    </circle>
-  </g>
-  
-  <g transform="rotate(120 75 75)">
-    <circle cx="105" cy="75" r="3" fill="#f7931e" opacity="0.8">
-      <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="120 75 75" to="480 75 75" dur="15s" repeatCount="indefinite"/>
-    </circle>
-  </g>
-  
-  <g transform="rotate(240 75 75)">
-    <circle cx="105" cy="75" r="3" fill="#ffcc02" opacity="0.8">
-      <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="240 75 75" to="600 75 75" dur="15s" repeatCount="indefinite"/>
-    </circle>
-  </g>
-  
-  <!-- Corner accent lines -->
-  <line x1="20" y1="20" x2="35" y2="35" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
-  <line x1="130" y1="20" x2="115" y2="35" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
-  <line x1="20" y1="130" x2="35" y2="115" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
-  <line x1="130" y1="130" x2="115" y2="115" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
+       <defs>
+         <!-- Gradient definitions for futuristic look -->
+         <radialGradient id="coreGradient" cx="50%" cy="50%" r="50%">
+           <stop offset="0%" style="stop-color:#00f5ff;stop-opacity:1" />
+           <stop offset="100%" style="stop-color:#0080ff;stop-opacity:1" />
+         </radialGradient>
+
+         <linearGradient id="ringGradient" x1="0%" y1="0%" x2="100%" y2="100%">
+           <stop offset="0%" style="stop-color:#ff6b35;stop-opacity:1" />
+           <stop offset="50%" style="stop-color:#f7931e;stop-opacity:1" />
+           <stop offset="100%" style="stop-color:#ffcc02;stop-opacity:1" />
+         </linearGradient>
+
+         <!-- Glow effect -->
+         <filter id="glow">
+           <feGaussianBlur stdDeviation="3" result="coloredBlur"/>
+           <feMerge>
+             <feMergeNode in="coloredBlur"/>
+             <feMergeNode in="SourceGraphic"/>
+           </feMerge>
+         </filter>
+       </defs>
+
+       <!-- Background circle -->
+       <circle cx="75" cy="75" r="70" fill="#1a1a2e" stroke="#16213e" stroke-width="2"/>
+
+       <!-- Outer ring -->
+       <circle cx="75" cy="75" r="55" fill="none" stroke="url(#ringGradient)" stroke-width="3" opacity="0.8"/>
+
+       <!-- Middle ring with dashed pattern -->
+       <circle cx="75" cy="75" r="45" fill="none" stroke="#00f5ff" stroke-width="2" stroke-dasharray="8,4" opacity="0.7">
+         <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="0 75 75" to="360 75 75" dur="20s" repeatCount="indefinite"/>
+       </circle>
+
+       <!-- Inner core -->
+       <circle cx="75" cy="75" r="25" fill="url(#coreGradient)" filter="url(#glow)"/>
+
+       <!-- Central hexagon -->
+       <polygon points="75,55 89,65 89,85 75,95 61,85 61,65" fill="#ffffff" opacity="0.9"/>
+
+       <!-- Inner hexagon details -->
+       <polygon points="75,62 83,68 83,82 75,88 67,82 67,68" fill="#00f5ff" opacity="0.8"/>
+
+       <!-- Central dot -->
+       <circle cx="75" cy="75" r="4" fill="#ffffff"/>
+
+       <!-- Rotating outer elements -->
+       <g transform="rotate(0 75 75)">
+         <circle cx="105" cy="75" r="3" fill="#ff6b35" opacity="0.8">
+           <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="0 75 75" to="360 75 75" dur="15s" repeatCount="indefinite"/>
+         </circle>
+       </g>
+
+       <g transform="rotate(120 75 75)">
+         <circle cx="105" cy="75" r="3" fill="#f7931e" opacity="0.8">
+           <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="120 75 75" to="480 75 75" dur="15s" repeatCount="indefinite"/>
+         </circle>
+       </g>
+
+       <g transform="rotate(240 75 75)">
+         <circle cx="105" cy="75" r="3" fill="#ffcc02" opacity="0.8">
+           <animateTransform attributeName="transform" attributeType="XML" type="rotate" from="240 75 75" to="600 75 75" dur="15s" repeatCount="indefinite"/>
+         </circle>
+       </g>
+
+       <!-- Corner accent lines -->
+       <line x1="20" y1="20" x2="35" y2="35" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
+       <line x1="130" y1="20" x2="115" y2="35" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
+       <line x1="20" y1="130" x2="35" y2="115" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
+       <line x1="130" y1="130" x2="115" y2="115" stroke="#00f5ff" stroke-width="2" opacity="0.6"/>
 </svg>

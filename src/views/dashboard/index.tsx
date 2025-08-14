@@ -570,8 +570,8 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         <Sidebar>
           <SidebarHeader>
             <div className="flex items-center">
-              <img src="/logo.svg" alt="RAG Widget" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">RAG Widget</span>
+              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
+              <span className="text-lg font-bold">llmexpert.io</span>
             </div>
           </SidebarHeader>
 
@@ -699,7 +699,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         <Text color="subtle">
           {user.lastLogin 
             ? `Last login: ${new Date(user.lastLogin).toLocaleString()}` 
-            : 'Welcome to your RAG Widget dashboard!'}
+            : 'Welcome to your llmexpert.io dashboard!'}
         </Text>
       </div>
 

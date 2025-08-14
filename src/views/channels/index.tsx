@@ -284,8 +284,8 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
         <Sidebar>
           <SidebarHeader>
             <div className="flex items-center">
-              <img src="/logo.svg" alt="RAG Widget" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">RAG Widget</span>
+              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
+              <span className="text-lg font-bold">llmexpert.io</span>
             </div>
           </SidebarHeader>
 

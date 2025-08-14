@@ -622,7 +622,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
                   <ul className="ml-6 list-disc space-y-2">
                     <li>Creating AI-powered widgets for others' content may be subject to copyright limitations</li>
                     <li>The original content creators may request the removal of their content from your widget at any time</li>
-                    <li>RAG Widget is not responsible for any legal disputes that may arise from your use of public content</li>
+                    <li>llmexpert.io is not responsible for any legal disputes that may arise from your use of public content</li>
                   </ul>
                 </div>
               </div>

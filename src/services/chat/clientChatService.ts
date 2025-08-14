@@ -79,7 +79,11 @@ class ClientChatService {
             const externalSession = sessions.find(s => s.id === persistentSession.externalSessionId);
             if (externalSession) {
               logger.debug(`Found existing external session ${externalSession.id}`);
-              return externalSession;
+              // Return external session with persistent ID added for billing
+              return {
+                ...externalSession,
+                persistentSessionId: persistentSession.id
+              };
             } else {
               logger.warn(`External session ${persistentSession.externalSessionId} not found, creating new one`);
             }
@@ -109,7 +113,11 @@ class ClientChatService {
 
         logger.info(`Created external session ${externalSession.id} and linked to persistent session ${persistentSession.id}`);
 
-        return externalSession;
+        // Return external session with persistent ID added for billing
+        return {
+          ...externalSession,
+          persistentSessionId: persistentSession.id
+        };
       } else {
         // Fallback to original chat service if API fails
         logger.warn('Failed to get session from API, falling back to original service');

@@ -1,0 +1,32 @@
+# GCP Configuration for Development Environment
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gcp-config
+data:
+  # Core GCP settings
+  GCP_PROJECT_ID: "rag-widget"
+  GCP_PUBSUB_TOPIC: "video-processing-requests"
+  GCP_STORAGE_BUCKET: "rag-widget-transcription-outputs"
+  
+  # Transcription service configuration
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results"
+  
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-sub"
+  
+  TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-transcription-outputs"
+  TRANSCRIPTION_TEMP_BUCKET: "rag-widget-video-processing-temp"
+  TRANSCRIPTION_LOGS_BUCKET: "rag-widget-processing-logs"
+  
+  # Processing configuration for development
+  MAX_CONCURRENT_JOBS: "2"
+  PROCESSING_TIMEOUT: "1800"  # 30 minutes for dev
+  TEMP_CLEANUP_INTERVAL: "600"  # 10 minutes
+  
+  # Model configuration
+  DEFAULT_MODEL_TYPE: "fast"  # Use faster model for dev
+  USE_WAV_FORMAT: "true"

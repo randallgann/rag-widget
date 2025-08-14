@@ -9,6 +9,7 @@ export interface ChatSession {
   memoryBalance?: number;
   enabledPlugins?: string[];
   contextId?: string;
+  persistentSessionId?: string; // Database session ID for billing
 }
 
 /**

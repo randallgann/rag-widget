@@ -10,6 +10,40 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-14 (Authentication Flow & Chat Session Management Fixes)
+- **Fixed Auth0 Redirect Flow**:
+  - **Bug Fix**: Resolved dashboard not loading after Auth0 redirect with state_token parameter
+  - **Root Cause**: Missing dashboard route paths in Kubernetes ingress configuration
+  - **Solution**: Applied correct ingress configuration with `/dashboard` paths routing to api-service
+  - **Files Modified**: `kubernetes/ingress.yml` (replaced with `ingress-updated.yml` configuration)
+
+- **Chat Session ID Architecture Fix**:
+  - **Bug Fix**: Resolved 500 error "violates foreign key constraint token_transactions_chat_session_id_fkey"
+  - **Root Cause**: Frontend using external session ID from chat-copilot, backend expecting persistent session ID from database
+  - **Solution**: Implemented dual session ID architecture supporting both external and persistent sessions
+  - **Files Modified**: 
+    - `src/services/chat/types.ts`: Added `persistentSessionId?: string` to ChatSession interface
+    - `src/services/chat/clientChatService.ts`: Modified to return both external and persistent session IDs
+    - `src/views/channels/chat.tsx`: Updated billing API calls to use persistent session ID
+
+- **Static File Serving Fix**:
+  - **Bug Fix**: Resolved logo and static files returning HTML instead of actual content
+  - **Root Cause**: Ingress routing static file requests to frontend service instead of api-service
+  - **Solution**: Added regex pattern `/.*\.(svg|png|jpg|jpeg|gif|ico)$` with `nginx.ingress.kubernetes.io/use-regex: "true"`
+  - **Files Modified**: `kubernetes/ingress.yml`, `kubernetes/production/ingress-prod.yml`
+  - **Note**: Requires HTTPS due to SSL redirect configuration
+
+- **Infrastructure Cleanup**:
+  - **Improvement**: Cleaned up redundant Kubernetes ingress files to prevent configuration confusion
+  - **Files Removed**: Consolidated multiple ingress configurations into single authoritative file
+  - **Benefit**: Prevents future deployment issues and configuration drift
+
+- **Chat Authentication Enhancement**:
+  - **Bug Fix**: Fixed 401 Unauthorized errors in chat functionality
+  - **Solution**: Replaced standard `fetch()` calls with `authenticatedFetch()` for proper Auth0 token handling
+  - **Field Name Fix**: Corrected API field name from `sessionId` to `chatSessionId` for backend compatibility
+  - **Files Modified**: `src/views/channels/chat.tsx`
+
 <<<<<<< Updated upstream
 
 ### 2025-08-02 (Payment Processing Phase 1: Foundation Implementation - COMPLETED)

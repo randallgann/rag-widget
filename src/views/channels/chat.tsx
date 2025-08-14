@@ -706,15 +706,14 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       
       // Process message through billing system first
       logger.debug('Processing token consumption for message');
-      const billingResponse = await fetch('/api/billing/process-chat-message', {
+      const billingResponse = await authenticatedFetch('/api/billing/process-chat-message', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
         },
-        credentials: 'include',
         body: JSON.stringify({ 
           message: messageContent,
-          sessionId: chatSession.id,
+          chatSessionId: (chatSession as any).persistentSessionId || chatSession.id,
           estimatedTokens: estimatedTokensForMessage
         }),
       });
@@ -857,8 +856,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         <Sidebar>
           <SidebarHeader>
             <div className="flex items-center">
-              <img src="/logo.svg" alt="RAG Widget" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">RAG Widget</span>
+              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
+              <span className="text-lg font-bold">llmexpert.io</span>
             </div>
           </SidebarHeader>
 

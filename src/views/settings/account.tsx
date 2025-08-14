@@ -199,8 +199,8 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         <Sidebar>
           <SidebarHeader>
             <div className="flex items-center">
-              <img src="/logo.svg" alt="RAG Widget" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-semibold">RAG Widget</span>
+              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
+              <span className="text-lg font-semibold">llmexpert.io</span>
             </div>
           </SidebarHeader>
           <SidebarBody>

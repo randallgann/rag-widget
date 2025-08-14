@@ -16,6 +16,7 @@ rag-widget-*.json
 *-secrets-applied.yml
 secrets-configured.yml
 kubernetes/secrets-configured.yml
+kubernetes/dev/secrets-applied.yml
 *.pem
 *.key
 *.cert

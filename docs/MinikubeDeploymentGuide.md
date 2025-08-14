@@ -2,6 +2,8 @@
 
 This guide provides step-by-step instructions for deploying the RAG Widget application with YouTube Video Transcription service on Minikube for local development and testing.
 
+> **📝 Updated Secret Management**: This guide now uses the consolidated secrets approach in `kubernetes/dev/`. The old scattered secret files (auth0-secrets.yml, api-keys-secret.yml, etc.) are deprecated in favor of the single `secrets-applied.yml` file for easier management.
+
 ## Application Architecture
 
 The RAG Widget consists of 6 microservices:
@@ -43,9 +45,9 @@ minikube status
 
 ## Setting Up Secrets
 
-The application uses a consolidated secrets template for easier management in non-production environments.
+The application uses a consolidated secrets approach for easier management in development environments. All secrets are now managed through a single YAML file.
 
-### 1. Set up GCP Resources (New for Transcription Service)
+### 1. Set up GCP Resources (Required for Transcription Service)
 
 First, set up the required GCP resources for the transcription service:
 
@@ -59,18 +61,32 @@ This creates:
 - Cloud Storage buckets for transcripts and temporary files
 - Service account with proper IAM roles
 
-### 2. Configure Consolidated Secrets Template
+### 2. Configure Consolidated Secrets
 
-The new deployment uses a consolidated secrets template that includes all required secrets:
+The deployment uses a consolidated secrets structure in the `kubernetes/dev/` directory:
 
 ```bash
 cd /home/rgann/rag-widget
-cp kubernetes/secrets-template.yml kubernetes/secrets-configured.yml
 ```
 
-### 3. Update Secret Values
+**Two approaches available:**
 
-Edit `kubernetes/secrets-configured.yml` and replace the placeholder values:
+#### Option A: Use Pre-configured Secrets (Recommended for existing deployments)
+If you have an existing deployment with working secrets, use the pre-populated file:
+
+```bash
+kubectl apply -f kubernetes/dev/secrets-applied.yml
+kubectl apply -f kubernetes/dev/gcp-config.yml
+```
+
+#### Option B: Configure From Template (For new deployments)
+If setting up from scratch, copy the template and configure:
+
+```bash
+cp kubernetes/dev/secrets-template.yml kubernetes/dev/secrets-applied.yml
+```
+
+Then edit `kubernetes/dev/secrets-applied.yml` and replace the placeholder values:
 
 **Required Values to Replace:**
 - `REPLACE_WITH_BASE64_ENCODED_AUTH0_DOMAIN` - Your Auth0 tenant domain
@@ -81,8 +97,9 @@ Edit `kubernetes/secrets-configured.yml` and replace the placeholder values:
 - `REPLACE_WITH_BASE64_ENCODED_YOUTUBE_API_KEY` - YouTube Data API v3 key
 - `REPLACE_WITH_BASE64_ENCODED_REPLICATE_API_TOKEN` - Replicate API token for transcription
 - `REPLACE_WITH_BASE64_ENCODED_GCP_SERVICE_ACCOUNT_KEY` - GCP service account JSON (base64 encoded)
+- `REPLACE_WITH_BASE64_ENCODED_STRIPE_PUBLISHABLE_KEY` - Stripe test publishable key (pk_test_...)
 - `REPLACE_WITH_BASE64_ENCODED_STRIPE_SECRET_KEY` - Stripe test secret key (sk_test_...)
-- `REPLACE_WITH_BASE64_ENCODED_STRIPE_WEBHOOK_SECRET` - Stripe webhook signing secret
+- `REPLACE_WITH_BASE64_ENCODED_STRIPE_WEBHOOK_SECRET` - Stripe webhook signing secret (whsec_...)
 
 **Base64 Encoding Helper:**
 ```bash
@@ -93,22 +110,46 @@ echo -n "your-value" | base64
 cat service-account-key.json | base64 -w 0
 ```
 
-### 4. Apply All Secrets
+### 3. Apply Consolidated Secrets and Configuration
 
-Apply the configured secrets template:
+Apply the secrets and configuration:
 
 ```bash
-kubectl apply -f kubernetes/secrets-configured.yml
+kubectl apply -f kubernetes/dev/secrets-applied.yml
+kubectl apply -f kubernetes/dev/gcp-config.yml
 ```
 
-This single command creates all required secrets:
-- `auth0-secret` - Authentication configuration
-- `postgres-secret` - Database credentials (defaults included)
-- `api-keys-secret` - YouTube API key
-- `transcription-secrets` - Replicate API token
-- `gcp-secrets` - GCP service account key
-- `stripe-secret` - Stripe payment processing credentials
-- `chat-copilot-secret` - Chat service API key (if needed)
+This creates all required secrets:
+- `auth0-secret` - Authentication configuration (6 keys)
+- `postgres-secret` - Database credentials (2 keys)
+- `api-keys-secret` - YouTube API key (1 key)
+- `transcription-secrets` - Replicate API token (1 key)
+- `gcp-secrets` - GCP service account key (1 key)
+- `stripe-secret` - Stripe payment processing credentials (3 keys)
+- `chat-copilot-secret` - Chat service API key (1 key)
+
+Plus GCP configuration ConfigMap with 17 settings for transcription service.
+
+### 4. Verify Secrets Deployment
+
+Verify all secrets are properly deployed:
+
+```bash
+kubectl get secrets
+kubectl get configmap gcp-config
+```
+
+**Expected Output:**
+```
+NAME                    TYPE                DATA   AGE
+auth0-secret            Opaque              6      1m
+postgres-secret         Opaque              2      1m
+api-keys-secret         Opaque              1      1m
+transcription-secrets   Opaque              1      1m
+gcp-secrets             Opaque              1      1m
+stripe-secret           Opaque              3      1m
+chat-copilot-secret     Opaque              1      1m
+```
 
 ## Building Docker Images for Minikube
 
@@ -145,6 +186,7 @@ docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dock
 # Build transcription service image (optimized build)
 cd /home/rgann/youtube-video-transcriptor
 docker build -t youtube-video-transcriptor:optimized -f Dockerfile.optimized .
+cd /home/rgann/rag-widget  # Return to main directory
 
 # Build chat-copilot image
 docker build -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot
@@ -167,14 +209,19 @@ minikube addons enable ingress
 2. **Apply the Kubernetes manifests for each component**:
 
 ```bash
+# Core services (secrets should already be applied from previous step)
 kubectl apply -f kubernetes/postgres.yml
 kubectl apply -f kubernetes/api-service.yml
 kubectl apply -f kubernetes/frontend.yml
-kubectl apply -f kubernetes/chat-copilot-secret.yml
+
+# Chat and vector services
 kubectl apply -f kubernetes/chat-copilot-webapi.yml
 kubectl apply -f kubernetes/qdrant.yml
-kubectl apply -f kubernetes/gcp-config-transcription-only.yml
+
+# Transcription service
 kubectl apply -f kubernetes/youtube-video-transcriptor.yml
+
+# Networking
 kubectl apply -f kubernetes/ingress.yml
 ```
 
@@ -383,14 +430,18 @@ To stop the application and clean up resources:
 2. Delete all resources:
 
 ```bash
+# Delete application services
 kubectl delete -f kubernetes/frontend.yml
 kubectl delete -f kubernetes/api-service.yml
 kubectl delete -f kubernetes/chat-copilot-webapi.yml
 kubectl delete -f kubernetes/postgres.yml
 kubectl delete -f kubernetes/qdrant.yml
 kubectl delete -f kubernetes/youtube-video-transcriptor.yml
-kubectl delete -f kubernetes/gcp-config-transcription-only.yml
-kubectl delete -f kubernetes/secrets-configured.yml
+kubectl delete -f kubernetes/ingress.yml
+
+# Delete consolidated secrets and configuration
+kubectl delete -f kubernetes/dev/secrets-applied.yml
+kubectl delete -f kubernetes/dev/gcp-config.yml
 ```
 
 3. Stop Minikube:

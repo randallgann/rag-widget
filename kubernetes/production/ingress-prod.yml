@@ -47,6 +47,9 @@ metadata:
     # Body Size for file uploads
     nginx.ingress.kubernetes.io/proxy-body-size: "100m"
     
+    # Enable regex matching for static files
+    nginx.ingress.kubernetes.io/use-regex: "true"
+    
     # CORS Configuration
     nginx.ingress.kubernetes.io/enable-cors: "true"
     nginx.ingress.kubernetes.io/cors-allow-origin: "https://llmexpert.io"
@@ -116,6 +119,23 @@ spec:
               number: 3001
       
       - path: /css
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+      
+      # Static files from api-service (must come before catch-all)
+      - path: /.*\.(svg|png|jpg|jpeg|gif|ico)$
+        pathType: ImplementationSpecific
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+      
+      - path: /widget
         pathType: Prefix
         backend:
           service:
