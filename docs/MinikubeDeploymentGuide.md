@@ -173,7 +173,7 @@ kubectl apply -f kubernetes/frontend.yml
 kubectl apply -f kubernetes/chat-copilot-secret.yml
 kubectl apply -f kubernetes/chat-copilot-webapi.yml
 kubectl apply -f kubernetes/qdrant.yml
-kubectl apply -f kubernetes/gcp-config-transcription-only.yml
+kubectl apply -f kubernetes/gcp-config-transcription.yml
 kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 kubectl apply -f kubernetes/ingress.yml
 ```

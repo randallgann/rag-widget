@@ -135,6 +135,11 @@ spec:
             configMapKeyRef:
               name: gcp-config
               key: TRANSCRIPTION_RESULTS_TOPIC
+        - name: GCP_PUBSUB_RESULTS_SUBSCRIPTION
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: TRANSCRIPTION_RESULTS_SUBSCRIPTION
         - name: STRIPE_SECRET_KEY
           valueFrom:
             secretKeyRef:
