@@ -10,6 +10,21 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-14 (Video Processing 90% Stuck Issue - RESOLVED)
+- **Fixed**: Resolved critical video processing issue where videos would get stuck at 90% completion
+- **Root Cause**: Multiple configuration and infrastructure issues preventing final processing stage
+- **Solutions Implemented**:
+  - **Health Endpoints**: Added missing `/health` and `/ready` HTTP endpoints to transcriptor service (port 8080) to prevent constant pod restarts due to failed Kubernetes health checks
+  - **Bucket Configuration**: Fixed incorrect temporary bucket reference from `rag-widget-video-processing-temp` to correct `rag-widget-audio-chunks` bucket in ConfigMap
+  - **Subscription Configuration**: Added missing `GCP_PUBSUB_RESULTS_SUBSCRIPTION` environment variable to API service deployment to enable transcript memory service connection
+  - **Memory Service Integration**: Fixed transcript memory service to properly connect to `video-processing-results-subscription` for processing completion messages and updating videos from 90% to 100%
+- **Architecture Impact**: Complete video processing flow now functional from 0% → 100% with proper cleanup and vector database import
+- **Files Modified**: 
+  - `youtube-video-transcriptor/cloud-vm-processor.py` (added health server)
+  - `kubernetes/gcp-config-transcription.yml` (fixed bucket and subscription names)
+  - `kubernetes/api-service.yml` (added results subscription env var)
+- **Result**: Videos now process completely without getting stuck, enabling full transcription and vector search functionality
+
 ### 2025-08-14 (Authentication Flow & Chat Session Management Fixes)
 - **Fixed Auth0 Redirect Flow**:
   - **Bug Fix**: Resolved dashboard not loading after Auth0 redirect with state_token parameter
@@ -43,8 +58,6 @@ Each entry should include:
   - **Solution**: Replaced standard `fetch()` calls with `authenticatedFetch()` for proper Auth0 token handling
   - **Field Name Fix**: Corrected API field name from `sessionId` to `chatSessionId` for backend compatibility
   - **Files Modified**: `src/views/channels/chat.tsx`
-
-<<<<<<< Updated upstream
 
 ### 2025-08-02 (Payment Processing Phase 1: Foundation Implementation - COMPLETED)
 - **Implemented Token-Based Billing Infrastructure Foundation**:

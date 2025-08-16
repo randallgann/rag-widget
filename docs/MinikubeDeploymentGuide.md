@@ -219,6 +219,7 @@ kubectl apply -f kubernetes/chat-copilot-webapi.yml
 kubectl apply -f kubernetes/qdrant.yml
 
 # Transcription service
+kubectl apply -f kubernetes/gcp-config-transcription.yml
 kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 
 # Networking
