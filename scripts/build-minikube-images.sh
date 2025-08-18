@@ -64,9 +64,9 @@ else
 fi
 
 # Build frontend image if the directory exists
-if [ -d "/home/rgann/test-landing-page" ]; then
+if [ -d "/home/rgann/rag-widget-minikube-cluster/test-landing-page" ]; then
   print_status "Building frontend image..."
-  docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dockerfile /home/rgann/test-landing-page >/dev/null 2>&1
+  docker build -t rag-widget-frontend:latest -f /home/rgann/rag-widget-minikube-cluster/test-landing-page/Dockerfile /home/rgann/rag-widget-minikube-cluster/test-landing-page >/dev/null 2>&1
   if [[ $? -eq 0 ]]; then
       print_success "frontend image built successfully"
   else
@@ -74,7 +74,7 @@ if [ -d "/home/rgann/test-landing-page" ]; then
       exit 1
   fi
 else
-  print_warning "Frontend directory not found at /home/rgann/test-landing-page"
+  print_warning "Frontend directory not found at /home/rgann/rag-widget-minikube-cluster/test-landing-page"
   print_warning "Skipping frontend image build"
 fi
 
@@ -89,9 +89,9 @@ else
 fi
 
 # Build chat-copilot-webapi image if the directory exists
-if [ -d "/home/rgann/chat-copilot" ]; then
+if [ -d "/home/rgann/rag-widget-minikube-cluster/chat-copilot" ]; then
   print_status "Building chat-copilot-webapi image..."
-  docker build -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot >/dev/null 2>&1
+  docker build -t chat-copilot-webapi:latest -f /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/Dockerfile /home/rgann/rag-widget-minikube-cluster/chat-copilot >/dev/null 2>&1
   if [[ $? -eq 0 ]]; then
       print_success "chat-copilot-webapi image built successfully"
   else
@@ -99,16 +99,16 @@ if [ -d "/home/rgann/chat-copilot" ]; then
       exit 1
   fi
 else
-  print_warning "Chat-copilot directory not found at /home/rgann/chat-copilot"
+  print_warning "Chat-copilot directory not found at /home/rgann/rag-widget-minikube-cluster/chat-copilot"
   print_warning "Skipping chat-copilot-webapi image build"
 fi
 
 # Build youtube-video-transcriptor image if the directory exists
-if [ -d "/home/rgann/youtube-video-transcriptor" ]; then
+if [ -d "/home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor" ]; then
   print_status "Building youtube-video-transcriptor image..."
-  cd /home/rgann/youtube-video-transcriptor
+  cd /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor
   docker build -t youtube-video-transcriptor:optimized -f Dockerfile.optimized . >/dev/null 2>&1
-  cd /home/rgann/rag-widget  # Return to main directory
+  cd /home/rgann/rag-widget-minikube-cluster/rag-widget  # Return to main directory
   if [[ $? -eq 0 ]]; then
       print_success "youtube-video-transcriptor image built successfully"
   else
@@ -116,7 +116,7 @@ if [ -d "/home/rgann/youtube-video-transcriptor" ]; then
       exit 1
   fi
 else
-  print_warning "YouTube Video Transcriptor directory not found at /home/rgann/youtube-video-transcriptor"
+  print_warning "YouTube Video Transcriptor directory not found at /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor"
   print_warning "Skipping youtube-video-transcriptor image build"
 fi
 

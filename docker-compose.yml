@@ -4,7 +4,7 @@ services:
   # Landing Page Frontend
   frontend:
     build:
-      context: /home/rgann/test-landing-page
+      context: /home/rgann/rag-widget-minikube-cluster/test-landing-page
     ports:
       - "3003:80"
     environment:
@@ -83,14 +83,14 @@ services:
   chat-copilot-webapi:
     image: chat-copilot-webapi
     build:
-      context: /home/rgann/chat-copilot
+      context: /home/rgann/rag-widget-minikube-cluster/chat-copilot
       dockerfile: docker/webapi/Dockerfile
     ports:
       - "3080:8080"
     volumes:
       - ./rag-widget-1b0f63fa8b77.json:/app/secrets/gcp-sa-key.json
     env_file:
-      - /home/rgann/chat-copilot/docker/webapi/.env
+      - /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/.env
     environment:
       - Authentication__Type=None
       - ASPNETCORE_ENVIRONMENT=Development

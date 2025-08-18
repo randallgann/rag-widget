@@ -50,14 +50,14 @@ echo ""
 
 echo "1.1 Installing Dependencies"
 echo "Run this in the API service directory:"
-echo "  cd /home/rgann/rag-widget"
+echo "  cd /home/rgann/rag-widget-minikube-cluster/rag-widget"
 echo "  npm install @google-cloud/storage"
 echo ""
 
 echo "1.2 Building Services"
 echo "Run these commands:"
 echo "  # API Service"
-echo "  cd /home/rgann/rag-widget"
+echo "  cd /home/rgann/rag-widget-minikube-cluster/rag-widget"
 echo "  npm run build"
 echo ""
 echo "  # Transcription Service (if needed)"
@@ -77,12 +77,12 @@ if gcloud pubsub topics describe $RESULTS_TOPIC &>/dev/null; then
 else
     print_warning "Topic does not exist. Creating now..."
     echo "Running setup script..."
-    if [ -f "/home/rgann/rag-widget/scripts/setup-gcp-pubsub-results-topic.sh" ]; then
-        /home/rgann/rag-widget/scripts/setup-gcp-pubsub-results-topic.sh
+    if [ -f "/home/rgann/rag-widget-minikube-cluster/rag-widget/scripts/setup-gcp-pubsub-results-topic.sh" ]; then
+        /home/rgann/rag-widget-minikube-cluster/rag-widget/scripts/setup-gcp-pubsub-results-topic.sh
         print_success "Pub/Sub infrastructure created"
     else
         print_error "Setup script not found. Run manually:"
-        echo "  cd /home/rgann/rag-widget"
+        echo "  cd /home/rgann/rag-widget-minikube-cluster/rag-widget"
         echo "  ./scripts/setup-gcp-pubsub-results-topic.sh"
         exit 1
     fi
@@ -105,7 +105,7 @@ echo ""
 
 echo "3.1 Applying Configurations"
 echo "Run these commands:"
-echo "  cd /home/rgann/rag-widget"
+echo "  cd /home/rgann/rag-widget-minikube-cluster/rag-widget"
 echo "  kubectl apply -f kubernetes/gcp-config-transcription.yml"
 echo "  kubectl apply -f kubernetes/api-service.yml"
 echo "  kubectl apply -f kubernetes/youtube-video-transcriptor.yml"
@@ -154,8 +154,8 @@ fi
 
 echo ""
 echo "4.2 Running Integration Status Check"
-if [ -f "/home/rgann/rag-widget/scripts/check-vector-integration.sh" ]; then
-    /home/rgann/rag-widget/scripts/check-vector-integration.sh
+if [ -f "/home/rgann/rag-widget-minikube-cluster/rag-widget/scripts/check-vector-integration.sh" ]; then
+    /home/rgann/rag-widget-minikube-cluster/rag-widget/scripts/check-vector-integration.sh
 else
     print_warning "Status check script not found"
 fi

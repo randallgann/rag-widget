@@ -32,17 +32,40 @@ fi
 echo "📁 Applying Kubernetes manifests..."
 
 # Apply all manifests in order
-echo "  → Applying secrets and configmaps..."
-kubectl apply -f kubernetes/postgres-secret.yml || echo "⚠️  postgres-secret.yml failed (may already exist)"
-kubectl apply -f kubernetes/auth0-secret.yml || echo "⚠️  auth0-secret.yml failed (may already exist)"
-kubectl apply -f kubernetes/api-keys-secret.yml || echo "⚠️  api-keys-secret.yml failed (may already exist)"
-kubectl apply -f kubernetes/gcp-secrets.yml || echo "⚠️  gcp-secrets.yml failed (may already exist)"
+echo "  → Checking and applying secrets..."
+# Use configured secrets if they exist, otherwise try to apply templates
+if kubectl get secret auth0-secret > /dev/null 2>&1; then
+    echo "    ✓ auth0-secret already exists"
+elif [ -f kubernetes/auth0-secrets-applied.yml ]; then
+    kubectl apply -f kubernetes/auth0-secrets-applied.yml
+else
+    kubectl apply -f kubernetes/auth0-secrets.yml || echo "⚠️  auth0-secrets.yml needs configuration"
+fi
+
+if kubectl get secret api-keys-secret > /dev/null 2>&1; then
+    echo "    ✓ api-keys-secret already exists"
+elif [ -f kubernetes/api-keys-secret-applied.yml ]; then
+    kubectl apply -f kubernetes/api-keys-secret-applied.yml
+else
+    kubectl apply -f kubernetes/api-keys-secret.yml || echo "⚠️  api-keys-secret.yml needs configuration"
+fi
+
+if kubectl get secret gcp-secrets > /dev/null 2>&1; then
+    echo "    ✓ gcp-secrets already exists"
+elif [ -f kubernetes/gcp-secrets-with-key.yml ]; then
+    kubectl apply -f kubernetes/gcp-secrets-with-key.yml
+else
+    kubectl apply -f kubernetes/gcp-secrets.yml || echo "⚠️  gcp-secrets.yml needs configuration"
+fi
 
 echo "  → Applying enhanced GCP configuration for transcription..."
-kubectl apply -f kubernetes/gcp-config-transcription.yml || echo "⚠️  gcp-config-transcription.yml failed (may already exist)"
+if kubectl get secret transcription-secrets > /dev/null 2>&1; then
+    echo "    ✓ transcription-secrets already exists"
+else
+    kubectl apply -f kubernetes/gcp-config-transcription.yml || echo "⚠️  transcription secrets need configuration"
+fi
 
-echo "  → Applying storage..."
-kubectl apply -f kubernetes/postgres-storage.yml
+# Storage is included in postgres.yml, skipping separate storage file
 
 echo "  → Applying database..."
 kubectl apply -f kubernetes/postgres.yml
@@ -58,9 +81,8 @@ kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 
 
 echo "  → Applying ingress configurations..."
-kubectl apply -f kubernetes/ingress-updated.yml
-kubectl apply -f kubernetes/ingress-chat-copilot.yml
-kubectl apply -f kubernetes/transcriptor-ingress.yml
+kubectl apply -f kubernetes/ingress.yml || echo "⚠️  ingress.yml failed"
+kubectl apply -f kubernetes/ingress-chat-copilot.yml || echo "⚠️  ingress-chat-copilot.yml failed"
 
 echo "🔄 Restarting deployments to pick up new images..."
 
