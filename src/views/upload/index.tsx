@@ -18,6 +18,8 @@ import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
 import { Button } from '@/components/button';
 import { UploadZone } from '@/components/upload-zone';
+import { UploadProgress } from '@/components/upload-progress';
+import { FolderTree } from '@/components/folder-tree';
 import { useUpload } from '@/contexts/UploadContext';
 import {
   ArrowRightStartOnRectangleIcon,
@@ -84,7 +86,21 @@ function AccountDropdownMenu({
 }
 
 const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user }) => {
-  const { addFiles, uploadJobs } = useUpload();
+  const { 
+    addFiles, 
+    uploadJobs,
+    startUpload,
+    cancelUpload,
+    retryUpload,
+    removeUploadJob,
+    updateUploadJob,
+    formatFileSize,
+    getFileIcon,
+    folders,
+    createFolder
+  } = useUpload();
+  
+  const [selectedFolderId, setSelectedFolderId] = React.useState<string | undefined>(undefined);
 
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
@@ -208,63 +224,42 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user }) => 
         </Text>
       </div>
 
-      {/* Upload Zone */}
-      <UploadZone
-        onFilesSelected={handleFilesSelected}
-        className="mb-8"
-      />
-
-      {/* Upload Jobs List */}
-      {uploadJobs.length > 0 && (
-        <div className="mt-8">
-          <Heading level={3} className="mb-4">Upload Queue ({uploadJobs.length})</Heading>
-          <div className="space-y-4">
-            {uploadJobs.map((job) => (
-              <div
-                key={job.id}
-                className="bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 rounded-lg p-4 shadow-sm"
-              >
-                <div className="flex items-center justify-between">
-                  <div className="flex items-center space-x-3">
-                    <div className="flex-shrink-0">
-                      {job.uploadStatus === 'failed' ? (
-                        <div className="w-10 h-10 bg-red-100 dark:bg-red-900/30 rounded-full flex items-center justify-center">
-                          <span className="text-red-600 dark:text-red-400 text-lg">✕</span>
-                        </div>
-                      ) : job.uploadStatus === 'uploaded' ? (
-                        <div className="w-10 h-10 bg-green-100 dark:bg-green-900/30 rounded-full flex items-center justify-center">
-                          <span className="text-green-600 dark:text-green-400 text-lg">✓</span>
-                        </div>
-                      ) : (
-                        <div className="w-10 h-10 bg-blue-100 dark:bg-blue-900/30 rounded-full flex items-center justify-center">
-                          <CloudArrowUpIcon className="w-5 h-5 text-blue-600 dark:text-blue-400" />
-                        </div>
-                      )}
-                    </div>
-                    <div>
-                      <Text className="font-medium">{job.filename}</Text>
-                      <Text className="text-sm text-gray-500 dark:text-gray-400">
-                        {(job.fileSize / (1024 * 1024)).toFixed(1)} MB • {job.uploadStatus}
-                        {job.uploadError && ` • ${job.uploadError}`}
-                      </Text>
-                    </div>
-                  </div>
-                  <div className="flex items-center space-x-2">
-                    {job.uploadProgress > 0 && job.uploadProgress < 100 && (
-                      <div className="w-24 bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                        <div 
-                          className="bg-blue-600 h-2 rounded-full transition-all duration-300" 
-                          style={{ width: `${job.uploadProgress}%` }}
-                        ></div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-              </div>
-            ))}
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-6">
+        {/* Folder Tree Sidebar */}
+        <div className="lg:col-span-1">
+          <div className="bg-white dark:bg-zinc-800 border border-gray-200 dark:border-zinc-700 rounded-lg shadow-sm">
+            <FolderTree
+              folders={folders}
+              selectedFolderId={selectedFolderId}
+              onSelectFolder={setSelectedFolderId}
+              onCreateFolder={createFolder}
+              className="p-2"
+            />
           </div>
         </div>
-      )}
+
+        {/* Main Content Area */}
+        <div className="lg:col-span-3 space-y-6">
+          {/* Upload Zone */}
+          <UploadZone
+            onFilesSelected={handleFilesSelected}
+          />
+
+          {/* Upload Progress Component */}
+          {uploadJobs.length > 0 && (
+            <UploadProgress
+              uploadJobs={uploadJobs}
+              onStartUpload={startUpload}
+              onCancelUpload={cancelUpload}
+              onRetryUpload={retryUpload}
+              onRemoveJob={removeUploadJob}
+              onUpdateJob={updateUploadJob}
+              formatFileSize={formatFileSize}
+              getFileIcon={getFileIcon}
+            />
+          )}
+        </div>
+      </div>
     </SidebarLayout>
   );
 };
