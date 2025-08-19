@@ -36,7 +36,9 @@ import {
   DocumentTextIcon,
   CodeBracketIcon,
   TrashIcon,
-  ArrowPathIcon
+  ArrowPathIcon,
+  CloudArrowUpIcon,
+  FolderIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -583,7 +585,15 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
               </SidebarItem>
               <SidebarItem href="/channels">
                 <VideoCameraIcon />
-                <SidebarLabel>Channels</SidebarLabel>
+                <SidebarLabel>YouTube</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/upload">
+                <CloudArrowUpIcon />
+                <SidebarLabel>Upload</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/library">
+                <FolderIcon />
+                <SidebarLabel>Library</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/widgets">
                 <CodeBracketIcon />
