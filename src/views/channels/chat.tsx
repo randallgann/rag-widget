@@ -1,5 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import ReactMarkdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
 import { ChatSession, ChatMessage, ConnectionStatus } from '../../services/chat/types';
 import { clientChatService } from '../../services/chat/clientChatService';
 import { useSignalR } from '../../contexts/SignalRContext';
@@ -993,7 +995,39 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                         : 'bg-white text-gray-800 dark:bg-zinc-700 dark:text-gray-100'
                     }`}
                   >
-                    <p>{message.content}</p>
+                    <div className={`prose prose-sm max-w-none ${
+                      message.sender === 'user'
+                        ? 'prose-invert'
+                        : 'dark:prose-invert'
+                    }`}>
+                      <ReactMarkdown 
+                        remarkPlugins={[remarkGfm]}
+                        components={{
+                          // Custom renderers for better styling
+                          p: ({children}) => <p className="mb-2 last:mb-0">{children}</p>,
+                          ul: ({children}) => <ul className="list-disc pl-4 mb-2">{children}</ul>,
+                          ol: ({children}) => <ol className="list-decimal pl-4 mb-2">{children}</ol>,
+                          li: ({children}) => <li className="mb-1">{children}</li>,
+                          code: ({children, ...props}: any) => {
+                            const inline = !('className' in props && typeof props.className === 'string' && props.className.includes('language-'));
+                            return inline 
+                              ? <code className="px-1 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-sm">{children}</code>
+                              : <code className="block p-2 rounded bg-gray-100 dark:bg-gray-800 overflow-x-auto text-sm">{children}</code>;
+                          },
+                          pre: ({children}) => <pre className="mb-2 overflow-x-auto">{children}</pre>,
+                          blockquote: ({children}) => <blockquote className="border-l-4 border-gray-300 pl-4 italic mb-2">{children}</blockquote>,
+                          h1: ({children}) => <h1 className="text-xl font-bold mb-2">{children}</h1>,
+                          h2: ({children}) => <h2 className="text-lg font-bold mb-2">{children}</h2>,
+                          h3: ({children}) => <h3 className="text-base font-bold mb-2">{children}</h3>,
+                          a: ({href, children}) => <a href={href} className="text-blue-400 hover:underline" target="_blank" rel="noopener noreferrer">{children}</a>,
+                          table: ({children}) => <table className="border-collapse border border-gray-300 mb-2">{children}</table>,
+                          th: ({children}) => <th className="border border-gray-300 px-2 py-1 bg-gray-100 dark:bg-gray-800">{children}</th>,
+                          td: ({children}) => <td className="border border-gray-300 px-2 py-1">{children}</td>,
+                        }}
+                      >
+                        {message.content}
+                      </ReactMarkdown>
+                    </div>
                     <div className={`text-xs mt-1 ${
                       message.sender === 'user'
                         ? 'text-blue-100'
