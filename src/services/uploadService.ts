@@ -1,0 +1,397 @@
+import { Storage } from '@google-cloud/storage';
+import { PubSub } from '@google-cloud/pubsub';
+import Upload from '../db/models/Upload';
+import Folder from '../db/models/Folder';
+import { logger } from '../config/logger';
+import { AppError } from '../api/middlewares/errorHandler';
+import { Op } from 'sequelize';
+import path from 'path';
+import crypto from 'crypto';
+
+// GCS Configuration
+const storage = new Storage();
+const pubsub = new PubSub();
+
+const UPLOAD_BUCKET = process.env.GCS_UPLOAD_BUCKET || 'rag-widget-uploads';
+const AUDIO_CHUNKS_BUCKET = process.env.GCS_AUDIO_CHUNKS_BUCKET || 'rag-widget-audio-chunks';
+const UPLOAD_PROCESSING_TOPIC = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-processing-requests';
+
+// Supported file formats
+const SUPPORTED_AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
+const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
+const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS];
+
+// File size limits
+const MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
+const MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
+
+export interface UploadFileOptions {
+  userId: string;
+  file: Express.Multer.File;
+  title?: string;
+  description?: string;
+  language?: string;
+  folderId?: string;
+  tags?: string[];
+}
+
+export interface ProcessUploadOptions {
+  uploadId: string;
+  modelType?: 'fast' | 'accurate';
+  speakerDiarization?: boolean;
+  customVocabulary?: string[];
+}
+
+class UploadService {
+  /**
+   * Validate uploaded file
+   */
+  validateFile(file: Express.Multer.File): void {
+    if (!file) {
+      throw new AppError('No file provided', 400);
+    }
+
+    // Check file size
+    if (file.size > MAX_FILE_SIZE) {
+      throw new AppError(`File size exceeds maximum limit of ${MAX_FILE_SIZE / (1024 * 1024 * 1024)}GB`, 400);
+    }
+
+    // Check file format
+    const ext = path.extname(file.originalname).toLowerCase();
+    if (!SUPPORTED_FORMATS.includes(ext)) {
+      throw new AppError(`Unsupported file format. Supported formats: ${SUPPORTED_FORMATS.join(', ')}`, 400);
+    }
+  }
+
+  /**
+   * Generate unique file path for GCS
+   */
+  generateFilePath(userId: string, filename: string): string {
+    const timestamp = Date.now();
+    const hash = crypto.randomBytes(8).toString('hex');
+    const ext = path.extname(filename);
+    const basename = path.basename(filename, ext);
+    const sanitizedBasename = basename.replace(/[^a-zA-Z0-9-_]/g, '_');
+    
+    return `uploads/${userId}/${timestamp}-${hash}-${sanitizedBasename}${ext}`;
+  }
+
+  /**
+   * Upload file to GCS
+   */
+  async uploadToGCS(file: Express.Multer.File, filepath: string): Promise<string> {
+    try {
+      const bucket = storage.bucket(UPLOAD_BUCKET);
+      const blob = bucket.file(filepath);
+      
+      await blob.save(file.buffer, {
+        metadata: {
+          contentType: file.mimetype,
+          originalName: file.originalname,
+        },
+      });
+
+      return `gs://${UPLOAD_BUCKET}/${filepath}`;
+    } catch (error) {
+      logger.error('GCS upload error:', error);
+      throw new AppError('Failed to upload file to storage', 500);
+    }
+  }
+
+  /**
+   * Create upload record in database
+   */
+  async createUpload(options: UploadFileOptions, filePath: string): Promise<Upload> {
+    const { userId, file, title, description, language, folderId, tags } = options;
+    
+    const ext = path.extname(file.originalname).toLowerCase();
+    const format = ext.substring(1); // Remove the dot
+    
+    // Validate folder if provided
+    if (folderId) {
+      const folder = await Folder.findOne({
+        where: {
+          id: folderId,
+          userId: userId,
+        },
+      });
+      
+      if (!folder) {
+        throw new AppError('Folder not found or access denied', 404);
+      }
+    }
+
+    const upload = await Upload.create({
+      userId,
+      originalFilename: file.originalname,
+      fileSize: file.size,
+      mimeType: file.mimetype,
+      format,
+      title: title || file.originalname,
+      description,
+      language,
+      filePath,
+      folderId,
+      tags,
+      processingStatus: 'pending',
+    });
+
+    return upload;
+  }
+
+  /**
+   * Handle file upload
+   */
+  async handleFileUpload(options: UploadFileOptions): Promise<Upload> {
+    const { file } = options;
+    
+    // Validate file
+    this.validateFile(file);
+    
+    // Generate file path
+    const filePath = this.generateFilePath(options.userId, file.originalname);
+    
+    // Upload to GCS
+    const gcsPath = await this.uploadToGCS(file, filePath);
+    
+    // Create database record
+    const upload = await this.createUpload(options, gcsPath);
+    
+    logger.info(`File uploaded successfully: ${upload.id}`);
+    return upload;
+  }
+
+  /**
+   * Get user uploads
+   */
+  async getUserUploads(userId: string, options?: {
+    folderId?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  }): Promise<{ uploads: Upload[]; total: number }> {
+    const where: any = { userId };
+    
+    if (options?.folderId) {
+      where.folderId = options.folderId;
+    }
+    
+    if (options?.status) {
+      where.processingStatus = options.status;
+    }
+    
+    const { count, rows } = await Upload.findAndCountAll({
+      where,
+      limit: options?.limit || 50,
+      offset: options?.offset || 0,
+      order: [['createdAt', 'DESC']],
+      include: [{
+        model: Folder,
+        as: 'folder',
+        attributes: ['id', 'name'],
+        required: false,
+      }],
+    });
+
+    return {
+      uploads: rows,
+      total: count,
+    };
+  }
+
+  /**
+   * Get upload by ID
+   */
+  async getUploadById(uploadId: string, userId: string): Promise<Upload> {
+    const upload = await Upload.findOne({
+      where: {
+        id: uploadId,
+        userId,
+      },
+      include: [{
+        model: Folder,
+        as: 'folder',
+        attributes: ['id', 'name'],
+        required: false,
+      }],
+    });
+
+    if (!upload) {
+      throw new AppError('Upload not found', 404);
+    }
+
+    return upload;
+  }
+
+  /**
+   * Delete upload
+   */
+  async deleteUpload(uploadId: string, userId: string): Promise<void> {
+    const upload = await this.getUploadById(uploadId, userId);
+    
+    // Delete from GCS if file exists
+    if (upload.filePath) {
+      try {
+        const bucketName = upload.filePath.replace('gs://', '').split('/')[0];
+        const fileName = upload.filePath.replace(`gs://${bucketName}/`, '');
+        const bucket = storage.bucket(bucketName);
+        await bucket.file(fileName).delete();
+      } catch (error) {
+        logger.error('Error deleting file from GCS:', error);
+        // Continue with database deletion even if GCS deletion fails
+      }
+    }
+    
+    // Delete from database
+    await upload.destroy();
+    
+    logger.info(`Upload deleted: ${uploadId}`);
+  }
+
+  /**
+   * Start processing an upload
+   */
+  async startProcessing(options: ProcessUploadOptions): Promise<Upload> {
+    const { uploadId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
+    
+    // Get upload
+    const upload = await Upload.findByPk(uploadId);
+    if (!upload) {
+      throw new AppError('Upload not found', 404);
+    }
+    
+    // Check if already processing
+    if (upload.processingStatus === 'processing') {
+      throw new AppError('Upload is already being processed', 400);
+    }
+    
+    // Update status to processing
+    await upload.update({
+      processingStatus: 'processing',
+      processingStartedAt: new Date(),
+      processingProgress: 0,
+      processingStage: 'Initializing',
+    });
+    
+    // Publish to Pub/Sub for processing
+    const message = {
+      uploadId: upload.id,
+      userId: upload.userId,
+      filePath: upload.filePath,
+      format: upload.format,
+      sourceType: 'upload',
+      processingOptions: {
+        modelType,
+        speakerDiarization,
+        customVocabulary,
+        language: upload.language,
+      },
+    };
+    
+    try {
+      const topic = pubsub.topic(UPLOAD_PROCESSING_TOPIC);
+      await topic.publishMessage({
+        data: Buffer.from(JSON.stringify(message)),
+      });
+      
+      logger.info(`Processing started for upload: ${uploadId}`);
+    } catch (error) {
+      logger.error('Error publishing to Pub/Sub:', error);
+      
+      // Revert status
+      await upload.update({
+        processingStatus: 'failed',
+        processingError: 'Failed to start processing',
+      });
+      
+      throw new AppError('Failed to start processing', 500);
+    }
+    
+    return upload;
+  }
+
+  /**
+   * Update upload processing status
+   */
+  async updateProcessingStatus(uploadId: string, status: {
+    processingStatus?: 'pending' | 'processing' | 'completed' | 'failed';
+    processingProgress?: number;
+    processingStage?: string;
+    processingError?: string;
+    transcriptPath?: string;
+  }): Promise<Upload> {
+    const upload = await Upload.findByPk(uploadId);
+    if (!upload) {
+      throw new AppError('Upload not found', 404);
+    }
+    
+    const updateData: any = { ...status };
+    
+    if (status.processingStatus === 'completed') {
+      updateData.processingCompletedAt = new Date();
+    }
+    
+    updateData.processingLastUpdated = new Date();
+    
+    await upload.update(updateData);
+    
+    return upload;
+  }
+
+  /**
+   * Search uploads
+   */
+  async searchUploads(userId: string, query: string): Promise<Upload[]> {
+    const uploads = await Upload.findAll({
+      where: {
+        userId,
+        [Op.or]: [
+          { title: { [Op.iLike]: `%${query}%` } },
+          { description: { [Op.iLike]: `%${query}%` } },
+          { originalFilename: { [Op.iLike]: `%${query}%` } },
+        ],
+      },
+      limit: 20,
+      order: [['createdAt', 'DESC']],
+    });
+    
+    return uploads;
+  }
+
+  /**
+   * Get processing statistics
+   */
+  async getProcessingStats(userId: string): Promise<{
+    total: number;
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+    totalDuration: number;
+  }> {
+    const uploads = await Upload.findAll({
+      where: { userId },
+      attributes: ['processingStatus', 'durationSeconds'],
+    });
+    
+    const stats = {
+      total: uploads.length,
+      pending: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+      totalDuration: 0,
+    };
+    
+    uploads.forEach(upload => {
+      stats[upload.processingStatus]++;
+      if (upload.durationSeconds) {
+        stats.totalDuration += upload.durationSeconds;
+      }
+    });
+    
+    return stats;
+  }
+}
+
+export const uploadService = new UploadService();

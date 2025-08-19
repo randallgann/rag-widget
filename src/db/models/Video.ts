@@ -23,6 +23,8 @@ export interface VideoAttributes {
   processingLastUpdated?: Date | null;
   status: 'active' | 'inactive' | 'pending';
   processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+  folderId?: string | null;
+  tags?: string[];
   createdAt: Date;
   updatedAt: Date;
   // Optional virtual association properties
@@ -33,7 +35,8 @@ export interface VideoAttributes {
 export interface VideoCreationAttributes extends Optional<VideoAttributes, 
   'id' | 'createdAt' | 'updatedAt' | 'title' | 'description' | 'thumbnailUrl' | 
   'duration' | 'durationSeconds' | 'viewCount' | 'likeCount' | 'publishedAt' | 
-  'selectedForProcessing' | 'processingProgress' | 'processingError' | 'processingStage' | 'processingLastUpdated'> {}
+  'selectedForProcessing' | 'processingProgress' | 'processingError' | 'processingStage' | 
+  'processingLastUpdated' | 'folderId' | 'tags'> {}
 
 class Video extends Model<VideoAttributes, VideoCreationAttributes> implements VideoAttributes {
   public id!: string;
@@ -54,6 +57,8 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
   public processingLastUpdated!: Date;
   public status!: 'active' | 'inactive' | 'pending';
   public processingStatus!: 'pending' | 'processing' | 'completed' | 'failed';
+  public folderId!: string | null;
+  public tags!: string[];
   public createdAt!: Date;
   public updatedAt!: Date;
   
@@ -65,6 +70,14 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
     Video.belongsTo(models.Channel, { 
       foreignKey: 'channelId',
       as: 'channel'
+    });
+    Video.belongsTo(models.Folder, { 
+      foreignKey: 'folderId',
+      as: 'folder'
+    });
+    Video.hasMany(models.Transcript, { 
+      foreignKey: 'videoId',
+      as: 'transcripts'
     });
   }
 }
@@ -161,6 +174,19 @@ Video.init(
       type: DataTypes.ENUM('pending', 'processing', 'completed', 'failed'),
       defaultValue: 'pending',
       field: 'processing_status'
+    },
+    folderId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'folders',
+        key: 'id'
+      },
+      field: 'folder_id'
+    },
+    tags: {
+      type: DataTypes.ARRAY(DataTypes.TEXT),
+      defaultValue: [],
     },
     createdAt: {
       type: DataTypes.DATE,

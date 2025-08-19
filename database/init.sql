@@ -9,10 +9,12 @@ CREATE EXTENSION IF NOT EXISTS "vector";
 DROP TYPE IF EXISTS user_role_enum CASCADE;
 DROP TYPE IF EXISTS status_enum CASCADE;
 DROP TYPE IF EXISTS processing_status_enum CASCADE;
+DROP TYPE IF EXISTS content_type_enum CASCADE;
 
 CREATE TYPE user_role_enum AS ENUM ('admin', 'user');
 CREATE TYPE status_enum AS ENUM ('active', 'inactive', 'pending');
 CREATE TYPE processing_status_enum AS ENUM ('pending', 'processing', 'completed', 'failed');
+CREATE TYPE content_type_enum AS ENUM ('youtube', 'upload', 'mixed');
 
 -- Create basic tables
 CREATE TABLE IF NOT EXISTS users (
@@ -67,7 +69,18 @@ CREATE TABLE IF NOT EXISTS widgets (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
--- Videos table
+-- Folders table for organizing both YouTube and uploaded content
+CREATE TABLE IF NOT EXISTS folders (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    parent_id UUID REFERENCES folders(id) ON DELETE CASCADE,
+    content_type content_type_enum DEFAULT 'mixed',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Videos table (enhanced with folder support)
 CREATE TABLE IF NOT EXISTS videos (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     youtube_id VARCHAR(255) NOT NULL UNIQUE,
@@ -87,6 +100,43 @@ CREATE TABLE IF NOT EXISTS videos (
     processing_last_updated TIMESTAMP WITH TIME ZONE,
     status status_enum DEFAULT 'active',
     processing_status processing_status_enum DEFAULT 'pending',
+    folder_id UUID REFERENCES folders(id) ON DELETE SET NULL,
+    tags TEXT[],
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Uploads table for file uploads (parallel to videos table)
+CREATE TABLE IF NOT EXISTS uploads (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    -- File information
+    original_filename VARCHAR(500) NOT NULL,
+    file_size BIGINT NOT NULL,
+    mime_type VARCHAR(100),
+    format VARCHAR(50) NOT NULL,
+    duration_seconds INTEGER,
+    -- User metadata
+    title VARCHAR(500) NOT NULL,
+    description TEXT,
+    language VARCHAR(10),
+    -- Processing (mirrors videos table structure)
+    processing_status processing_status_enum DEFAULT 'pending',
+    processing_progress FLOAT DEFAULT 0,
+    processing_stage VARCHAR(100),
+    processing_error TEXT,
+    processing_started_at TIMESTAMP WITH TIME ZONE,
+    processing_completed_at TIMESTAMP WITH TIME ZONE,
+    processing_last_updated TIMESTAMP WITH TIME ZONE,
+    -- Storage paths
+    file_path VARCHAR(1000), -- GCS path to original file
+    audio_path VARCHAR(1000), -- GCS path to extracted/converted audio
+    transcript_path VARCHAR(1000), -- GCS path to transcript
+    -- Organization
+    folder_id UUID REFERENCES folders(id) ON DELETE SET NULL,
+    tags TEXT[],
+    -- Status and timestamps
+    status status_enum DEFAULT 'active',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -101,6 +151,32 @@ CREATE TABLE IF NOT EXISTS video_segments (
     embedding VECTOR(1536),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Transcripts table (unified for both YouTube and uploads)
+CREATE TABLE IF NOT EXISTS transcripts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    -- Source references (one will be NULL)
+    video_id UUID REFERENCES videos(id) ON DELETE CASCADE,
+    upload_id UUID REFERENCES uploads(id) ON DELETE CASCADE,
+    source_type VARCHAR(50) DEFAULT 'youtube' CHECK (source_type IN ('youtube', 'upload')),
+    -- Transcript content
+    full_text TEXT NOT NULL,
+    segments JSONB, -- Timestamped segments
+    -- Processing info
+    model_used VARCHAR(100),
+    confidence_score FLOAT,
+    language_detected VARCHAR(10),
+    -- Vector embeddings
+    embedding_status VARCHAR(50) DEFAULT 'pending' CHECK (embedding_status IN ('pending', 'processing', 'completed', 'failed')),
+    -- Timestamps
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- Ensure only one source is set
+    CONSTRAINT check_single_source CHECK (
+        (video_id IS NOT NULL AND upload_id IS NULL AND source_type = 'youtube') OR
+        (video_id IS NULL AND upload_id IS NOT NULL AND source_type = 'upload')
+    )
 );
 
 -- Sessions table
@@ -187,12 +263,63 @@ CREATE TABLE IF NOT EXISTS payment_intents (
     completed_at TIMESTAMP WITH TIME ZONE
 );
 
+-- Create unified content library view
+CREATE OR REPLACE VIEW content_library AS
+SELECT 
+    id,
+    channel_id as parent_id,
+    title,
+    description,
+    'youtube' as source_type,
+    created_at,
+    updated_at,
+    processing_status,
+    duration_seconds,
+    folder_id,
+    tags,
+    NULL as user_id
+FROM videos
+UNION ALL
+SELECT 
+    id,
+    NULL as parent_id,
+    title,
+    description,
+    'upload' as source_type,
+    created_at,
+    updated_at,
+    processing_status,
+    duration_seconds,
+    folder_id,
+    tags,
+    user_id
+FROM uploads;
+
 -- Create indexes for efficient searches
 CREATE INDEX IF NOT EXISTS idx_video_segments_video_id ON video_segments(video_id);
 CREATE INDEX IF NOT EXISTS idx_videos_youtube_id ON videos(youtube_id);
 CREATE INDEX IF NOT EXISTS idx_videos_channel_id ON videos(channel_id);
+CREATE INDEX IF NOT EXISTS idx_videos_folder_id ON videos(folder_id);
+CREATE INDEX IF NOT EXISTS idx_videos_tags ON videos USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_widgets_channel_id ON widgets(channel_id);
 CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
+
+-- Indexes for uploads table
+CREATE INDEX IF NOT EXISTS idx_uploads_user_id ON uploads(user_id);
+CREATE INDEX IF NOT EXISTS idx_uploads_processing_status ON uploads(processing_status);
+CREATE INDEX IF NOT EXISTS idx_uploads_folder_id ON uploads(folder_id);
+CREATE INDEX IF NOT EXISTS idx_uploads_created_at ON uploads(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_uploads_tags ON uploads USING GIN(tags);
+
+-- Indexes for folders table
+CREATE INDEX IF NOT EXISTS idx_folders_user_id ON folders(user_id);
+CREATE INDEX IF NOT EXISTS idx_folders_parent_id ON folders(parent_id);
+
+-- Indexes for transcripts table
+CREATE INDEX IF NOT EXISTS idx_transcripts_video_id ON transcripts(video_id);
+CREATE INDEX IF NOT EXISTS idx_transcripts_upload_id ON transcripts(upload_id);
+CREATE INDEX IF NOT EXISTS idx_transcripts_source_type ON transcripts(source_type);
+CREATE INDEX IF NOT EXISTS idx_transcripts_embedding_status ON transcripts(embedding_status);
 
 -- Add a GIN index for text search on transcripts
 CREATE INDEX IF NOT EXISTS idx_video_segments_transcript_trgm ON video_segments USING GIN (transcript gin_trgm_ops);
