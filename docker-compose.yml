@@ -44,6 +44,9 @@ services:
       # Set explicit path to credentials in the container
       - GOOGLE_APPLICATION_CREDENTIALS=/app/rag-widget-1b0f63fa8b77.json
       - KERNEL_API_URL=http://chat-copilot-webapi:8080
+      - STRIPE_SECRET_KEY=${STRIPE_SECRET_KEY}
+      - STRIPE_PUBLISHABLE_KEY=${STRIPE_PUBLISHABLE_KEY}
+      - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
     depends_on:
       postgres:
         condition: service_healthy

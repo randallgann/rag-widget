@@ -311,9 +311,17 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     }
   };
 
+  // Update user state when initialUser prop changes
+  useEffect(() => {
+    if (initialUser && !user) {
+      logger.debug('Initial user provided, updating state');
+      setUser(initialUser);
+    }
+  }, [initialUser, user]);
+
   // Fetch user profile if not available
   useEffect(() => {
-    if (!user) {
+    if (!user && !initialUser) {
       logger.debug('User not available, fetching user profile');
       fetchUserProfile()
         .then(userData => {
@@ -324,7 +332,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           logger.error('Failed to fetch user profile:', error);
         });
     }
-  }, [user, authenticatedFetch]);
+  }, [user, initialUser, authenticatedFetch]); // Include authenticatedFetch since fetchUserProfile uses it
 
   // Check system description when channel loads
   useEffect(() => {

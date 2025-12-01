@@ -22,12 +22,15 @@ import { PaymentModal } from '../../components/payment-modal';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
 import { PricingPlans } from '../../components/pricing-plans';
+import { UserProfileResponse } from '../../types/api';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
+  ChevronDownIcon,
   Cog8ToothIcon,
   ShieldCheckIcon,
   UserCircleIcon,
+  LightBulbIcon,
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -41,7 +44,7 @@ import {
 
 interface BillingSettingsProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
-  user?: any;
+  user?: UserProfileResponse['user'] | null;
 }
 
 function AccountDropdownMenu({ 
@@ -70,6 +73,7 @@ function AccountDropdownMenu({
         <DropdownLabel>Privacy policy</DropdownLabel>
       </DropdownItem>
       <DropdownItem href="#">
+        <LightBulbIcon />
         <DropdownLabel>Share feedback</DropdownLabel>
       </DropdownItem>
       <DropdownDivider />
@@ -81,7 +85,8 @@ function AccountDropdownMenu({
   );
 }
 
-export default function BillingSettings({ authenticatedFetch, user }: BillingSettingsProps) {
+export default function BillingSettings({ authenticatedFetch, user: initialUser }: BillingSettingsProps) {
+  const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
   const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -92,6 +97,34 @@ export default function BillingSettings({ authenticatedFetch, user }: BillingSet
   const [pricingPlans, setPricingPlans] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
   const [selectedPlan, setSelectedPlan] = useState<any>(null);
+
+  // Fetch user profile if not available
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        console.error('Unexpected profile response structure:', data);
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      console.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
 
   // API fetch functions - following Dashboard pattern
   const fetchTokenBalance = async () => {
@@ -145,6 +178,19 @@ export default function BillingSettings({ authenticatedFetch, user }: BillingSet
       throw error;
     }
   };
+
+  // Fetch user profile if not available
+  useEffect(() => {
+    if (!user) {
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+        })
+        .catch(error => {
+          console.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, []);
 
   // Single useEffect to fetch all billing data - following Dashboard pattern
   useEffect(() => {
@@ -289,7 +335,17 @@ export default function BillingSettings({ authenticatedFetch, user }: BillingSet
               onAddTokensClick={handleAddTokens}
               loading={loading}
               error={error}
+              className="mr-4"
             />
+            <Dropdown>
+              <DropdownButton as={NavbarItem}>
+                <Avatar 
+                  src={user?.picture}
+                  className="size-6" 
+                />
+              </DropdownButton>
+              <AccountDropdownMenu anchor="bottom end" userName={user?.name} onLogout={handleLogout} />
+            </Dropdown>
           </NavbarSection>
         </Navbar>
       }
