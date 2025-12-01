@@ -268,7 +268,7 @@ app.get('*', (req: Request, res: Response, next: NextFunction) => {
 app.use(errorHandler);
 
 // Initialize model associations
-const models = { User, Channel, Video, Widget, ChatSession, ChatMessage };
+const models = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);

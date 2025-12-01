@@ -10,6 +10,56 @@ Each entry should include:
 
 ## Changes
 
+### 2025-08-19 (Folder Dialog Auto-Opening and UI Update Issues - IN PROGRESS)
+- **Fixed**: "Create New Folder" dialog auto-opening on library page load
+- **Root Cause**: Dialog condition `createDialogParent !== null` was always `true` because state was initialized to `undefined`
+- **Solution**: Updated logic to use `undefined` for closed, `null` for root folder creation, `string` for subfolder creation
+- **Files Modified**:
+  - `src/components/folder-tree.tsx` (fixed dialog state logic and type definitions)
+- **Remaining Issue**: Folder creation API succeeds (201 response) but UI doesn't update with new folders
+- **Current Investigation**: Added debugging to UploadContext to determine if `fetchFolders()` is being called on mount
+- **Status**: Partially resolved - dialog no longer auto-opens, but UI update issue still being debugged
+
+### 2025-08-19 (Lazy-Loaded Page User Authentication Pattern)
+- **Fixed**: "Failed to load user data" error on Library and Upload pages
+- **Root Cause**: Lazy-loaded pages (using `React.lazy()`) were rendering before `authState.user` was populated through the main authentication flow
+- **Solution**: Implemented user profile fallback pattern for lazy-loaded pages
+- **Pattern Established**:
+  ```typescript
+  // Component props - rename user to initialUser
+  const PageComponent: React.FC<PageProps> = ({ authenticatedFetch, user: initialUser }) => {
+    // Local user state with fallback
+    const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
+    
+    // User profile fetch function
+    const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+      const response = await authenticatedFetch('/api/auth/profile');
+      // Handle response...
+    };
+    
+    // Auto-fetch user if not provided
+    useEffect(() => {
+      if (!user) {
+        fetchUserProfile().then(setUser).catch(console.error);
+      }
+    }, []);
+  }
+  ```
+- **Files Modified**: 
+  - `src/views/library/index.tsx` (added user fallback pattern)
+  - `src/views/upload/index.tsx` (added user fallback pattern)
+- **Result**: All lazy-loaded pages now work reliably when accessed directly via URL or navigation
+- **Future Reference**: Use this pattern for any new lazy-loaded pages that require user authentication
+
+### 2025-08-19 (Content Library API Integration)
+- **Fixed**: ContentLibrary component 404 error when fetching video data
+- **Issue**: Component was calling non-existent `/api/videos` endpoint
+- **Solution**: Updated to use unified `/api/library` endpoint that combines YouTube videos and uploads
+- **Technical Details**:
+  - Fixed camelCase to snake_case column mapping in library controller
+  - Updated frontend to use `result.data?.content` structure from library API
+- **Files Modified**: `src/views/library/index.tsx`, `src/api/controllers/libraryController.ts`
+
 ### 2025-08-14 (Video Processing 90% Stuck Issue - RESOLVED)
 - **Fixed**: Resolved critical video processing issue where videos would get stuck at 90% completion
 - **Root Cause**: Multiple configuration and infrastructure issues preventing final processing stage

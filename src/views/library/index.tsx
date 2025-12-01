@@ -1,6 +1,8 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { UserProfileResponse } from '@/types/api';
 import { SidebarLayout } from '@/components/sidebar-layout';
+import { ContentLibrary } from '@/components/content-library';
+import { useUpload } from '@/contexts/UploadContext';
 import { 
   Sidebar, 
   SidebarHeader, 
@@ -14,9 +16,6 @@ import {
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '@/components/navbar';
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '@/components/dropdown';
 import { Avatar } from '@/components/avatar';
-import { Heading } from '@/components/heading';
-import { Text } from '@/components/text';
-import { Button } from '@/components/button';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
@@ -27,8 +26,7 @@ import {
   FolderIcon,
   VideoCameraIcon,
   CodeBracketIcon,
-  Cog8ToothIcon,
-  MagnifyingGlassIcon
+  Cog8ToothIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -82,11 +80,104 @@ function AccountDropdownMenu({
   );
 }
 
-const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user }) => {
+const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: initialUser }) => {
+  const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
+  const { uploads, folders, createFolder, deleteFolder } = useUpload();
+  const [videos, setVideos] = useState([]);
+  const [loading, setLoading] = useState(true);
+
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
     await handleLogoutUtil(authenticatedFetch);
   };
+
+  // Fetch user profile if not available
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      console.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
+
+  // Fetch unified content library
+  const fetchVideos = async () => {
+    try {
+      setLoading(true);
+      const response = await authenticatedFetch('/api/library');
+      if (response.ok) {
+        const result = await response.json();
+        setVideos(result.data?.content || []);
+      }
+    } catch (error) {
+      console.error('Error fetching content library:', error);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // Handle content actions
+  const handleDeleteContent = async (id: string, type: 'youtube' | 'upload') => {
+    try {
+      const endpoint = type === 'youtube' ? `/api/videos/${id}` : `/api/uploads/${id}`;
+      const response = await authenticatedFetch(endpoint, { method: 'DELETE' });
+      
+      if (response.ok) {
+        if (type === 'youtube') {
+          setVideos(prev => prev.filter((v: any) => v.id !== id));
+        }
+        // Upload deletion would be handled by the UploadContext
+      }
+    } catch (error) {
+      console.error(`Error deleting ${type}:`, error);
+    }
+  };
+
+  const handleViewTranscript = (id: string, type: 'youtube' | 'upload') => {
+    // Navigate to transcript view or open modal
+    console.log(`View transcript for ${type}:`, id);
+  };
+
+  const handleShareContent = (id: string, type: 'youtube' | 'upload') => {
+    // Handle sharing functionality
+    console.log(`Share ${type}:`, id);
+  };
+
+  // Fetch user profile if not available
+  useEffect(() => {
+    if (!user) {
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+        })
+        .catch(error => {
+          console.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, []);
+
+  // Load data on mount
+  useEffect(() => {
+    fetchVideos();
+  }, []);
 
   if (!user) {
     return <div className="error">Failed to load user data. Please refresh the page.</div>;
@@ -174,7 +265,7 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user }) =
       navbar={
         <Navbar>
           <NavbarSection>
-            <Heading level={1} className="text-lg font-medium">Content Library</Heading>
+            {/* Navigation handled by ContentLibrary component */}
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
@@ -191,25 +282,18 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user }) =
         </Navbar>
       }
     >
-      {/* Library Page Content */}
-      <div className="mb-8">
-        <Heading level={2} className="mb-2">All Your Content</Heading>
-        <Text color="subtle">
-          Browse and manage all your transcribed content from YouTube videos and uploaded files in one place.
-        </Text>
-      </div>
-
-      {/* Temporary placeholder content */}
-      <div className="flex flex-col items-center justify-center text-center p-16 bg-gray-50 rounded-lg border-2 border-dashed border-gray-300 my-8 dark:bg-zinc-900 dark:border-zinc-700">
-        <FolderIcon className="w-16 h-16 text-gray-400 mb-4" />
-        <Heading level={3} className="mb-2 font-medium">Unified library coming soon</Heading>
-        <Text color="subtle" className="mb-6 max-w-md">
-          This page will show all your YouTube videos and uploaded files with unified search and filtering.
-        </Text>
-        <Button color="blue">
-          <MagnifyingGlassIcon className="w-5 h-5 mr-2" /> Search Content (Coming Soon)
-        </Button>
-      </div>
+      {/* Content Library */}
+      <ContentLibrary
+        uploads={uploads}
+        videos={videos}
+        folders={folders}
+        loading={loading}
+        onCreateFolder={createFolder}
+        onDeleteFolder={deleteFolder}
+        onDeleteContent={handleDeleteContent}
+        onViewTranscript={handleViewTranscript}
+        onShareContent={handleShareContent}
+      />
     </SidebarLayout>
   );
 };

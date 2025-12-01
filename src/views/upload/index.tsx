@@ -85,7 +85,8 @@ function AccountDropdownMenu({
   );
 }
 
-const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user }) => {
+const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initialUser }) => {
+  const [user, setUser] = React.useState<UserProfileResponse['user'] | null>(initialUser || null);
   const { 
     addFiles, 
     uploadJobs,
@@ -107,11 +108,51 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user }) => 
     await handleLogoutUtil(authenticatedFetch);
   };
 
+  // Fetch user profile if not available
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      console.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
+
   // Handle files selected from upload zone
   const handleFilesSelected = (files: File[]) => {
     console.log('Files selected:', files);
     addFiles(files);
   };
+
+  // Fetch user profile if not available
+  React.useEffect(() => {
+    if (!user) {
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+        })
+        .catch(error => {
+          console.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, []);
 
   if (!user) {
     return <div className="error">Failed to load user data. Please refresh the page.</div>;

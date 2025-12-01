@@ -124,6 +124,7 @@ interface UploadContextType {
   
   // Folder operations
   createFolder: (name: string, parentId?: string) => Promise<Folder>;
+  deleteFolder: (folderId: string) => Promise<void>;
   
   // Validation
   validateFile: (file: File) => FileValidationResult;
@@ -140,9 +141,9 @@ interface UploadProviderProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
-export const UploadProvider: React.FC<UploadProviderProps> = ({ 
-  children, 
-  authenticatedFetch 
+export const UploadProvider: React.FC<UploadProviderProps> = ({
+  children,
+  authenticatedFetch
 }) => {
   const [uploadJobs, setUploadJobs] = useState<UploadJob[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -356,10 +357,12 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   const fetchFolders = useCallback(async () => {
     try {
       const response = await authenticatedFetch('/api/folders');
-      
+
       if (response.ok) {
         const result = await response.json();
         setFolders(result.data || []);
+      } else {
+        console.error('UploadContext: Failed to fetch folders:', response.status, response.statusText);
       }
     } catch (error) {
       console.error('Error fetching folders:', error);
@@ -391,8 +394,28 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     return newFolder;
   }, [authenticatedFetch]);
 
+  // Delete folder
+  const deleteFolder = useCallback(async (folderId: string): Promise<void> => {
+    const response = await authenticatedFetch(`/api/folders/${folderId}`, {
+      method: 'DELETE',
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json();
+      throw new Error(errorData.message || 'Failed to delete folder');
+    }
+
+    setFolders(prev => prev.filter(folder => folder.id !== folderId));
+  }, [authenticatedFetch]);
+
+  // Track if initial load has been done
+  const hasLoadedRef = React.useRef(false);
+
   // Load data on mount
   useEffect(() => {
+    // Only run once on initial mount
+    if (hasLoadedRef.current) return;
+
     // Load persisted upload jobs
     const stored = localStorage.getItem(UPLOAD_STORAGE_KEY);
     if (stored) {
@@ -404,10 +427,44 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
       }
     }
 
-    // Fetch backend data
-    fetchUploads();
-    fetchFolders();
-  }, [fetchUploads, fetchFolders]);
+    // Fetch data if authenticatedFetch is available
+    if (authenticatedFetch && typeof authenticatedFetch === 'function') {
+      hasLoadedRef.current = true;
+
+      // Call fetchUploads inline
+      (async () => {
+        try {
+          setLoading(true);
+          const response = await authenticatedFetch('/api/uploads');
+
+          if (response.ok) {
+            const result = await response.json();
+            setUploads(result.data || []);
+          }
+        } catch (error) {
+          console.error('Error fetching uploads:', error);
+        } finally {
+          setLoading(false);
+        }
+      })();
+
+      // Call fetchFolders inline
+      (async () => {
+        try {
+          const response = await authenticatedFetch('/api/folders');
+
+          if (response.ok) {
+            const result = await response.json();
+            setFolders(result.data || []);
+          } else {
+            console.error('UploadProvider: Failed to fetch folders:', response.status, response.statusText);
+          }
+        } catch (error) {
+          console.error('Error fetching folders:', error);
+        }
+      })();
+    }
+  }, [authenticatedFetch]); // Only depend on authenticatedFetch
 
   const contextValue: UploadContextType = {
     uploadJobs,
@@ -423,6 +480,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     fetchUploads,
     fetchFolders,
     createFolder,
+    deleteFolder,
     validateFile,
     formatFileSize,
     getFileIcon,

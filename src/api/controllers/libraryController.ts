@@ -28,7 +28,7 @@ export const getContentLibrary = async (req: Request, res: Response, next: NextF
       search,
       limit = 50, 
       offset = 0,
-      sortBy = 'createdAt',
+      sortBy = 'created_at',
       sortOrder = 'DESC'
     } = req.query;
 
@@ -62,11 +62,17 @@ export const getContentLibrary = async (req: Request, res: Response, next: NextF
 
     const whereClause = conditions.length > 0 ? `AND ${conditions.join(' AND ')}` : '';
 
-    // Validate sort parameters
-    const validSortFields = ['title', 'createdAt', 'processingStatus', 'durationSeconds'];
+    // Validate sort parameters and map to database column names
+    const sortFieldMap: Record<string, string> = {
+      'title': 'title',
+      'createdAt': 'created_at',
+      'processingStatus': 'processing_status',
+      'durationSeconds': 'duration_seconds'
+    };
+    
     const validSortOrders = ['ASC', 'DESC'];
     
-    const safeSortBy = validSortFields.includes(sortBy as string) ? sortBy : 'createdAt';
+    const safeSortBy = sortFieldMap[sortBy as string] || 'created_at';
     const safeSortOrder = validSortOrders.includes((sortOrder as string).toUpperCase()) ? 
       (sortOrder as string).toUpperCase() : 'DESC';
 

@@ -176,15 +176,20 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
   className
 }) => {
   const [expandedFolders, setExpandedFolders] = useState<Set<string>>(new Set());
-  const [createDialogParent, setCreateDialogParent] = useState<string | undefined>(undefined);
+  const [createDialogParent, setCreateDialogParent] = useState<string | null | undefined>(undefined);
   const [renameDialog, setRenameDialog] = useState<{ id: string; name: string } | null>(null);
   const [deleteDialogId, setDeleteDialogId] = useState<string | null>(null);
   const [newFolderName, setNewFolderName] = useState('');
 
   // Build folder tree structure
-  const buildFolderTree = useCallback((folders: Folder[], parentId?: string): Folder[] => {
-    return folders
-      .filter(f => f.parentId === parentId)
+  const buildFolderTree = useCallback((folders: Folder[], parentId?: string | null): Folder[] => {
+    // Handle both null and undefined for root folders
+    const filtered = folders.filter(f =>
+      (parentId === undefined || parentId === null)
+        ? (f.parentId === null || f.parentId === undefined)
+        : f.parentId === parentId
+    );
+    return filtered
       .map(folder => ({
         ...folder,
         children: buildFolderTree(folders, folder.id)
@@ -192,7 +197,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       .sort((a, b) => a.name.localeCompare(b.name));
   }, []);
 
-  const folderTree = buildFolderTree(folders, undefined);
+  const folderTree = buildFolderTree(folders, null); // Use null instead of undefined
 
   // Toggle folder expansion
   const toggleFolder = useCallback((folderId: string) => {
@@ -212,7 +217,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
     if (!newFolderName.trim()) return;
     
     try {
-      await onCreateFolder(newFolderName, createDialogParent);
+      await onCreateFolder(newFolderName, createDialogParent || undefined);
       setNewFolderName('');
       setCreateDialogParent(undefined);
       
@@ -289,7 +294,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
         {showActions && (
           <Button
             plain
-            onClick={() => setCreateDialogParent(undefined)}
+            onClick={() => setCreateDialogParent(null)}
             className="p-1"
           >
             <PlusIcon className="w-4 h-4" />
@@ -333,7 +338,7 @@ export const FolderTree: React.FC<FolderTreeProps> = ({
       )}
       
       {/* Create Folder Dialog */}
-      {createDialogParent !== null && (
+      {createDialogParent !== undefined && (
         <Dialog open={true} onClose={() => setCreateDialogParent(undefined)}>
           <DialogTitle>Create New Folder</DialogTitle>
           <DialogDescription>
