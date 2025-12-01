@@ -35,10 +35,10 @@ kind: Secret
 metadata:
   name: transcription-secrets
 type: Opaque
-data:
+stringData:
   # This will be populated with actual values during deployment
-  # Base64 encoded service account key for transcription service
-  transcription-sa-key.json: REPLACE_WITH_BASE64_ENCODED_TRANSCRIPTION_SA_KEY
-  
-  # Replicate API token for transcription processing
-  replicate-api-token: REPLACE_WITH_BASE64_ENCODED_REPLICATE_TOKEN
+  # Plain text values - Kubernetes will automatically base64-encode them
+  # IMPORTANT: Replace these placeholders with actual values before applying
+  transcription-sa-key.json: |
+    REPLACE_WITH_ACTUAL_SERVICE_ACCOUNT_JSON
+  replicate-api-token: REPLACE_WITH_ACTUAL_REPLICATE_TOKEN

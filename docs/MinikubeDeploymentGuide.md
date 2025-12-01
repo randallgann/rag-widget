@@ -222,8 +222,9 @@ kubectl apply -f kubernetes/qdrant.yml
 kubectl apply -f kubernetes/gcp-config-transcription.yml
 kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 
-# Networking
+# Networking (both ingress files are required)
 kubectl apply -f kubernetes/ingress.yml
+kubectl apply -f kubernetes/ingress-chat-copilot.yml
 ```
 
 Check that all pods are running:
@@ -384,6 +385,34 @@ echo "127.0.0.1 rag-widget.local" | sudo tee -a /etc/hosts
 
 Without the tunnel, you will experience connection timeouts when trying to access the Minikube IP directly from WSL.
 
+### SignalR/Chat Connection Issues
+
+If you see "405 Method Not Allowed" errors for SignalR negotiate requests to `/chat-copilot/messageRelayHub/negotiate`:
+
+1. **Verify both ingress files are applied**:
+```bash
+kubectl get ingress
+```
+
+You should see TWO ingress resources:
+```
+NAME                              CLASS   HOSTS              ADDRESS        PORTS     AGE
+rag-widget-chat-copilot-ingress   nginx   rag-widget.local   192.168.49.2   80, 443   1m
+rag-widget-ingress                nginx   rag-widget.local   192.168.49.2   80, 443   5m
+```
+
+2. **If chat-copilot ingress is missing, apply it**:
+```bash
+kubectl apply -f kubernetes/ingress-chat-copilot.yml
+```
+
+3. **Verify the ingress is working**:
+```bash
+kubectl describe ingress rag-widget-chat-copilot-ingress
+```
+
+The `/chat-copilot` path requires a separate ingress with path rewriting to properly route SignalR WebSocket connections to the chat-copilot-webapi service.
+
 ### Transcription Service Specific Issues
 
 If the YouTube Video Transcriptor service is not working properly:
@@ -487,6 +516,7 @@ kubectl delete -f kubernetes/postgres.yml
 kubectl delete -f kubernetes/qdrant.yml
 kubectl delete -f kubernetes/youtube-video-transcriptor.yml
 kubectl delete -f kubernetes/ingress.yml
+kubectl delete -f kubernetes/ingress-chat-copilot.yml
 
 # Delete consolidated secrets and configuration
 kubectl delete -f kubernetes/dev/secrets-applied.yml
