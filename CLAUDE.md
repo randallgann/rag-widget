@@ -266,3 +266,82 @@ GET /api/config/chat → {"chatApiUrl": "https://rag-widget.local/chat-copilot"}
 - **Path Rewriting Required**: Use `nginx.ingress.kubernetes.io/rewrite-target: /$2` with regex paths
 - **WebSocket Support**: Add `nginx.ingress.kubernetes.io/websocket-services: "chat-copilot-webapi"`
 - **Separate Ingress**: Create dedicated ingress for chat-copilot to avoid path conflicts
+
+## Lazy-Loaded Page User Authentication Pattern
+
+### Problem
+Pages loaded with `React.lazy()` may render before `authState.user` is populated through the main authentication flow, causing "Failed to load user data" errors.
+
+### Solution Pattern
+For any new lazy-loaded pages that require user authentication, use this pattern:
+
+```typescript
+interface PageProps {
+  authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  user?: UserProfileResponse['user'] | null;
+}
+
+const PageComponent: React.FC<PageProps> = ({ authenticatedFetch, user: initialUser }) => {
+  // Local user state with fallback to prop
+  const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
+  
+  // User profile fetch function
+  const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
+    try {
+      const response = await authenticatedFetch('/api/auth/profile');
+      
+      if (!response.ok) {
+        throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
+      }
+      
+      const data = await response.json();
+      
+      // Handle different response formats from profile endpoint
+      if (data.data && data.data.user) {
+        return data.data.user;
+      } else if (data.data) {
+        return data.data;
+      } else if (data.user) {
+        return data.user;
+      } else {
+        throw new Error('Invalid user profile data structure');
+      }
+    } catch (error) {
+      console.error('Error fetching user profile:', error);
+      throw error;
+    }
+  };
+  
+  // Auto-fetch user profile if not provided as prop
+  useEffect(() => {
+    if (!user) {
+      fetchUserProfile()
+        .then(userData => {
+          setUser(userData);
+        })
+        .catch(error => {
+          console.error('Failed to fetch user profile:', error);
+        });
+    }
+  }, []);
+  
+  // Show error if user still not available
+  if (!user) {
+    return <div className="error">Failed to load user data. Please refresh the page.</div>;
+  }
+  
+  // Rest of component...
+};
+```
+
+### Key Points
+1. **Rename prop**: `user` → `user: initialUser` to avoid naming conflicts
+2. **Local state**: Use `useState` with fallback to prop value
+3. **Fetch function**: Implement `fetchUserProfile` with proper error handling
+4. **Auto-fetch**: Use `useEffect` to fetch user data if not provided
+5. **Error fallback**: Show error message if user data cannot be loaded
+
+### Examples
+- Library page: `src/views/library/index.tsx`
+- Upload page: `src/views/upload/index.tsx`
+- Channels page: `src/views/channels/index.tsx`

@@ -181,15 +181,15 @@ docker build -t rag-widget-api-service:latest --build-arg PORT=3001 --build-arg 
 docker build -t rag-widget-postgres:latest -f database/Dockerfile database
 
 # Build frontend image (if you have the frontend repository)
-docker build -t rag-widget-frontend:latest -f /home/rgann/test-landing-page/Dockerfile /home/rgann/test-landing-page
+docker build -t rag-widget-frontend:latest -f /home/rgann/rag-widget-minikube-cluster/test-landing-page/Dockerfile /home/rgann/rag-widget-minikube-cluster/test-landing-page
 
 # Build transcription service image (optimized build)
-cd /home/rgann/youtube-video-transcriptor
+cd /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor
 docker build -t youtube-video-transcriptor:optimized -f Dockerfile.optimized .
-cd /home/rgann/rag-widget  # Return to main directory
+cd /home/rgann/rag-widget-minikube-cluster/upload-transcribe-feature  # Return to main directory
 
 # Build chat-copilot image
-docker build -t chat-copilot-webapi:latest -f /home/rgann/chat-copilot/docker/webapi/Dockerfile /home/rgann/chat-copilot
+docker build -t chat-copilot-webapi:latest -f /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/Dockerfile /home/rgann/rag-widget-minikube-cluster/chat-copilot
 ```
 
 3. Verify that the images were successfully built:
@@ -422,6 +422,54 @@ gcloud pubsub subscriptions pull video-processing-requests-sub --limit=1 --auto-
    - **GCP Permission Errors**: Verify the service account has Pub/Sub and Cloud Storage permissions
    - **Image Size Issues**: The optimized image should be ~971MB, not 6+ GB
    - **Resource Limits**: Transcription requires 2-4GB RAM and temporary storage for video processing
+
+## Rebuilding PostgreSQL Database
+
+When database schema changes are made to `init.sql`, the PostgreSQL database must be rebuilt since init scripts only run on empty data directories.
+
+```bash
+# Delete existing PostgreSQL deployment and persistent storage
+kubectl delete -f kubernetes/postgres.yml
+
+# Clean up any orphaned persistent volumes
+kubectl get pv | grep postgres
+kubectl delete pv <any-released-postgres-volumes>
+
+# Rebuild PostgreSQL image with updated schema
+eval $(minikube docker-env)
+docker build -t rag-widget-postgres:latest -f database/Dockerfile database
+
+# Deploy fresh PostgreSQL with new schema
+kubectl apply -f kubernetes/postgres.yml
+kubectl rollout status deployment/postgres --timeout=300s
+
+# Verify init.sql ran successfully
+kubectl logs <postgres-pod-name> | grep "init.sql\|CREATE"
+
+# Verify new tables exist
+kubectl exec -it <postgres-pod-name> -- psql -U postgres -d youtube_rag -c "\dt"
+```
+
+## Docker Cleanup and Space Management
+
+Regular Docker cleanup is important when frequently rebuilding images, as each rebuild creates dangling images that consume disk space.
+
+```bash
+# Check Docker disk usage
+docker system df
+
+# View dangling images that can be removed
+docker images -f "dangling=true"
+
+# Remove dangling images
+docker image prune -f
+
+# Remove unused containers, networks, and build cache
+docker system prune -f
+
+# Complete cleanup - removes all unused resources (use with caution)
+docker system prune -a -f --volumes
+```
 
 ## Cleaning Up
 

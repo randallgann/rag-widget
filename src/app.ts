@@ -61,6 +61,9 @@ import ChatMessage from './db/models/ChatMessage';
 import SubscriptionPlan from './db/models/SubscriptionPlan';
 import TokenTransaction from './db/models/TokenTransaction';
 import PaymentIntent from './db/models/PaymentIntent';
+import Upload from './db/models/Upload';
+import Folder from './db/models/Folder';
+import Transcript from './db/models/Transcript';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -74,6 +77,9 @@ import webhookRoutes from './api/routes/webhookRoutes';
 import chatRoutes from './api/routes/chatRoutes';
 import billingRoutes from './api/routes/billingRoutes';
 import configRoutes from './api/routes/configRoutes';
+import uploadRoutes from './api/routes/uploadRoutes';
+import folderRoutes from './api/routes/folderRoutes';
+import libraryRoutes from './api/routes/libraryRoutes';
 
 
 const app: Application = express();
@@ -236,6 +242,9 @@ app.use('/api/webhooks', webhookRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/config', configRoutes);
+app.use('/api/uploads', uploadRoutes);
+app.use('/api/folders', folderRoutes);
+app.use('/api/library', libraryRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
@@ -259,7 +268,7 @@ app.get('*', (req: Request, res: Response, next: NextFunction) => {
 app.use(errorHandler);
 
 // Initialize model associations
-const models = { User, Channel, Video, Widget, ChatSession, ChatMessage };
+const models = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);

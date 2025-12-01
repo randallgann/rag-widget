@@ -3,6 +3,7 @@ import { BrowserRouter as Router, Route, Redirect, Switch } from 'react-router-d
 import { UserProfileResponse } from '@/types/api';
 import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
+import { UploadProvider } from '../contexts/UploadContext';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
 
@@ -648,27 +649,29 @@ const App: React.FC = () => {
       
       {/* Wrap the entire application with providers to ensure shared connections */}
       <VideoProcessingProvider>
-        {/* Add SignalRProvider with getAuthToken function */}
-        <SignalRProvider getAuthToken={async () => {
-          // Try to use the existing access token from state/ref
-          if (latestAccessToken.current) {
-            return latestAccessToken.current;
-          }
-          
-          // If no token, try to refresh
-          logger.debug('No token available for SignalR, refreshing');
-          const success = await refreshToken();
-          if (success && latestAccessToken.current) {
-            return latestAccessToken.current;
-          }
-          
-          // If refresh failed, try auth check as fallback
-          logger.debug('Token refresh failed, trying auth check');
-          await checkAuth();
-          
-          // Return whatever token we have now, might still be null
-          return latestAccessToken.current || '';
-        }}>
+        {/* Add UploadProvider with authenticated fetch */}
+        <UploadProvider authenticatedFetch={authenticatedFetch}>
+          {/* Add SignalRProvider with getAuthToken function */}
+          <SignalRProvider getAuthToken={async () => {
+            // Try to use the existing access token from state/ref
+            if (latestAccessToken.current) {
+              return latestAccessToken.current;
+            }
+            
+            // If no token, try to refresh
+            logger.debug('No token available for SignalR, refreshing');
+            const success = await refreshToken();
+            if (success && latestAccessToken.current) {
+              return latestAccessToken.current;
+            }
+            
+            // If refresh failed, try auth check as fallback
+            logger.debug('Token refresh failed, trying auth check');
+            await checkAuth();
+            
+            // Return whatever token we have now, might still be null
+            return latestAccessToken.current || '';
+          }}>
           <Switch>
             <GuestRoute exact path="/" component={HomePage} />
             <ProtectedRoute exact path="/dashboard" component={Dashboard} />
@@ -733,13 +736,40 @@ const App: React.FC = () => {
               );
             }} />
             
+            {/* Upload & Library Routes */}
+            <ProtectedRoute exact path="/upload" component={(props: any) => {
+              const UploadPage = React.lazy(() => import('./upload'));
+              return (
+                <React.Suspense fallback={<div>Loading upload page...</div>}>
+                  <UploadPage 
+                    {...props} 
+                    authenticatedFetch={authenticatedFetch} 
+                    user={authState.user} 
+                  />
+                </React.Suspense>
+              );
+            }} />
+            <ProtectedRoute exact path="/library" component={(props: any) => {
+              const LibraryPage = React.lazy(() => import('./library'));
+              return (
+                <React.Suspense fallback={<div>Loading library page...</div>}>
+                  <LibraryPage 
+                    {...props} 
+                    authenticatedFetch={authenticatedFetch} 
+                    user={authState.user} 
+                  />
+                </React.Suspense>
+              );
+            }} />
+            
             {/* Catch all route - useful for debugging */}
             <Route path="*" render={props => {
               logger.warn(`Accessed unknown route: ${props.location.pathname}`);
               return <Redirect to="/" />;
             }} />
           </Switch>
-        </SignalRProvider>
+          </SignalRProvider>
+        </UploadProvider>
       </VideoProcessingProvider>
     </Router>
   );
