@@ -397,7 +397,7 @@ export class TranscriptMemoryService extends EventEmitter {
    * Update video status in database
    */
   private async updateVideoStatus(
-    videoId: string, 
+    databaseId: string,
     status: 'processing' | 'completed' | 'failed',
     progress: number,
     stage?: string,
@@ -411,21 +411,37 @@ export class TranscriptMemoryService extends EventEmitter {
         processingError: error || null,
         processingLastUpdated: new Date()
       }, {
-        where: { id: videoId }
+        where: { id: databaseId }
       });
-      
-      logger.debug(`Updated video ${videoId} status: ${status} (${progress}%) - ${stage}`);
-      
+
+      logger.debug(`Updated video ${databaseId} status: ${status} (${progress}%) - ${stage}`);
+
+      // Fetch the video to get the youtubeId for the WebSocket event
+      // This ensures the frontend can match the update to tracked videos
+      let youtubeId: string | undefined;
+      try {
+        const video = await Video.findByPk(databaseId);
+        if (video) {
+          youtubeId = video.youtubeId;
+        }
+      } catch (fetchError: any) {
+        logger.warn(`Could not fetch video ${databaseId} for youtubeId: ${fetchError.message}`);
+      }
+
       // Emit status update event for WebSocket broadcasting
+      // Use youtubeId as videoId to match how videos are registered in the frontend
+      // This matches the format used by videoProcStatusSubscriber
       this.emit('statusUpdate', {
-        databaseId: videoId,
+        videoId: youtubeId,      // YouTube ID as primary lookup key
+        databaseId: databaseId,  // Database UUID
+        youtubeId: youtubeId,    // YouTube ID (redundant but explicit)
         processingStatus: status,
         processingProgress: progress,
         processingStage: stage || null,
         processingError: error || null,
         processingLastUpdated: new Date()
       });
-      
+
     } catch (updateError: any) {
       logger.error(`Error updating video status: ${updateError.message}`);
     }
