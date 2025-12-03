@@ -57,6 +57,7 @@ interface Config {
     pubsub: {
       videoProcessingTopic: string;
       videoProcessingStatusTopic: string;
+      videoProcessingStatusSubscription: string;
       videoProcessingResultsTopic: string;
       videoProcessingResultsSubscription: string;
     };
@@ -125,7 +126,8 @@ export const config: Config = {
     projectId: process.env.GCP_PROJECT_ID || 'rag-widget',
     pubsub: {
       videoProcessingTopic: process.env.GCP_PUBSUB_TOPIC || 'video-processing-queue',
-      videoProcessingStatusTopic: process.env.GCP_PUBSUB_STATUS_TOPIC || 'video-processing-status',
+      videoProcessingStatusTopic: process.env.GCP_PUBSUB_STATUS_TOPIC || 'video-processing-progress',
+      videoProcessingStatusSubscription: process.env.GCP_PUBSUB_STATUS_SUBSCRIPTION || 'video-processing-progress-sub',
       videoProcessingResultsTopic: process.env.GCP_PUBSUB_RESULTS_TOPIC || 'video-processing-results',
       videoProcessingResultsSubscription: process.env.GCP_PUBSUB_RESULTS_SUBSCRIPTION || 'video-processing-results-sub',
     },

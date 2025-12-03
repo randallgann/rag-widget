@@ -19,10 +19,16 @@ interface StatusMessage {
 
 /**
  * Service for subscribing to video processing status updates
+ *
+ * IMPORTANT: This service uses a pre-configured subscription from environment config.
+ * The subscription must exist in GCP Pub/Sub before starting this service.
+ *
+ * For dev environments, run: scripts/setup-gcp-dev-subscriptions.sh
+ * This creates separate subscriptions to avoid conflicts with production.
  */
 export class VideoProcStatusSubscriber extends EventEmitter {
   private pubSubClient: PubSub;
-  private statusTopic: string;
+  private subscriptionName: string;
   private subscription: Subscription;
   private isRunning: boolean = false;
 
@@ -31,15 +37,13 @@ export class VideoProcStatusSubscriber extends EventEmitter {
     this.pubSubClient = new PubSub({
       projectId: config.gcp.projectId,
     });
-    this.statusTopic = config.gcp.pubsub.videoProcessingStatusTopic;
-    
-    // Extract just the topic name without full path if it contains 'projects/'
-    const topicName = this.statusTopic.includes('projects/') 
-      ? this.statusTopic.split('/').pop() 
-      : this.statusTopic;
-    
-    // Create subscription with simple name
-    this.subscription = this.pubSubClient.subscription(`${topicName}-subscription`);
+
+    // Use subscription name from environment config
+    // This allows dev and prod to use different subscriptions
+    this.subscriptionName = config.gcp.pubsub.videoProcessingStatusSubscription;
+    this.subscription = this.pubSubClient.subscription(this.subscriptionName);
+
+    logger.info(`VideoProcStatusSubscriber initialized with subscription: ${this.subscriptionName}`);
   }
 
   /**
@@ -47,40 +51,27 @@ export class VideoProcStatusSubscriber extends EventEmitter {
    */
   async start() {
     if (this.isRunning) return;
-    
+
     try {
-      logger.info('Starting video processing status subscriber');
-      
-      // Ensure subscription exists
-      try {
-        const [exists] = await this.subscription.exists();
-        if (!exists) {
-          // Extract just the topic name without full path if it contains 'projects/'
-          const topicName = this.statusTopic.includes('projects/') 
-            ? this.statusTopic.split('/').pop() 
-            : this.statusTopic;
-            
-          logger.info(`Creating subscription ${topicName}-subscription`);
-          
-          // Get a reference to the topic using the full topic path
-          const topic = this.pubSubClient.topic(this.statusTopic);
-          
-          // Create subscription with simple name
-          [this.subscription] = await topic.createSubscription(`${topicName}-subscription`);
-        }
-      } catch (error) {
-        logger.error('Error checking/creating subscription:', error);
-        throw error;
+      logger.info(`Starting video processing status subscriber on subscription: ${this.subscriptionName}`);
+
+      // Verify subscription exists (but don't create it - it should be pre-configured)
+      const [exists] = await this.subscription.exists();
+      if (!exists) {
+        logger.error(`Subscription ${this.subscriptionName} does not exist in GCP Pub/Sub`);
+        logger.error('For dev environments, run: scripts/setup-gcp-dev-subscriptions.sh');
+        logger.error('For production, ensure the subscription is created during infrastructure setup');
+        throw new Error(`Subscription ${this.subscriptionName} not found`);
       }
-      
+
       // Set up message handler
       this.subscription.on('message', this.handleMessage.bind(this));
       this.subscription.on('error', (error) => {
         logger.error('Subscription error:', error);
       });
-      
+
       this.isRunning = true;
-      logger.info('Video processing status subscriber started successfully');
+      logger.info(`Video processing status subscriber started successfully on ${this.subscriptionName}`);
     } catch (error) {
       logger.error('Failed to start status subscriber:', error);
       throw error;

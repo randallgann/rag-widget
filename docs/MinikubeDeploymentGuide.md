@@ -53,13 +53,31 @@ First, set up the required GCP resources for the transcription service:
 
 ```bash
 cd /home/rgann/rag-widget
+
+# Step 1: Create base GCP resources (production topics, buckets, service account)
 bash scripts/setup-gcp-transcription-resources.sh
+
+# Step 2: Create DEVELOPMENT-specific topics and subscriptions
+bash scripts/setup-gcp-dev-subscriptions.sh
 ```
 
 This creates:
-- Pub/Sub topics and subscriptions for video processing
+- **Production** Pub/Sub topics: `video-processing-requests`, `video-processing-progress`, `video-processing-results`
+- **Development** Pub/Sub topics: `video-processing-requests-dev`, `video-processing-progress-dev`, `video-processing-results-dev`
+- Corresponding subscriptions for each environment
 - Cloud Storage buckets for transcripts and temporary files
 - Service account with proper IAM roles
+
+> **Dev vs Production Isolation**
+>
+> Development and production use **completely separate** Pub/Sub topics.
+> This ensures that actions in dev (processing videos, etc.) do NOT affect production,
+> and vice versa. Each environment has its own message queue.
+>
+> | Environment | Topics | Subscriptions |
+> |-------------|--------|---------------|
+> | Dev (Minikube) | `*-dev` | `*-dev-sub` |
+> | Production | No suffix | `*-sub` |
 
 ### 2. Configure Consolidated Secrets
 
@@ -208,6 +226,10 @@ minikube addons enable ingress
 
 2. **Apply the Kubernetes manifests for each component**:
 
+> **Important**: The `gcp-config-transcription.yml` file only contains a ConfigMap, NOT secrets.
+> All secrets (including `transcription-secrets` with the Replicate API token) are managed in
+> `kubernetes/dev/secrets-applied.yml`. Ensure secrets are applied first (from previous step).
+
 ```bash
 # Core services (secrets should already be applied from previous step)
 kubectl apply -f kubernetes/postgres.yml
@@ -218,7 +240,7 @@ kubectl apply -f kubernetes/frontend.yml
 kubectl apply -f kubernetes/chat-copilot-webapi.yml
 kubectl apply -f kubernetes/qdrant.yml
 
-# Transcription service
+# Transcription service (ConfigMap only - secrets are in secrets-applied.yml)
 kubectl apply -f kubernetes/gcp-config-transcription.yml
 kubectl apply -f kubernetes/youtube-video-transcriptor.yml
 
@@ -447,7 +469,13 @@ gcloud pubsub subscriptions pull video-processing-requests-sub --limit=1 --auto-
 ```
 
 6. **Common Issues**:
-   - **Missing Replicate Token**: Ensure the transcription-secrets secret contains a valid Replicate API token
+   - **Missing/Invalid Replicate Token**: Ensure `transcription-secrets` contains a valid Replicate API token.
+     This secret should come from `kubernetes/dev/secrets-applied.yml`, NOT from `gcp-config-transcription.yml`.
+     If you see 401 Unauthorized errors from Replicate, re-apply the secrets:
+     ```bash
+     kubectl apply -f kubernetes/dev/secrets-applied.yml
+     kubectl rollout restart deployment/youtube-video-transcriptor
+     ```
    - **GCP Permission Errors**: Verify the service account has Pub/Sub and Cloud Storage permissions
    - **Image Size Issues**: The optimized image should be ~971MB, not 6+ GB
    - **Resource Limits**: Transcription requires 2-4GB RAM and temporary storage for video processing

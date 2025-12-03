@@ -3,19 +3,23 @@ kind: ConfigMap
 metadata:
   name: gcp-config
 data:
-  # Existing configuration
+  # Core GCP settings
   GCP_PROJECT_ID: "rag-widget"
-  GCP_PUBSUB_TOPIC: "video-processing-requests"
+  GCP_PUBSUB_TOPIC: "video-processing-requests-dev"
   GCP_STORAGE_BUCKET: "rag-widget-transcription-outputs"
-  
-  # New transcription service configuration
-  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests"
-  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress"
-  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results"
-  
-  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-sub"
-  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-sub"
-  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-subscription"
+
+  # Transcription service configuration for LOCAL DEVELOPMENT (Minikube)
+  # DEVELOPMENT uses COMPLETELY SEPARATE topics (with -dev suffix) for isolation from production
+  # Messages published in dev will ONLY go to dev services, not production
+  # Run scripts/setup-gcp-dev-subscriptions.sh to create these topics and subscriptions
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests-dev"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress-dev"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results-dev"
+
+  # Development subscriptions (listening to dev topics)
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-dev-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-dev-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-dev-sub"
   
   TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-transcription-outputs"
   TRANSCRIPTION_TEMP_BUCKET: "rag-widget-audio-chunks"
@@ -29,16 +33,9 @@ data:
   # Model configuration
   DEFAULT_MODEL_TYPE: "openai"
   USE_WAV_FORMAT: "true"
----
-apiVersion: v1
-kind: Secret
-metadata:
-  name: transcription-secrets
-type: Opaque
-stringData:
-  # This will be populated with actual values during deployment
-  # Plain text values - Kubernetes will automatically base64-encode them
-  # IMPORTANT: Replace these placeholders with actual values before applying
-  transcription-sa-key.json: |
-    REPLACE_WITH_ACTUAL_SERVICE_ACCOUNT_JSON
-  replicate-api-token: REPLACE_WITH_ACTUAL_REPLICATE_TOKEN
+# NOTE: Secrets are NOT included here to avoid overwriting properly configured secrets.
+# Transcription secrets (replicate-api-token, GCP service account) are managed in:
+#   - kubernetes/dev/secrets-applied.yml (for development/Minikube)
+#   - kubernetes/production/secrets-template.yml (for production)
+# Apply secrets BEFORE applying this ConfigMap, or ensure this file is applied
+# BEFORE secrets-applied.yml if both are being applied in the same session.

@@ -1,4 +1,6 @@
 # GCP Configuration for Development Environment
+# IMPORTANT: Dev uses COMPLETELY SEPARATE Pub/Sub topics and subscriptions
+# Run scripts/setup-gcp-dev-subscriptions.sh to create the dev resources
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -6,17 +8,20 @@ metadata:
 data:
   # Core GCP settings
   GCP_PROJECT_ID: "rag-widget"
-  GCP_PUBSUB_TOPIC: "video-processing-requests"
+  GCP_PUBSUB_TOPIC: "video-processing-requests-dev"
   GCP_STORAGE_BUCKET: "rag-widget-transcription-outputs"
-  
+
   # Transcription service configuration
-  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests"
-  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress"
-  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results"
-  
-  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-sub"
-  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-sub"
-  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-sub"
+  # DEVELOPMENT uses separate topics (with -dev suffix) for complete isolation from production
+  # Messages published in dev will ONLY go to dev services, not production
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests-dev"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress-dev"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results-dev"
+
+  # Development subscriptions (listening to dev topics)
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-dev-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-dev-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-dev-sub"
   
   TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-transcription-outputs"
   TRANSCRIPTION_TEMP_BUCKET: "rag-widget-video-processing-temp"
