@@ -8,7 +8,8 @@ import {
   updateChannel,
   deleteChannel,
   getChannelStatus,
-  retryKernelCreation
+  retryKernelCreation,
+  refreshChannelVideos
 } from '../controllers/channelController';
 import { processChannelVideos } from '../controllers/videoController';
 
@@ -84,5 +85,12 @@ router.get('/:id/status', validateAuth0Token, requireAuth, getChannelStatus);
  * @access  Private
  */
 router.post('/:id/kernel/retry', validateAuth0Token, requireAuth, retryKernelCreation);
+
+/**
+ * @route   PUT /api/channels/:channelId/refresh
+ * @desc    Refresh channel to fetch new videos from YouTube
+ * @access  Private
+ */
+router.put('/:channelId/refresh', validateAuth0Token, requireAuth, refreshChannelVideos);
 
 export default router;

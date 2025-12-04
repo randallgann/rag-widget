@@ -1,15 +1,18 @@
 import Channel from '../../db/models/Channel';
 import Video, { VideoCreationAttributes } from '../../db/models/Video';
 import Widget from '../../db/models/Widget';
-import { 
-  fetchChannelVideos, 
+import {
+  fetchChannelVideos,
   fetchVideoDetails,
-  extractVideoIdsFromSearchResults 
+  fetchNewVideoIds,
+  extractVideoIdsFromSearchResults
 } from './videoFetcher';
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
 import { kernelService } from '../kernel/kernelService';
+import { config } from '../../config/environment';
 import { Op } from 'sequelize';
+import { AppError } from '../../api/middlewares/errorHandler';
 
 /**
  * Interface for channel details from YouTube API validation
@@ -618,6 +621,192 @@ export class ChannelService {
     } catch (error) {
       logger.error(`Error cleaning up Qdrant collections for channel ${channelId}`, error);
       // Don't throw - this is not critical for channel deletion
+    }
+  }
+
+  /**
+   * Refreshes a channel by fetching new videos from YouTube
+   * Only fetches videos published after the most recent video in our database
+   *
+   * @param channelId - Database ID of the channel
+   * @param userId - User ID for authorization
+   * @returns Object containing count of added videos and updated channel
+   */
+  async refreshChannelVideos(channelId: string, userId: string): Promise<{
+    added: number;
+    channel: Channel;
+    latestVideoDate: Date | null;
+  }> {
+    logger.info(`Starting channel refresh for channel ${channelId}`, { userId });
+
+    // 1. Get channel and verify ownership
+    const channel = await Channel.findOne({
+      where: { id: channelId, userId }
+    });
+
+    if (!channel) {
+      throw new AppError('Channel not found or access denied', 404);
+    }
+
+    // 2. Check if already refreshing
+    if (channel.isRefreshing) {
+      throw new AppError('Channel refresh already in progress', 409);
+    }
+
+    // 3. Rate limiting - prevent refresh within 5 minutes
+    const fiveMinutesAgo = new Date(Date.now() - 5 * 60 * 1000);
+    if (channel.lastVideoRefresh && channel.lastVideoRefresh > fiveMinutesAgo) {
+      const waitSeconds = Math.ceil(
+        (channel.lastVideoRefresh.getTime() + 5 * 60 * 1000 - Date.now()) / 1000
+      );
+      throw new AppError(`Please wait ${waitSeconds} seconds before refreshing again`, 429);
+    }
+
+    // 4. Set refreshing flag
+    await channel.update({ isRefreshing: true });
+
+    try {
+      // 5. Get the most recent video's publishedAt date
+      const latestVideo = await Video.findOne({
+        where: { channelId },
+        order: [['publishedAt', 'DESC']],
+        attributes: ['publishedAt']
+      });
+
+      const publishedAfter = latestVideo?.publishedAt || null;
+
+      logger.info(`Fetching videos published after ${publishedAfter?.toISOString() || 'beginning of time'}`, {
+        channelId,
+        channelName: channel.name
+      });
+
+      // 6. Get YouTube channel ID from config
+      const channelConfig = channel.config as { youtubeChannelId?: string; videoCount?: number };
+      const youtubeChannelId = channelConfig?.youtubeChannelId;
+
+      if (!youtubeChannelId) {
+        throw new AppError('Channel YouTube ID not configured', 400);
+      }
+
+      // 7. Get API key
+      const apiKey = config.youtube.apiKey;
+      if (!apiKey) {
+        throw new AppError('YouTube API key is not configured', 500);
+      }
+
+      // 8. Fetch new video IDs from YouTube
+      const newVideoIds = await fetchNewVideoIds(youtubeChannelId, apiKey, publishedAfter);
+
+      if (newVideoIds.length === 0) {
+        logger.info(`No new videos found for channel ${channel.name}`, { channelId });
+        await channel.update({
+          isRefreshing: false,
+          lastVideoRefresh: new Date()
+        });
+        return { added: 0, channel, latestVideoDate: publishedAfter };
+      }
+
+      logger.info(`Found ${newVideoIds.length} new videos for channel ${channel.name}`, { channelId });
+
+      // 9. Fetch video details
+      const videoDetails = await fetchVideoDetails(newVideoIds, apiKey);
+
+      if (!videoDetails || !videoDetails.items || videoDetails.items.length === 0) {
+        logger.warn(`Failed to fetch video details for ${newVideoIds.length} new videos`, { channelId });
+        await channel.update({
+          isRefreshing: false,
+          lastVideoRefresh: new Date()
+        });
+        return { added: 0, channel, latestVideoDate: publishedAfter };
+      }
+
+      // 10. Prepare video data for insertion
+      const videosToInsert = videoDetails.items.map(item => {
+        const durationSeconds = parseDuration(item.contentDetails.duration);
+
+        return {
+          youtubeId: item.id,
+          title: item.snippet.title,
+          channelId,
+          description: item.snippet.description,
+          thumbnailUrl: item.snippet.thumbnails?.default?.url || '',
+          status: 'active' as const,
+          processingStatus: 'pending' as const,
+          selectedForProcessing: false,
+          publishedAt: new Date(item.snippet.publishedAt),
+          duration: item.contentDetails.duration,
+          durationSeconds,
+          viewCount: parseInt(item.statistics?.viewCount || '0', 10) || 0,
+          likeCount: parseInt(item.statistics?.likeCount || '0', 10) || 0,
+          processingProgress: 0,
+          processingError: null
+        } as unknown as VideoCreationAttributes;
+      });
+
+      // 11. Bulk insert with upsert
+      try {
+        const createdVideos = await Video.bulkCreate(videosToInsert, {
+          updateOnDuplicate: [
+            'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
+            'viewCount', 'likeCount', 'publishedAt', 'updatedAt'
+          ]
+        });
+
+        logger.info(`Successfully added/updated ${createdVideos.length} videos for channel ${channel.name}`, {
+          channelId
+        });
+      } catch (dbError) {
+        logger.error(`Database error creating videos for channel ${channel.name}`, {
+          error: dbError instanceof Error ? dbError.message : String(dbError),
+          channelId
+        });
+
+        // Try individual inserts as fallback
+        let successCount = 0;
+        for (const video of videosToInsert) {
+          try {
+            await Video.upsert(video);
+            successCount++;
+          } catch (singleError) {
+            logger.error(`Failed to insert video ${video.youtubeId}`, {
+              error: singleError instanceof Error ? singleError.message : String(singleError)
+            });
+          }
+        }
+
+        if (successCount === 0) {
+          throw dbError;
+        }
+
+        logger.info(`Individually inserted ${successCount} out of ${videosToInsert.length} videos`);
+      }
+
+      // 12. Update channel metadata
+      const updatedChannel = await channel.update({
+        isRefreshing: false,
+        lastVideoRefresh: new Date(),
+        config: {
+          ...channelConfig,
+          videoCount: (channelConfig?.videoCount || 0) + videoDetails.items.length
+        }
+      });
+
+      logger.info(`Channel refresh completed for ${channel.name}`, {
+        channelId,
+        addedVideos: videoDetails.items.length
+      });
+
+      return {
+        added: videoDetails.items.length,
+        channel: updatedChannel,
+        latestVideoDate: new Date()
+      };
+
+    } catch (error) {
+      // Always reset the refreshing flag on error
+      await channel.update({ isRefreshing: false });
+      logger.error(`Error refreshing channel ${channelId}`, error);
+      throw error;
     }
   }
 }
