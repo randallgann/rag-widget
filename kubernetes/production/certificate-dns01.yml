@@ -1,0 +1,17 @@
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: llmexpert-tls
+  namespace: rag-widget
+spec:
+  secretName: llmexpert-tls
+  issuerRef:
+    name: letsencrypt-namecheap
+    kind: ClusterIssuer
+    group: cert-manager.io
+  dnsNames:
+    - llmexpert.io
+    - www.llmexpert.io
+  usages:
+    - digital signature
+    - key encipherment
