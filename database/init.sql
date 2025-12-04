@@ -54,6 +54,8 @@ CREATE TABLE IF NOT EXISTS channels (
     qdrant_collection_created_at TIMESTAMP WITH TIME ZONE,
     qdrant_collection_last_updated TIMESTAMP WITH TIME ZONE,
     retry_count INTEGER DEFAULT 0,
+    last_video_refresh TIMESTAMP WITH TIME ZONE,
+    is_refreshing BOOLEAN NOT NULL DEFAULT false,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

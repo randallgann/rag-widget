@@ -168,6 +168,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   const [sortField, setSortField] = useState<string>('publishedAt');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
+  const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
   const [hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
 
   // Get video processing status context
@@ -644,22 +645,44 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     }
   };
 
-  // Function to handle refreshing a channel
+  // Function to handle refreshing a channel (fetches new videos from YouTube)
   const handleRefreshChannel = async () => {
+    if (!channelId) return;
+
+    setIsRefreshing(true);
+    setRefreshMessage(null);
+
     try {
-      setIsRefreshing(true);
       logger.debug(`Refreshing channel ${channelId}`);
-      
-      // Refresh channel details and videos
-      await fetchChannelDetails();
-      
-      // Reset any stale processing states
+
+      const response = await authenticatedFetch(`/api/channels/${channelId}/refresh`, {
+        method: 'PUT'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Failed to refresh channel');
+      }
+
+      // Show success message
+      if (data.data.added > 0) {
+        setRefreshMessage(`Added ${data.data.added} new video${data.data.added === 1 ? '' : 's'}`);
+      } else {
+        setRefreshMessage('Channel is up to date');
+      }
+
+      // Clear stale processing states and refresh channel data
       clearStaleProcessingVideos();
-      
-      setIsRefreshing(false);
+      await fetchChannelDetails();
+
     } catch (error: any) {
       logger.error(`Error refreshing channel ${channelId}`, error);
+      setRefreshMessage(error.message || 'Failed to refresh channel');
+    } finally {
       setIsRefreshing(false);
+      // Clear message after 5 seconds
+      setTimeout(() => setRefreshMessage(null), 5000);
     }
   };
   
@@ -1136,6 +1159,33 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         </Navbar>
       }
     >
+      {/* Refresh Message */}
+      {refreshMessage && (
+        <div className={`mb-4 p-4 rounded-lg flex items-center justify-between ${
+          refreshMessage.includes('Added') || refreshMessage.includes('up to date')
+            ? 'bg-green-50 border border-green-200'
+            : 'bg-red-50 border border-red-200'
+        }`}>
+          <Text className={
+            refreshMessage.includes('Added') || refreshMessage.includes('up to date')
+              ? 'text-green-800'
+              : 'text-red-800'
+          }>
+            {refreshMessage}
+          </Text>
+          <button
+            onClick={() => setRefreshMessage(null)}
+            className={
+              refreshMessage.includes('Added') || refreshMessage.includes('up to date')
+                ? 'text-green-600 hover:text-green-800'
+                : 'text-red-600 hover:text-red-800'
+            }
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
       {/* Channel Header */}
       <div className="mb-6 flex flex-col md:flex-row items-start md:items-center gap-4">
         {channel.config?.thumbnailUrl && (

@@ -7,6 +7,7 @@ import { userService } from '../../services/userService';
 import Channel from '../../db/models/Channel';
 import Video from '../../db/models/Video';
 import { logger } from '../../config/logger';
+import { ChannelService } from '../../services/youtube/channelService';
 
 /**
  * Validates a YouTube channel by URL, ID, or handle
@@ -508,6 +509,74 @@ export const retryKernelCreation = async (req: Request, res: Response, next: Nex
     });
   } catch (error) {
     logger.error('Retry kernel creation error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Refresh a channel to fetch new videos from YouTube
+ * @route PUT /api/channels/:channelId/refresh
+ */
+export const refreshChannelVideos = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { channelId } = req.params;
+
+    if (!channelId) {
+      throw new AppError('Channel ID is required', 400);
+    }
+
+    logger.info(`Refresh channel request`, { channelId, userId: req.user.userId });
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Create channel service instance
+    const channelService = new ChannelService();
+
+    // Refresh the channel
+    const result = await channelService.refreshChannelVideos(channelId, user.id);
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        added: result.added,
+        channel: {
+          id: result.channel.id,
+          name: result.channel.name,
+          lastVideoRefresh: result.channel.lastVideoRefresh
+        }
+      },
+      message: result.added > 0
+        ? `Added ${result.added} new video${result.added === 1 ? '' : 's'}`
+        : 'Channel is up to date'
+    });
+  } catch (error: any) {
+    logger.error('Refresh channel error:', error);
+
+    // Handle specific error types with appropriate status codes
+    if (error instanceof AppError) {
+      return res.status(error.statusCode).json({
+        status: 'error',
+        message: error.message
+      });
+    }
+
+    // Handle YouTube API quota errors
+    if (error.message && error.message.includes('quota')) {
+      return res.status(429).json({
+        status: 'error',
+        message: 'YouTube API quota exceeded. Please try again tomorrow.'
+      });
+    }
+
     next(error);
   }
 };

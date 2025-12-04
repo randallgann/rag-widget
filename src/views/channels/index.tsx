@@ -117,6 +117,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
   const [error, setError] = useState<string | null>(null);
   const [isChannelModalOpen, setIsChannelModalOpen] = useState(false);
   const [deletingChannelId, setDeletingChannelId] = useState<string | null>(null);
+  const [refreshingChannelId, setRefreshingChannelId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
@@ -216,18 +217,39 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
 
   // Function to handle refreshing a channel
   const handleRefreshChannel = async (channelId: string) => {
+    setRefreshingChannelId(channelId);
+    setErrorMessage(null);
+    setSuccessMessage(null);
+
     try {
-      // Here you would implement the logic to refresh a channel
-      // This would typically involve fetching latest videos from YouTube
       logger.debug(`Refreshing channel ${channelId}`);
-      
-      // Placeholder for actual implementation
-      alert('Channel refresh functionality to be implemented');
-      
+
+      const response = await authenticatedFetch(`/api/channels/${channelId}/refresh`, {
+        method: 'PUT'
+      });
+
+      const data = await response.json();
+
+      if (!response.ok) {
+        throw new Error(data.message || 'Failed to refresh channel');
+      }
+
+      // Show success message
+      if (data.data.added > 0) {
+        setSuccessMessage(`Added ${data.data.added} new video${data.data.added === 1 ? '' : 's'}`);
+      } else {
+        setSuccessMessage('Channel is up to date');
+      }
+      setTimeout(() => setSuccessMessage(null), 5000);
+
       // After refreshing, fetch channels again to get updated data
       await fetchChannels();
-    } catch (error) {
+    } catch (error: any) {
       logger.error(`Error refreshing channel ${channelId}`, error);
+      setErrorMessage(error.message || 'Failed to refresh channel. Please try again.');
+      setTimeout(() => setErrorMessage(null), 5000);
+    } finally {
+      setRefreshingChannelId(null);
     }
   };
 
@@ -470,12 +492,13 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                           Details
                         </Button>
                       </Link>
-                      <Button 
+                      <Button
                         color="zinc"
                         onClick={() => handleRefreshChannel(channel.id)}
+                        disabled={refreshingChannelId === channel.id}
                       >
-                        <ArrowPathIcon className="w-4 h-4 mr-1" />
-                        Refresh
+                        <ArrowPathIcon className={`w-4 h-4 mr-1 ${refreshingChannelId === channel.id ? 'animate-spin' : ''}`} />
+                        {refreshingChannelId === channel.id ? 'Refreshing...' : 'Refresh'}
                       </Button>
                       <Button 
                         color="red"

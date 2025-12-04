@@ -18,16 +18,18 @@ export interface ChannelAttributes {
   qdrantCollectionCreatedAt: Date | null;
   qdrantCollectionLastUpdated: Date | null;
   retryCount: number;
+  lastVideoRefresh: Date | null;
+  isRefreshing: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface ChannelCreationAttributes extends Optional<ChannelAttributes, 
-  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 
+interface ChannelCreationAttributes extends Optional<ChannelAttributes,
+  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
-  'retryCount'
+  'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
 > {}
 
 class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implements ChannelAttributes {
@@ -46,6 +48,8 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public qdrantCollectionCreatedAt!: Date | null;
   public qdrantCollectionLastUpdated!: Date | null;
   public retryCount!: number;
+  public lastVideoRefresh!: Date | null;
+  public isRefreshing!: boolean;
   public createdAt!: Date;
   public updatedAt!: Date;
 
@@ -158,6 +162,17 @@ Channel.init(
       type: DataTypes.INTEGER,
       defaultValue: 0,
       field: 'retry_count'
+    },
+    lastVideoRefresh: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'last_video_refresh'
+    },
+    isRefreshing: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      field: 'is_refreshing'
     },
   },
   {

@@ -193,6 +193,83 @@ export function extractVideoId(url: string): string | null {
 }
 
 /**
+ * Fetches new video IDs for a YouTube channel published after a given date
+ * Used for incremental channel refresh to only fetch new videos
+ * @param channelId YouTube channel ID
+ * @param apiKey YouTube API key
+ * @param publishedAfter Date to fetch videos published after (optional - if null, fetches all)
+ * @param maxResults Maximum number of results to return per page (default 50)
+ * @param customFetch Optional fetch implementation
+ * @returns Array of new video IDs
+ */
+export async function fetchNewVideoIds(
+  channelId: string,
+  apiKey: string,
+  publishedAfter: Date | null,
+  maxResults = 50,
+  customFetch = fetch
+): Promise<string[]> {
+  try {
+    const videoIds: string[] = [];
+    let nextPageToken: string | undefined;
+
+    console.log(`Fetching new videos for channel ${channelId}${publishedAfter ? ` published after ${publishedAfter.toISOString()}` : ''}`);
+
+    do {
+      // Use search endpoint to get videos from the channel
+      const url = new URL(`${YOUTUBE_API_BASE_URL}/search`);
+      url.searchParams.append('part', 'snippet');
+      url.searchParams.append('channelId', channelId);
+      url.searchParams.append('type', 'video');
+      url.searchParams.append('maxResults', maxResults.toString());
+      url.searchParams.append('order', 'date'); // Sort by upload date (newest first)
+      url.searchParams.append('key', apiKey);
+
+      // Only add publishedAfter if we have a reference date
+      if (publishedAfter) {
+        url.searchParams.append('publishedAfter', publishedAfter.toISOString());
+      }
+
+      if (nextPageToken) {
+        url.searchParams.append('pageToken', nextPageToken);
+      }
+
+      const response = await customFetch(url.toString());
+      if (!response.ok) {
+        const errorText = await response.text();
+        console.error(`YouTube API error: ${response.status} ${response.statusText}`, errorText);
+        throw new Error(`Failed to fetch new videos: ${response.statusText}`);
+      }
+
+      const data: YouTubeSearchListResponse = await response.json();
+
+      console.log(`YouTube Search API (refresh) Response for channel ${channelId}:`, {
+        totalResults: data.pageInfo?.totalResults || 0,
+        resultsPerPage: data.pageInfo?.resultsPerPage || 0,
+        itemsReturned: data.items?.length || 0,
+        nextPageToken: data.nextPageToken || 'none'
+      });
+
+      // Extract video IDs from this page
+      const items = data.items || [];
+      for (const item of items) {
+        if (item.id?.videoId) {
+          videoIds.push(item.id.videoId);
+        }
+      }
+
+      nextPageToken = data.nextPageToken;
+    } while (nextPageToken);
+
+    console.log(`Found ${videoIds.length} new videos for channel ${channelId}`);
+    return videoIds;
+  } catch (error) {
+    console.error('Error fetching new video IDs:', error);
+    throw error;
+  }
+}
+
+/**
  * Process search results to extract video IDs
  * @param searchResults YouTube search results
  * @returns Array of video IDs
