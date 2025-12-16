@@ -207,6 +207,23 @@ Video.init(
     tableName: 'videos',
     timestamps: true,
     underscored: true, // This tells Sequelize to use snake_case for all fields
+    indexes: [
+      // Composite index for pagination queries (channel + published date)
+      {
+        name: 'idx_videos_channel_published',
+        fields: ['channel_id', 'published_at']
+      },
+      // Composite index for stats aggregation (channel + processing status)
+      {
+        name: 'idx_videos_channel_status',
+        fields: ['channel_id', 'processing_status']
+      },
+      // Index for search functionality (channel + title)
+      {
+        name: 'idx_videos_channel_title',
+        fields: ['channel_id', 'title']
+      }
+    ]
   }
 );
 

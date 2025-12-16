@@ -154,6 +154,23 @@ const getProxiedThumbnailUrl = (url: string): string => {
 // The VideoProcessingProvider has been moved to App.tsx
 // to prevent multiple WebSocket connections
 
+// Pagination state interface
+interface PaginationState {
+  page: number;
+  limit: number;
+  total: number;
+  totalPages: number;
+}
+
+// Video stats interface
+interface VideoStats {
+  total: number;
+  pending: number;
+  processing: number;
+  completed: number;
+  failed: number;
+}
+
 const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetch, user: initialUser }) => {
   const { channelId } = useParams<{ channelId: string }>();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
@@ -161,15 +178,32 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   const [videos, setVideos] = useState<VideoResponse[]>([]);
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(true);
+  const [videosLoading, setVideosLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(10);
+  const [pageSize, setPageSize] = useState(50);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearchTerm, setDebouncedSearchTerm] = useState('');
   const [sortField, setSortField] = useState<string>('publishedAt');
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
   const [hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
+  // Server-side pagination state
+  const [pagination, setPagination] = useState<PaginationState>({
+    page: 1,
+    limit: 50,
+    total: 0,
+    totalPages: 0
+  });
+  // Video stats from aggregation endpoint
+  const [videoStats, setVideoStats] = useState<VideoStats>({
+    total: 0,
+    pending: 0,
+    processing: 0,
+    completed: 0,
+    failed: 0
+  });
 
   // Get video processing status context
   const { processingVideos, registerProcessingVideo, clearStaleProcessingVideos, deselectCompletedVideos, removeVideoFromContext, onStatusChange } = useVideoProcessing();
@@ -194,6 +228,25 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   useEffect(() => {
     fetchChannelDetails();
   }, [channelId]);
+
+  // Debounce search term to avoid too many API calls
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearchTerm(searchTerm);
+      // Reset to page 1 when search changes
+      if (searchTerm !== debouncedSearchTerm) {
+        setCurrentPage(1);
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  // Fetch videos when pagination, sort, or search changes
+  useEffect(() => {
+    if (channelId) {
+      fetchVideos();
+    }
+  }, [channelId, currentPage, pageSize, sortField, sortDirection, debouncedSearchTerm]);
   
   // Set up status change listener to update the videos when a video completes
   useEffect(() => {
@@ -409,52 +462,107 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     }
   }, [videos, loading]);
 
-  // Fetch channel details and videos
+  // Fetch channel details (without videos - videos are fetched separately via pagination)
   const fetchChannelDetails = async () => {
     try {
       setLoading(true);
       logger.debug(`Fetching channel details for ID: ${channelId}`);
-      
-      const response = await authenticatedFetch(`/api/channels/${channelId}`);
-      
-      if (!response.ok) {
-        throw new Error(`Failed to fetch channel details: ${response.status} ${response.statusText}`);
+
+      // Fetch channel details and stats in parallel
+      const [channelResponse, statsResponse] = await Promise.all([
+        authenticatedFetch(`/api/channels/${channelId}`),
+        authenticatedFetch(`/api/channels/${channelId}/stats`)
+      ]);
+
+      if (!channelResponse.ok) {
+        throw new Error(`Failed to fetch channel details: ${channelResponse.status} ${channelResponse.statusText}`);
       }
-      
-      const data = await response.json();
-      logger.debug('Channel data received', data);
-      
-      if (data.status === 'success' && data.data.channel) {
-        setChannel(data.data.channel);
-        
-        // Extract videos from the channel data
-        if (data.data.channel.videos) {
-          setVideos(data.data.channel.videos);
-          
-          // Register processing videos in WebSocket context without polling
-          const processingVideos = data.data.channel.videos.filter(
-            (v: VideoResponse) => v.processingStatus === 'processing'
-          );
-          
-          if (processingVideos.length > 0) {
-            logger.debug(`Found ${processingVideos.length} videos with processing status, registering with WebSocket context...`);
-            // Don't call checkProcessingStatus here - let WebSocket handle updates
-            // Just clear any stale processing that might be leftover
-            clearStaleProcessingVideos();
-          } else {
-            // If no videos are processing, clear any stale processing states in the context
-            clearStaleProcessingVideos();
-          }
-        }
+
+      const channelData = await channelResponse.json();
+      logger.debug('Channel data received', channelData);
+
+      if (channelData.status === 'success' && channelData.data.channel) {
+        setChannel(channelData.data.channel);
       } else {
         throw new Error('Invalid channel data received');
       }
-      
+
+      // Process stats response
+      if (statsResponse.ok) {
+        const statsData = await statsResponse.json();
+        if (statsData.status === 'success' && statsData.data) {
+          setVideoStats({
+            total: statsData.data.total || 0,
+            pending: statsData.data.pending || 0,
+            processing: statsData.data.processing || 0,
+            completed: statsData.data.completed || 0,
+            failed: statsData.data.failed || 0
+          });
+        }
+      }
+
+      // Clear any stale processing states
+      clearStaleProcessingVideos();
+
       setLoading(false);
     } catch (error) {
       logger.error('Error fetching channel details', error);
       setError('Failed to load channel details. Please try again.');
       setLoading(false);
+    }
+  };
+
+  // Fetch paginated videos from server
+  const fetchVideos = async () => {
+    if (!channelId) return;
+
+    try {
+      setVideosLoading(true);
+      logger.debug(`Fetching videos for channel ${channelId} (page ${currentPage}, limit ${pageSize})`);
+
+      const params = new URLSearchParams({
+        page: currentPage.toString(),
+        limit: pageSize.toString(),
+        sort: sortField,
+        order: sortDirection.toUpperCase()
+      });
+
+      if (debouncedSearchTerm) {
+        params.append('search', debouncedSearchTerm);
+      }
+
+      const response = await authenticatedFetch(`/api/channels/${channelId}/videos?${params}`);
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch videos: ${response.status} ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      logger.debug(`Videos response: ${data.data?.videos?.length} videos, total: ${data.data?.pagination?.total}`);
+
+      if (data.status === 'success' && data.data) {
+        setVideos(data.data.videos || []);
+        setPagination(data.data.pagination || {
+          page: currentPage,
+          limit: pageSize,
+          total: 0,
+          totalPages: 0
+        });
+
+        // Register processing videos in WebSocket context
+        const processingVideosList = (data.data.videos || []).filter(
+          (v: VideoResponse) => v.processingStatus === 'processing'
+        );
+
+        if (processingVideosList.length > 0) {
+          logger.debug(`Found ${processingVideosList.length} videos with processing status`);
+        }
+      }
+
+      setVideosLoading(false);
+    } catch (error) {
+      logger.error('Error fetching videos', error);
+      setVideosLoading(false);
     }
   };
 
@@ -573,36 +681,36 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   // Function to handle selecting all videos on the current page
   const handleSelectAllOnPage = async (event: React.ChangeEvent<HTMLInputElement>) => {
     const isSelected = event.target.checked;
-    const videosOnPage = filteredVideos
-      .slice((currentPage - 1) * pageSize, currentPage * pageSize)
+    // With server-side pagination, `videos` already contains only the current page
+    const videosOnPage = videos
       // Exclude videos that are already processing
-      .filter(video => {
-        const isProcessing = video.processingStatus === 'processing' || 
+      .filter((video: VideoResponse) => {
+        const isProcessing = video.processingStatus === 'processing' ||
                             processingVideos[video.id]?.processingStatus === 'processing';
         return !isProcessing;
       });
-    
+
     if (videosOnPage.length === 0) {
       logger.debug('No selectable videos on this page (all are processing or page is empty)');
       return;
     }
-    
+
     try {
       // Optimistically update UI
       if (isSelected) {
         // Add all videos on current page
         const newSelected = new Set(selectedVideos);
-        videosOnPage.forEach(video => newSelected.add(video.id));
+        videosOnPage.forEach((video: VideoResponse) => newSelected.add(video.id));
         setSelectedVideos(newSelected);
       } else {
         // Remove all videos on current page
         const newSelected = new Set(selectedVideos);
-        videosOnPage.forEach(video => newSelected.delete(video.id));
+        videosOnPage.forEach((video: VideoResponse) => newSelected.delete(video.id));
         setSelectedVideos(newSelected);
       }
-      
+
       // Make API call to update selection status for all videos on this page
-      const videoIds = videosOnPage.map(video => video.id);
+      const videoIds = videosOnPage.map((video: VideoResponse) => video.id);
       const response = await authenticatedFetch('/api/videos/select-batch', {
         method: 'PUT',
         headers: {
@@ -613,20 +721,20 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           selectedForProcessing: isSelected
         })
       });
-      
+
       if (!response.ok) {
         throw new Error(`Failed to update batch selection: ${response.status} ${response.statusText}`);
       }
-      
+
       logger.debug(`Batch selection updated for ${videoIds.length} videos to ${isSelected}`);
     } catch (error: any) {
       logger.error('Error updating batch selection', error);
-      
+
       // Revert UI on error
       if (isSelected) {
         // Remove all videos on current page
         const newSelected = new Set(selectedVideos);
-        videosOnPage.forEach(video => {
+        videosOnPage.forEach((video: VideoResponse) => {
           if (video && video.id) {
             newSelected.delete(video.id);
           }
@@ -635,7 +743,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       } else {
         // Add all videos on current page
         const newSelected = new Set(selectedVideos);
-        videosOnPage.forEach(video => {
+        videosOnPage.forEach((video: VideoResponse) => {
           if (video && video.id) {
             newSelected.add(video.id);
           }
@@ -672,9 +780,10 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         setRefreshMessage('Channel is up to date');
       }
 
-      // Clear stale processing states and refresh channel data
+      // Clear stale processing states and refresh channel data and videos
       clearStaleProcessingVideos();
       await fetchChannelDetails();
+      await fetchVideos();
 
     } catch (error: any) {
       logger.error(`Error refreshing channel ${channelId}`, error);
@@ -1005,35 +1114,10 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     }
   };
 
-  // Filter and sort videos
-  const filteredVideos = videos.filter(video => {
-    if (!searchTerm) return true;
-    
-    // Search in title and description
-    return (
-      video.title?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      video.description?.toLowerCase().includes(searchTerm.toLowerCase())
-    );
-  }).sort((a, b) => {
-    // Handle sort field
-    let valA: any = a[sortField as keyof VideoResponse];
-    let valB: any = b[sortField as keyof VideoResponse];
-    
-    // Handle null or undefined values
-    if (valA === undefined || valA === null) valA = '';
-    if (valB === undefined || valB === null) valB = '';
-    
-    // Compare based on sort direction
-    if (sortDirection === 'asc') {
-      return valA > valB ? 1 : valA < valB ? -1 : 0;
-    } else {
-      return valA < valB ? 1 : valA > valB ? -1 : 0;
-    }
-  });
-
-  // Calculate pagination
-  const totalPages = Math.ceil(filteredVideos.length / pageSize);
-  const paginatedVideos = filteredVideos.slice((currentPage - 1) * pageSize, currentPage * pageSize);
+  // With server-side pagination, videos are already filtered/sorted by the API
+  // We just use them directly - no client-side filtering needed
+  const paginatedVideos = videos;
+  const totalPages = pagination.totalPages;
 
   // Get list of selectable videos (non-processing and non-completed) for the current page
   const selectableVideosOnPage = paginatedVideos.filter(video => {
@@ -1211,7 +1295,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
               </Badge>
             )}
             <Badge color="green">
-              Videos: {videos.length}
+              Videos: {videoStats.total}
             </Badge>
           </div>
         </div>
@@ -1266,37 +1350,37 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
               </Button>
             </DropdownButton>
             <DropdownMenu className="min-w-48" anchor="bottom start">
-              <DropdownItem onClick={() => { setSortField('publishedAt'); setSortDirection('desc'); }}>
+              <DropdownItem onClick={() => { setSortField('publishedAt'); setSortDirection('desc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'publishedAt' && sortDirection === 'desc' ? 'font-bold' : ''}>
                   Newest First
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('publishedAt'); setSortDirection('asc'); }}>
+              <DropdownItem onClick={() => { setSortField('publishedAt'); setSortDirection('asc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'publishedAt' && sortDirection === 'asc' ? 'font-bold' : ''}>
                   Oldest First
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('title'); setSortDirection('asc'); }}>
+              <DropdownItem onClick={() => { setSortField('title'); setSortDirection('asc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'title' && sortDirection === 'asc' ? 'font-bold' : ''}>
                   Title (A-Z)
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('title'); setSortDirection('desc'); }}>
+              <DropdownItem onClick={() => { setSortField('title'); setSortDirection('desc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'title' && sortDirection === 'desc' ? 'font-bold' : ''}>
                   Title (Z-A)
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('viewCount'); setSortDirection('desc'); }}>
+              <DropdownItem onClick={() => { setSortField('viewCount'); setSortDirection('desc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'viewCount' && sortDirection === 'desc' ? 'font-bold' : ''}>
                   Most Views
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('durationSeconds'); setSortDirection('desc'); }}>
+              <DropdownItem onClick={() => { setSortField('durationSeconds'); setSortDirection('desc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'durationSeconds' && sortDirection === 'desc' ? 'font-bold' : ''}>
                   Longest
                 </DropdownLabel>
               </DropdownItem>
-              <DropdownItem onClick={() => { setSortField('durationSeconds'); setSortDirection('asc'); }}>
+              <DropdownItem onClick={() => { setSortField('durationSeconds'); setSortDirection('asc'); setCurrentPage(1); }}>
                 <DropdownLabel className={sortField === 'durationSeconds' && sortDirection === 'asc' ? 'font-bold' : ''}>
                   Shortest
                 </DropdownLabel>
@@ -1503,11 +1587,11 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       )}
 
       {/* Pagination Controls */}
-      {totalPages > 1 && (
+      {pagination.totalPages > 1 && (
         <div className="mt-4 flex items-center justify-between">
           <div className="flex items-center">
             <Text color="subtle">
-              Showing {((currentPage - 1) * pageSize) + 1} to {Math.min(currentPage * pageSize, filteredVideos.length)} of {filteredVideos.length} videos
+              Showing {((pagination.page - 1) * pagination.limit) + 1} to {Math.min(pagination.page * pagination.limit, pagination.total)} of {pagination.total} videos
             </Text>
             <div className="ml-4">
               <Dropdown>
@@ -1538,7 +1622,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           <div className="flex items-center space-x-2">
             <Button
               color="zinc"
-              disabled={currentPage === 1}
+              disabled={currentPage === 1 || videosLoading}
               onClick={() => setCurrentPage(page => Math.max(1, page - 1))}
             >
               <ChevronLeftIcon className="h-4 w-4" />
@@ -1548,29 +1632,37 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
               <input
                 type="number"
                 min={1}
-                max={totalPages}
+                max={pagination.totalPages}
                 value={currentPage}
                 onChange={(e) => {
                   const page = parseInt(e.target.value);
-                  if (!isNaN(page) && page >= 1 && page <= totalPages) {
+                  if (!isNaN(page) && page >= 1 && page <= pagination.totalPages) {
                     setCurrentPage(page);
                   }
                 }}
                 className="w-12 text-center border border-gray-300 rounded-md p-1 dark:bg-zinc-800 dark:border-zinc-700"
+                disabled={videosLoading}
               />
               <Text color="subtle" className="mx-2">
-                of {totalPages}
+                of {pagination.totalPages}
               </Text>
             </div>
             <Button
               color="zinc"
-              disabled={currentPage === totalPages}
-              onClick={() => setCurrentPage(page => Math.min(totalPages, page + 1))}
+              disabled={currentPage === pagination.totalPages || videosLoading}
+              onClick={() => setCurrentPage(page => Math.min(pagination.totalPages, page + 1))}
             >
               Next
               <ChevronRightIcon className="h-4 w-4" />
             </Button>
           </div>
+        </div>
+      )}
+
+      {/* Loading indicator for video fetches */}
+      {videosLoading && (
+        <div className="mt-4 flex justify-center">
+          <Text color="subtle">Loading videos...</Text>
         </div>
       )}
     </SidebarLayout>

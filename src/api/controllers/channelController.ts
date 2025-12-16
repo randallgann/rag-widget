@@ -8,6 +8,7 @@ import Channel from '../../db/models/Channel';
 import Video from '../../db/models/Video';
 import { logger } from '../../config/logger';
 import { ChannelService } from '../../services/youtube/channelService';
+import { Op, Sequelize } from 'sequelize';
 
 /**
  * Validates a YouTube channel by URL, ID, or handle
@@ -87,39 +88,73 @@ export const getAllChannels = async (req: Request, res: Response, next: NextFunc
       throw new AppError('User not found', 404);
     }
     
-    // Get channels for this user with video counts
+    // Get channels for this user (without videos to fix performance with large channels)
     const channels = await Channel.findAll({
       where: { userId: user.id },
-      include: [
-        {
-          model: Video,
-          as: 'videos',
-          attributes: ['id', 'title', 'processingStatus', 'thumbnailUrl', 'youtubeId', 'status', 'publishedAt'],
-        }
-      ],
       order: [['createdAt', 'DESC']]
     });
-    
-    // Format the response
+
+    // Get video stats for all channels in a single efficient aggregation query
+    const channelIds = channels.map(c => c.id);
+
+    let videoStatsMap: Record<string, Record<string, number>> = {};
+
+    if (channelIds.length > 0) {
+      const statsResults = await Video.findAll({
+        where: { channelId: channelIds },
+        attributes: [
+          'channelId',
+          'processingStatus',
+          [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']
+        ],
+        group: ['channelId', 'processingStatus'],
+        raw: true
+      });
+
+      // Build stats map
+      statsResults.forEach((stat: any) => {
+        const channelId = stat.channelId;
+        const status = stat.processingStatus || 'pending';
+        const count = parseInt(stat.count, 10) || 0;
+
+        if (!videoStatsMap[channelId]) {
+          videoStatsMap[channelId] = {
+            total: 0,
+            pending: 0,
+            processing: 0,
+            completed: 0,
+            failed: 0
+          };
+        }
+
+        if (status in videoStatsMap[channelId]) {
+          videoStatsMap[channelId][status] = count;
+        }
+        videoStatsMap[channelId].total += count;
+      });
+    }
+
+    // Format the response with aggregated stats
     const formattedChannels = channels.map(channel => {
-      // Use type assertion to include the videos association
-      const channelJson = channel.toJSON() as (ReturnType<typeof channel.toJSON> & { videos?: VideoResponse[] });
-      const videos = channelJson.videos || [];
-      
-      // Count videos by processing status
-      const videoStats = {
-        total: videos.length,
-        processed: videos.filter((v: Pick<VideoResponse, 'processingStatus'>) => v.processingStatus === 'completed').length,
-        processing: videos.filter((v: Pick<VideoResponse, 'processingStatus'>) => v.processingStatus === 'processing').length,
-        pending: videos.filter((v: Pick<VideoResponse, 'processingStatus'>) => v.processingStatus === 'pending').length,
-        failed: videos.filter((v: Pick<VideoResponse, 'processingStatus'>) => v.processingStatus === 'failed').length
+      const channelJson = channel.toJSON();
+      const videoStats = videoStatsMap[channel.id] || {
+        total: 0,
+        pending: 0,
+        processing: 0,
+        completed: 0,
+        failed: 0
       };
-      
-      // Return channel with counts but without the full video objects
+
+      // Map 'completed' to 'processed' for frontend compatibility
       return {
         ...channelJson,
-        videoStats,
-        videos: undefined // Remove the full videos array to reduce payload size
+        videoStats: {
+          total: videoStats.total,
+          processed: videoStats.completed,
+          processing: videoStats.processing,
+          pending: videoStats.pending,
+          failed: videoStats.failed
+        }
       };
     });
     
@@ -246,18 +281,18 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
       throw new AppError('User not found', 404);
     }
     
-    // Find the channel
+    // Find the channel (without videos - use /api/channels/:channelId/videos for paginated videos)
     const channel = await Channel.findOne({
-      where: { 
+      where: {
         id,
         userId: user.id // Ensure the channel belongs to the user
       },
       attributes: [
-        'id', 
-        'name', 
-        'description', 
-        'userId', 
-        'config', 
+        'id',
+        'name',
+        'description',
+        'userId',
+        'config',
         'status',
         'kernelStatus',
         'kernelError',
@@ -270,30 +305,10 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
         'retryCount',
         'createdAt',
         'updatedAt'
-      ],
-      include: [
-        {
-          model: Video,
-          as: 'videos',
-          attributes: [
-            'id', 
-            'title', 
-            'description',
-            'thumbnailUrl', 
-            'youtubeId', 
-            'processingStatus', 
-            'publishedAt',
-            'duration',
-            'durationSeconds',
-            'viewCount',
-            'likeCount',
-            'status',
-            'selectedForProcessing',
-            'processingProgress'
-          ],
-          order: [['publishedAt', 'DESC']]
-        }
       ]
+      // NOTE: Videos are no longer included here to fix pagination bug with large channels.
+      // Use GET /api/channels/:channelId/videos for paginated video access.
+      // Use GET /api/channels/:channelId/stats for video statistics.
     });
     
     if (!channel) {
@@ -577,6 +592,192 @@ export const refreshChannelVideos = async (req: Request, res: Response, next: Ne
       });
     }
 
+    next(error);
+  }
+};
+
+/**
+ * Get paginated videos for a channel
+ * @route GET /api/channels/:channelId/videos
+ */
+export const getChannelVideos = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { channelId } = req.params;
+    const {
+      page = '1',
+      limit = '50',
+      search = '',
+      sort = 'publishedAt',
+      order = 'DESC'
+    } = req.query;
+
+    if (!channelId) {
+      throw new AppError('Channel ID is required', 400);
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Verify the channel belongs to the user
+    const channel = await Channel.findOne({
+      where: {
+        id: channelId,
+        userId: user.id
+      },
+      attributes: ['id']
+    });
+
+    if (!channel) {
+      throw new AppError('Channel not found', 404);
+    }
+
+    // Parse pagination parameters
+    const pageNum = Math.max(1, parseInt(page as string, 10) || 1);
+    const limitNum = Math.min(100, Math.max(1, parseInt(limit as string, 10) || 50));
+    const offset = (pageNum - 1) * limitNum;
+
+    // Build where clause
+    const whereClause: any = { channelId };
+    if (search) {
+      whereClause[Op.or] = [
+        { title: { [Op.iLike]: `%${search}%` } },
+        { description: { [Op.iLike]: `%${search}%` } }
+      ];
+    }
+
+    // Validate sort field to prevent SQL injection
+    const allowedSortFields = ['publishedAt', 'title', 'viewCount', 'durationSeconds', 'createdAt'];
+    const sortField = allowedSortFields.includes(sort as string) ? sort : 'publishedAt';
+    const sortOrder = (order as string).toUpperCase() === 'ASC' ? 'ASC' : 'DESC';
+
+    // Fetch paginated videos
+    const { rows: videos, count: total } = await Video.findAndCountAll({
+      where: whereClause,
+      limit: limitNum,
+      offset,
+      order: [[sortField as string, sortOrder]],
+      attributes: [
+        'id',
+        'youtubeId',
+        'title',
+        'description',
+        'thumbnailUrl',
+        'duration',
+        'durationSeconds',
+        'viewCount',
+        'likeCount',
+        'publishedAt',
+        'processingStatus',
+        'processingProgress',
+        'processingStage',
+        'processingError',
+        'processingLastUpdated',
+        'selectedForProcessing',
+        'status'
+      ]
+    });
+
+    logger.info(`Fetched ${videos.length} videos for channel ${channelId} (page ${pageNum}, total ${total})`);
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        videos,
+        pagination: {
+          page: pageNum,
+          limit: limitNum,
+          total,
+          totalPages: Math.ceil(total / limitNum)
+        }
+      }
+    });
+  } catch (error) {
+    logger.error('Get channel videos error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get video statistics for a channel using aggregation
+ * @route GET /api/channels/:channelId/stats
+ */
+export const getChannelStats = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { channelId } = req.params;
+
+    if (!channelId) {
+      throw new AppError('Channel ID is required', 400);
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Verify the channel belongs to the user
+    const channel = await Channel.findOne({
+      where: {
+        id: channelId,
+        userId: user.id
+      },
+      attributes: ['id']
+    });
+
+    if (!channel) {
+      throw new AppError('Channel not found', 404);
+    }
+
+    // Use aggregation query to get stats efficiently
+    const stats = await Video.findAll({
+      where: { channelId },
+      attributes: [
+        'processingStatus',
+        [Sequelize.fn('COUNT', Sequelize.col('id')), 'count']
+      ],
+      group: ['processingStatus'],
+      raw: true
+    });
+
+    // Transform to stats object
+    const videoStats: Record<string, number> = {
+      total: 0,
+      pending: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0
+    };
+
+    stats.forEach((stat: any) => {
+      const status = stat.processingStatus || 'pending';
+      const count = parseInt(stat.count, 10) || 0;
+      if (status in videoStats) {
+        videoStats[status] = count;
+      }
+      videoStats.total += count;
+    });
+
+    logger.info(`Fetched stats for channel ${channelId}: ${videoStats.total} total videos`);
+
+    return res.status(200).json({
+      status: 'success',
+      data: videoStats
+    });
+  } catch (error) {
+    logger.error('Get channel stats error:', error);
     next(error);
   }
 };
