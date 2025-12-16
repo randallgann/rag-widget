@@ -9,7 +9,9 @@ import {
   deleteChannel,
   getChannelStatus,
   retryKernelCreation,
-  refreshChannelVideos
+  refreshChannelVideos,
+  getChannelVideos,
+  getChannelStats
 } from '../controllers/channelController';
 import { processChannelVideos } from '../controllers/videoController';
 
@@ -92,5 +94,19 @@ router.post('/:id/kernel/retry', validateAuth0Token, requireAuth, retryKernelCre
  * @access  Private
  */
 router.put('/:channelId/refresh', validateAuth0Token, requireAuth, refreshChannelVideos);
+
+/**
+ * @route   GET /api/channels/:channelId/videos
+ * @desc    Get paginated videos for a channel
+ * @access  Private
+ */
+router.get('/:channelId/videos', validateAuth0Token, requireAuth, getChannelVideos);
+
+/**
+ * @route   GET /api/channels/:channelId/stats
+ * @desc    Get video statistics for a channel
+ * @access  Private
+ */
+router.get('/:channelId/stats', validateAuth0Token, requireAuth, getChannelStats);
 
 export default router;
