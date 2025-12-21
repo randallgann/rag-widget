@@ -32,7 +32,12 @@ import {
   KeyIcon,
   ClockIcon,
   CheckCircleIcon,
-  XCircleIcon
+  XCircleIcon,
+  CurrencyDollarIcon,
+  CreditCardIcon,
+  SparklesIcon as SparklesIconSolid,
+  GiftIcon,
+  ExclamationTriangleIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -358,6 +363,112 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
                   <Text color="subtle" className="text-sm">{user.isActive ? 'Active' : 'Inactive'}</Text>
                 </div>
               </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Token & Billing Status */}
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+          <Heading level={3} className="text-lg font-medium mb-4">Token & Billing Status</Heading>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="space-y-4">
+              <div className="flex items-center space-x-3">
+                <CurrencyDollarIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Paid Token Balance</Text>
+                  <Text color="subtle" className="text-sm font-mono">
+                    {(user.tokenBalance ?? 0).toLocaleString()} tokens
+                  </Text>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <GiftIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Trial Tokens Remaining</Text>
+                  <Text color="subtle" className="text-sm font-mono">
+                    {(user.trialTokensRemaining ?? 0).toLocaleString()} tokens
+                  </Text>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <SparklesIconSolid className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Total Available Tokens</Text>
+                  <Text className="text-sm font-mono font-semibold text-green-600 dark:text-green-400">
+                    {((user.tokenBalance ?? 0) + (user.trialTokensRemaining ?? 0)).toLocaleString()} tokens
+                  </Text>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-4">
+              <div className="flex items-center space-x-3">
+                <CheckCircleIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Subscription Status</Text>
+                  <Badge color={
+                    user.subscriptionStatus === 'active' ? 'green' :
+                    user.subscriptionStatus === 'trial' ? 'blue' :
+                    user.subscriptionStatus === 'expired' ? 'red' : 'zinc'
+                  }>
+                    {user.subscriptionStatus ?? 'unknown'}
+                  </Badge>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <ClockIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Trial Expires</Text>
+                  <div className="flex items-center space-x-2">
+                    <Text color="subtle" className="text-sm">
+                      {user.trialExpiresAt ? formatDate(user.trialExpiresAt) : 'N/A'}
+                    </Text>
+                    {user.trialExpiresAt && new Date(user.trialExpiresAt) < new Date() && (
+                      <Badge color="red" className="text-xs">
+                        <ExclamationTriangleIcon className="size-3 mr-1" />
+                        Expired
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-3">
+                <CreditCardIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Stripe Customer ID</Text>
+                  <Text color="subtle" className="text-sm font-mono">
+                    {user.stripeCustomerId || 'Not linked'}
+                  </Text>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Quick Stats Summary */}
+          <div className="mt-6 pt-4 border-t border-zinc-200 dark:border-zinc-700">
+            <div className="flex flex-wrap gap-4">
+              {(user.tokenBalance ?? 0) + (user.trialTokensRemaining ?? 0) < 100 && (
+                <Badge color="red" className="text-sm">
+                  <ExclamationTriangleIcon className="size-4 mr-1" />
+                  Low Balance - Consider purchasing more tokens
+                </Badge>
+              )}
+              {user.subscriptionStatus === 'trial' && user.trialExpiresAt && (
+                <Badge color="blue" className="text-sm">
+                  <GiftIcon className="size-4 mr-1" />
+                  Trial Period - {Math.max(0, Math.ceil((new Date(user.trialExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))} days remaining
+                </Badge>
+              )}
+              {user.subscriptionStatus === 'active' && (
+                <Badge color="green" className="text-sm">
+                  <CheckCircleIcon className="size-4 mr-1" />
+                  Active Subscription
+                </Badge>
+              )}
             </div>
           </div>
         </div>

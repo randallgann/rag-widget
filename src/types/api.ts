@@ -20,6 +20,12 @@ export interface UserProfileResponse {
     picture: string | null;
     isActive: boolean;
     createdAt: string;
+    // Token & Billing fields
+    stripeCustomerId: string | null;
+    tokenBalance: number;
+    subscriptionStatus: string;
+    trialTokensRemaining: number;
+    trialExpiresAt: string | null;
   };
 }
 
