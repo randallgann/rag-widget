@@ -26,6 +26,7 @@ type AuthenticatedFetch = (url: string, options?: RequestInit) => Promise<Respon
 // Define interfaces for request/response types
 interface KernelCreateRequest {
   contextId: string;
+  contextName?: string; // Human-readable name for the system description
   userId?: string; // Add userId field
   completionOptions?: {
     modelId?: string;
@@ -159,6 +160,7 @@ class KernelService {
     // Prepare request payload
     const payload: KernelCreateRequest = {
       contextId: channel.id,
+      contextName: channel.name, // Include the channel name for the system description
       userId: channel.userId, // Include the channel's userId
       completionOptions: {
         modelId: config.kernelApi?.defaultModel || 'gpt-4',
@@ -166,8 +168,8 @@ class KernelService {
       },
       enabledPlugins: ['YouTubePlugin']
     };
-    
-    logger.debug(`Creating kernel with userId ${channel.userId} and contextId ${channel.id}`);
+
+    logger.debug(`Creating kernel with userId ${channel.userId}, contextId ${channel.id}, contextName: ${channel.name}`);
     
     try {
       // Get auth token if not provided
@@ -234,16 +236,17 @@ class KernelService {
    * @returns The kernel info
    */
   async getKernelInfo(channelId: string, authToken?: string): Promise<KernelResponse | null> {
-    const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${channelId}`;
-    logger.debug(`Fetching kernel info for channel ${channelId} at: ${url}`);
-    
     try {
-      // Look up the channel to get its userId
+      // Look up the channel first to get its name for the system description
       const channel = await Channel.findByPk(channelId);
       if (!channel) {
         logger.error(`Channel not found: ${channelId}`);
         return null;
       }
+
+      const channelName = channel.name ? encodeURIComponent(channel.name) : '';
+      const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${channelId}${channelName ? `&contextName=${channelName}` : ''}`;
+      logger.debug(`Fetching kernel info for channel ${channelId} (${channel.name}) at: ${url}`);
       
       // Get auth token if not provided
       const token = authToken || await this.getAuthToken();

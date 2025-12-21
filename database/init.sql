@@ -247,7 +247,7 @@ CREATE TABLE IF NOT EXISTS token_transactions (
     transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant')),
     tokens INTEGER NOT NULL,
     description TEXT,
-    chat_session_id UUID REFERENCES chat_sessions(id),
+    chat_session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
     stripe_charge_id VARCHAR(255),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );

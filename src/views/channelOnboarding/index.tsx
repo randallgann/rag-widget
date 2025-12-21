@@ -595,12 +595,34 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
       case STEPS.PUBLIC_CHANNEL_LEGAL:
         return (
           <>
-              <DialogTitle>Legal Acknowledgment</DialogTitle>
+              <DialogTitle>Confirm Channel</DialogTitle>
               <DialogDescription>
-                Please review and acknowledge the following terms before proceeding.
+                Please verify this is the correct channel and acknowledge the terms below.
               </DialogDescription>
-            
+
             <div className="py-6">
+              {/* Channel Preview - Prominent confirmation */}
+              <div className="mb-6 rounded-lg border-2 border-blue-200 bg-blue-50 p-4 dark:border-blue-800 dark:bg-blue-900/20">
+                <Heading level={4} className="mb-3 text-blue-800 dark:text-blue-300">Channel to be added:</Heading>
+                <div className="flex items-center">
+                  <img
+                    src={selectedChannel?.imageUrl || '/api/placeholder/64/64'}
+                    alt={selectedChannel?.name}
+                    className="mr-4 h-16 w-16 rounded-full border-2 border-white shadow-sm"
+                  />
+                  <div>
+                    <Heading level={3} className="mb-1">{selectedChannel?.name}</Heading>
+                    <div className="flex text-sm text-zinc-600 dark:text-zinc-400">
+                      <span className="mr-4">{selectedChannel?.subscriberCount} subscribers</span>
+                      <span>{selectedChannel?.videoCount} videos</span>
+                    </div>
+                  </div>
+                </div>
+                <div className="mt-3 text-sm text-blue-700 dark:text-blue-400">
+                  <strong>Not the right channel?</strong> Go back and try a different URL or handle.
+                </div>
+              </div>
+
               <div className="max-h-64 overflow-y-auto rounded-lg border border-zinc-200 bg-zinc-50 p-4 dark:border-zinc-700 dark:bg-zinc-800">
                 <Heading level={4} className="mb-2">Terms for Using Public YouTube Content</Heading>
                 
