@@ -481,22 +481,53 @@ export const getUserProfile = async (req: Request, res: Response, next: NextFunc
   try {
     // User ID should be attached by validateAuth0Token middleware
     const userId = req.user!.userId;
-    
-    // Fetch user profile from Auth0
+
+    // Fetch user profile from database
     const userProfile = await auth0Service.getUserProfile(userId);
-    
+
+    if (!userProfile) {
+      logger.warn('User profile not found:', { userId: userId.substring(0, 6) + '...' });
+      return res.status(404).json({
+        status: 'error',
+        error: { message: 'User profile not found' }
+      });
+    }
+
+    // Manually extract user data to ensure proper serialization
+    // This works regardless of whether we have a Sequelize model or plain object
+    const userData = {
+      id: userProfile.id,
+      auth0Id: userProfile.auth0Id,
+      email: userProfile.email,
+      name: userProfile.name,
+      role: userProfile.role,
+      lastLogin: userProfile.lastLogin,
+      preferences: userProfile.preferences,
+      picture: userProfile.picture,
+      isActive: userProfile.isActive,
+      createdAt: userProfile.createdAt,
+      // Token & Billing fields
+      stripeCustomerId: userProfile.stripeCustomerId,
+      tokenBalance: userProfile.tokenBalance,
+      subscriptionStatus: userProfile.subscriptionStatus,
+      trialTokensRemaining: userProfile.trialTokensRemaining,
+      trialExpiresAt: userProfile.trialExpiresAt
+    };
+
     // Log the profile structure for debugging
     logger.debug('User profile fetched:', {
       userId: userId.substring(0, 6) + '...',
-      hasProfile: !!userProfile,
-      profileKeys: userProfile ? Object.keys(userProfile) : []
+      hasProfile: true,
+      tokenBalance: userData.tokenBalance,
+      trialTokensRemaining: userData.trialTokensRemaining,
+      subscriptionStatus: userData.subscriptionStatus
     });
-    
+
     // Ensure we return a consistent format
     res.json({
       status: 'success',
       data: {
-        user: userProfile
+        user: userData
       }
     });
   } catch (error) {
