@@ -105,3 +105,42 @@ export interface DashboardStatsResponse {
     details: string;
   }[];
 }
+
+// LLM Model Types
+export interface AvailableModel {
+  id: string;
+  provider: string;
+  modelId: string;
+  displayName: string;
+  description: string;
+  maxContextTokens: number;
+  maxOutputTokens: number;
+  supportsVision: boolean;
+  costTier: 'low' | 'medium' | 'high';
+  requiresEndpoint: boolean;
+}
+
+export interface SelectedModelResponse {
+  contextId: string;
+  selectedModelId: string | null;
+  model: AvailableModel | null;
+  isDefault: boolean;
+}
+
+export interface UpdateSelectedModelRequest {
+  contextId?: string;
+  modelId: string;
+}
+
+export interface UpdateSelectedModelResponse {
+  success: boolean;
+  selectedModelId: string;
+  completionOptions: {
+    provider: string;
+    modelId: string;
+    endpoint: string;
+    temperature: number;
+    maxTokens: number;
+  };
+  contextId: string;
+}

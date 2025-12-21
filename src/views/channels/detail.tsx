@@ -6,6 +6,7 @@ import { VideoProcessingStatus } from '../../components/video-processing-status'
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
+import { ModelSelector } from '../../components/model-selector';
 import { 
   Sidebar, 
   SidebarHeader, 
@@ -1319,10 +1320,20 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
 
       {/* System Description Settings */}
       <div className="mb-6">
-        <SystemDescriptionSettings 
+        <SystemDescriptionSettings
           contextId={channelId!}
           authenticatedFetch={authenticatedFetch}
           onUpdate={setHasCustomSystemDescription}
+          userId={user?.id}
+          userName={user?.email}
+        />
+      </div>
+
+      {/* AI Model Selection */}
+      <div className="mb-6">
+        <ModelSelector
+          contextId={channelId!}
+          authenticatedFetch={authenticatedFetch}
           userId={user?.id}
           userName={user?.email}
         />

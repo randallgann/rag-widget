@@ -1,8 +1,118 @@
-import { YouTubeSearchListResponse, YouTubeVideoListResponse } from './types';
+import { YouTubeSearchListResponse, YouTubeVideoListResponse, YouTubePlaylistItemsResponse } from './types';
 import fetch from 'node-fetch';
 
 // Default API URL if not provided
 const YOUTUBE_API_BASE_URL = 'https://www.googleapis.com/youtube/v3';
+
+/**
+ * Derives the uploads playlist ID from a YouTube channel ID.
+ * YouTube channels have an "uploads" playlist that contains all their public videos.
+ * The uploads playlist ID is the channel ID with "UC" replaced by "UU".
+ *
+ * @param channelId YouTube channel ID (starts with "UC")
+ * @returns The uploads playlist ID (starts with "UU")
+ */
+export function getUploadsPlaylistId(channelId: string): string {
+  if (!channelId.startsWith('UC')) {
+    console.warn(`[DEBUG] Channel ID "${channelId}" does not start with "UC" - may not be a standard channel ID`);
+    // Still try the conversion in case it works
+  }
+  return 'UU' + channelId.substring(2);
+}
+
+/**
+ * Fetches videos from a YouTube channel's uploads playlist.
+ * This method is more reliable than the Search API for getting ALL videos from a channel,
+ * as the Search API only returns publicly indexed/searchable videos.
+ *
+ * @param playlistId YouTube playlist ID (use getUploadsPlaylistId to derive from channel ID)
+ * @param apiKey YouTube API key
+ * @param maxResults Maximum number of results per page (default 50, max 50)
+ * @param pageToken Token for pagination
+ * @param customFetch Optional fetch implementation
+ * @returns Playlist items response or null if error
+ */
+export async function fetchPlaylistVideos(
+  playlistId: string,
+  apiKey: string,
+  maxResults = 50,
+  pageToken?: string,
+  customFetch = fetch
+): Promise<YouTubePlaylistItemsResponse | null> {
+  try {
+    const url = new URL(`${YOUTUBE_API_BASE_URL}/playlistItems`);
+    url.searchParams.append('part', 'snippet,contentDetails');
+    url.searchParams.append('playlistId', playlistId);
+    url.searchParams.append('maxResults', maxResults.toString());
+    url.searchParams.append('key', apiKey);
+
+    if (pageToken) {
+      url.searchParams.append('pageToken', pageToken);
+    }
+
+    // DEBUG: Log the request (without API key)
+    const debugUrl = new URL(url.toString());
+    debugUrl.searchParams.delete('key');
+    console.log(`[DEBUG] YouTube PlaylistItems API Request:`, {
+      url: debugUrl.toString(),
+      playlistId,
+      maxResults,
+      pageToken: pageToken || 'INITIAL_REQUEST'
+    });
+
+    const response = await customFetch(url.toString());
+
+    console.log(`[DEBUG] YouTube PlaylistItems API Response Status: ${response.status} ${response.statusText}`);
+
+    if (!response.ok) {
+      const errorBody = await response.text();
+      console.error(`[DEBUG] YouTube PlaylistItems API Error Body:`, errorBody);
+      throw new Error(`Failed to fetch playlist videos: ${response.statusText}`);
+    }
+
+    const data: YouTubePlaylistItemsResponse = await response.json();
+
+    // DEBUG: Log response details
+    console.log(`[DEBUG] YouTube PlaylistItems API Response for playlist ${playlistId}:`, {
+      totalResults: data.pageInfo?.totalResults || 0,
+      resultsPerPage: data.pageInfo?.resultsPerPage || 0,
+      itemsReturned: data.items?.length || 0,
+      hasNextPageToken: !!data.nextPageToken,
+      nextPageToken: data.nextPageToken ? `${data.nextPageToken.substring(0, 20)}...` : 'none',
+      firstVideoSample: data.items?.[0] ? {
+        videoId: data.items[0].contentDetails.videoId,
+        title: data.items[0].snippet.title?.substring(0, 50),
+        publishedAt: data.items[0].contentDetails.videoPublishedAt
+      } : 'NO_VIDEOS_FOUND',
+      lastVideoSample: data.items?.[data.items.length - 1] ? {
+        videoId: data.items[data.items.length - 1].contentDetails.videoId,
+        title: data.items[data.items.length - 1].snippet.title?.substring(0, 50),
+        publishedAt: data.items[data.items.length - 1].contentDetails.videoPublishedAt
+      } : 'N/A'
+    });
+
+    return data;
+  } catch (error) {
+    console.error('[DEBUG] Error fetching playlist videos:', error);
+    return null;
+  }
+}
+
+/**
+ * Extracts video IDs from playlist items response
+ * @param playlistResponse YouTube playlist items response
+ * @returns Array of video IDs
+ */
+export function extractVideoIdsFromPlaylistItems(playlistResponse: YouTubePlaylistItemsResponse): string[] {
+  console.log('[DEBUG] Extracting video IDs from playlist items');
+  if (!playlistResponse || !playlistResponse.items || playlistResponse.items.length === 0) {
+    return [];
+  }
+
+  return playlistResponse.items
+    .filter(item => item.contentDetails?.videoId)
+    .map(item => item.contentDetails.videoId);
+}
 
 /**
  * Fetches videos from a YouTube channel
@@ -29,36 +139,62 @@ export async function fetchChannelVideos(
     url.searchParams.append('maxResults', maxResults.toString());
     url.searchParams.append('order', 'date'); // Sort by upload date (newest first)
     url.searchParams.append('key', apiKey);
-    
+
     if (pageToken) {
       url.searchParams.append('pageToken', pageToken);
     }
 
+    // DEBUG: Log the full request URL (without API key)
+    const debugUrl = new URL(url.toString());
+    debugUrl.searchParams.delete('key');
+    console.log(`[DEBUG] YouTube Search API Request:`, {
+      url: debugUrl.toString(),
+      channelId,
+      maxResults,
+      pageToken: pageToken || 'INITIAL_REQUEST'
+    });
+
     const response = await customFetch(url.toString());
+
+    // DEBUG: Log response status
+    console.log(`[DEBUG] YouTube Search API Response Status: ${response.status} ${response.statusText}`);
+
     if (!response.ok) {
+      const errorBody = await response.text();
+      console.error(`[DEBUG] YouTube Search API Error Body:`, errorBody);
       throw new Error(`Failed to fetch channel videos: ${response.statusText}`);
     }
 
     const data: YouTubeSearchListResponse = await response.json();
-    
-    // Debug logging for YouTube Search API response
-    console.log(`YouTube Search API Response for channel ${channelId}:`, {
+
+    // DEBUG: Comprehensive logging for YouTube Search API response
+    console.log(`[DEBUG] YouTube Search API Response for channel ${channelId}:`, {
       totalResults: data.pageInfo?.totalResults || 0,
       resultsPerPage: data.pageInfo?.resultsPerPage || 0,
       itemsReturned: data.items?.length || 0,
-      nextPageToken: data.nextPageToken || 'none',
+      hasNextPageToken: !!data.nextPageToken,
+      nextPageToken: data.nextPageToken ? `${data.nextPageToken.substring(0, 20)}...` : 'none',
       firstVideoSample: data.items?.[0] ? {
         videoId: data.items[0].id.videoId,
-        title: data.items[0].snippet.title,
+        title: data.items[0].snippet.title?.substring(0, 50),
         channelId: data.items[0].snippet.channelId,
-        channelTitle: data.items[0].snippet.channelTitle,
         publishedAt: data.items[0].snippet.publishedAt
-      } : 'no videos found'
+      } : 'NO_VIDEOS_FOUND',
+      lastVideoSample: data.items?.[data.items.length - 1] ? {
+        videoId: data.items[data.items.length - 1].id.videoId,
+        title: data.items[data.items.length - 1].snippet.title?.substring(0, 50),
+        publishedAt: data.items[data.items.length - 1].snippet.publishedAt
+      } : 'N/A'
     });
-    
+
+    // DEBUG: Critical check - compare totalResults with items returned
+    if (data.pageInfo?.totalResults && data.pageInfo.totalResults > (data.items?.length || 0) && !data.nextPageToken) {
+      console.warn(`[DEBUG] WARNING: YouTube says there are ${data.pageInfo.totalResults} total results, but only returned ${data.items?.length || 0} items with NO nextPageToken!`);
+    }
+
     return data;
   } catch (error) {
-    console.error('Error fetching channel videos:', error);
+    console.error('[DEBUG] Error fetching channel videos:', error);
     return null;
   }
 }

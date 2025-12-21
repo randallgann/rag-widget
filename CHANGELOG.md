@@ -10,6 +10,27 @@ Each entry should include:
 
 ## Changes
 
+### 2025-12-16 (YouTube Channel Video Fetching Bug Fix - PENDING DEPLOYMENT)
+- **Bug**: Adding YouTube channels (e.g., Stanford Online with 2864 videos) only showed 4-6 videos
+- **Root Cause**: YouTube Search API only returns publicly indexed/searchable videos, not all channel videos
+- **Investigation**: Added comprehensive debug logging to trace video fetching pipeline
+- **Diagnosis**: Search API returned `totalResults: 6` while channel statistics showed 2864 videos
+- **Solution**: Switched from YouTube Search API to PlaylistItems API using channel's uploads playlist
+  - Uploads playlist ID = channel ID with "UC" replaced by "UU"
+  - PlaylistItems API returns ALL public videos in the channel
+- **Files Modified**:
+  - `src/services/youtube/types.ts` - Added `YouTubePlaylistItem` and `YouTubePlaylistItemsResponse` types
+  - `src/services/youtube/videoFetcher.ts` - Added `fetchPlaylistVideos()`, `getUploadsPlaylistId()`, `extractVideoIdsFromPlaylistItems()`
+  - `src/services/youtube/channelService.ts` - Updated `fetchAllVideoIdsForChannel()` to use PlaylistItems API
+- **Verified**: Tested PlaylistItems API directly - returns correct `totalResults: 2864` with pagination
+- **Status**: Code changes complete and build passes. **NEXT STEPS: Deploy to minikube and test**
+- **Deploy Commands**:
+  ```bash
+  eval $(minikube -p minikube docker-env)
+  docker build -t rag-widget-api-service:latest --build-arg PORT=3001 --build-arg APP_TYPE=api-service -f Dockerfile .
+  kubectl rollout restart deployment/api-service
+  ```
+
 ### 2025-08-19 (Folder Dialog Auto-Opening and UI Update Issues - IN PROGRESS)
 - **Fixed**: "Create New Folder" dialog auto-opening on library page load
 - **Root Cause**: Dialog condition `createDialogParent !== null` was always `true` because state was initialized to `undefined`

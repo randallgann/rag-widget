@@ -5,7 +5,10 @@ import {
   fetchChannelVideos,
   fetchVideoDetails,
   fetchNewVideoIds,
-  extractVideoIdsFromSearchResults
+  extractVideoIdsFromSearchResults,
+  fetchPlaylistVideos,
+  getUploadsPlaylistId,
+  extractVideoIdsFromPlaylistItems
 } from './videoFetcher';
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
@@ -45,8 +48,12 @@ export class ChannelService {
     apiKey: string
   ) {
     try {
-      logger.info(`Creating channel with metadata: ${channelDetails.name}`, { userId });
-      
+      logger.info(`[DEBUG] ========== CREATE CHANNEL WITH METADATA ==========`);
+      logger.info(`[DEBUG] Channel Name: ${channelDetails.name}`);
+      logger.info(`[DEBUG] YouTube Channel ID: ${channelDetails.id}`);
+      logger.info(`[DEBUG] YouTube reported videoCount: ${channelDetails.videoCount}`);
+      logger.info(`[DEBUG] User ID: ${userId}`);
+
       // Create the channel in the database
       const channel = await Channel.create({
         name: channelDetails.name,
@@ -63,23 +70,36 @@ export class ChannelService {
         },
         status: 'active',
       });
-      
+
+      logger.info(`[DEBUG] Channel record created with DB ID: ${channel.id}`);
+
       // Fetch all videos for the channel
+      logger.info(`[DEBUG] Calling fetchAllVideoIdsForChannel for YouTube channel: ${channelDetails.id}`);
       const allVideoIds = await this.fetchAllVideoIdsForChannel(channelDetails.id, apiKey);
-      
+
+      logger.info(`[DEBUG] fetchAllVideoIdsForChannel returned ${allVideoIds.length} video IDs`);
+
       if (allVideoIds.length === 0) {
-        logger.info(`No videos found for channel ${channelDetails.name}`);
+        logger.warn(`[DEBUG] No videos found for channel ${channelDetails.name} - this is unexpected if videoCount > 0`);
         await this.updateChannelMetadataTimestamp(channel.id);
         return channel;
       }
-      
-      logger.info(`Found ${allVideoIds.length} videos for channel ${channelDetails.name}. Fetching details...`);
+
+      logger.info(`[DEBUG] Found ${allVideoIds.length} videos for channel ${channelDetails.name}. Fetching details...`);
+      logger.info(`[DEBUG] Comparison: YouTube reported ${channelDetails.videoCount} videos, we found ${allVideoIds.length} video IDs`);
       
       // Fetch detailed information for all videos in batches (max 50 per request)
+      logger.info(`[DEBUG] Calling fetchVideoDetails for ${allVideoIds.length} video IDs`);
       const videoDetails = await fetchVideoDetails(allVideoIds, apiKey);
-      
+
+      logger.info(`[DEBUG] fetchVideoDetails returned:`, {
+        hasResponse: !!videoDetails,
+        hasItems: !!(videoDetails?.items),
+        itemsCount: videoDetails?.items?.length || 0
+      });
+
       if (!videoDetails || !videoDetails.items || videoDetails.items.length === 0) {
-        logger.warn(`Failed to fetch video details for channel ${channelDetails.name} despite finding ${allVideoIds.length} video IDs`);
+        logger.warn(`[DEBUG] Failed to fetch video details for channel ${channelDetails.name} despite finding ${allVideoIds.length} video IDs`);
         
         // Store basic video records even without details
         if (allVideoIds.length > 0) {
@@ -146,11 +166,14 @@ export class ChannelService {
         return channel;
       }
       
-      logger.info(`Successfully fetched details for ${videoDetails.items.length} out of ${allVideoIds.length} videos`);
-      
-      
+      logger.info(`[DEBUG] Successfully fetched details for ${videoDetails.items.length} out of ${allVideoIds.length} videos`);
+
+      if (videoDetails.items.length !== allVideoIds.length) {
+        logger.warn(`[DEBUG] DISCREPANCY: Got details for ${videoDetails.items.length} videos but had ${allVideoIds.length} video IDs`);
+      }
+
       // Prepare video data for database insertion
-      logger.info(`Processing ${videoDetails.items.length} videos for database insertion`, {
+      logger.info(`[DEBUG] Preparing ${videoDetails.items.length} videos for database insertion`, {
         channelId: channel.id,
         channelName: channelDetails.name
       });
@@ -211,13 +234,26 @@ export class ChannelService {
         }
       });
       
-      logger.info(`Attempting to create ${videosToCreate.length} video records in database`, {
+      logger.info(`[DEBUG] ========== DATABASE INSERTION ==========`);
+      logger.info(`[DEBUG] Attempting to create ${videosToCreate.length} video records in database`, {
         channelId: channel.id,
         channelName: channelDetails.name
       });
-      
+
+      // Log sample of videosToCreate to ensure data is correct
+      if (videosToCreate.length > 0) {
+        logger.info(`[DEBUG] Sample videosToCreate[0]:`, {
+          youtubeId: videosToCreate[0].youtubeId,
+          title: videosToCreate[0].title?.substring(0, 50),
+          channelId: videosToCreate[0].channelId,
+          status: videosToCreate[0].status,
+          processingStatus: videosToCreate[0].processingStatus
+        });
+      }
+
       try {
         // First check if any of these videos already exist
+        logger.info(`[DEBUG] Checking for existing videos in database...`);
         const existingYoutubeIds = await Video.findAll({
           where: {
             youtubeId: videosToCreate.map(v => v.youtubeId),
@@ -225,37 +261,46 @@ export class ChannelService {
           },
           attributes: ['youtubeId']
         }).then(videos => videos.map(v => v.get('youtubeId')));
-        
+
+        logger.info(`[DEBUG] Found ${existingYoutubeIds.length} existing videos in database`);
+
         if (existingYoutubeIds.length > 0) {
-          logger.info(`Found ${existingYoutubeIds.length} videos that already exist in the database`, {
-            channelId: channel.id,
-            channelName: channelDetails.name
-          });
+          logger.info(`[DEBUG] Existing video sample:`, existingYoutubeIds.slice(0, 5));
         }
-        
+
         // Store videos in database with update on duplicate to handle existing records
+        logger.info(`[DEBUG] Calling Video.bulkCreate with ${videosToCreate.length} records...`);
         const createdVideos = await Video.bulkCreate(videosToCreate, {
           updateOnDuplicate: [
             'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
-            'viewCount', 'likeCount', 'publishedAt', 'status', 'processingStatus', 
+            'viewCount', 'likeCount', 'publishedAt', 'status', 'processingStatus',
             'updatedAt'
           ]
         });
-        
+
         // Log success details
-        logger.info(`Successfully created or updated ${createdVideos.length} video records for channel ${channelDetails.name}`, {
+        logger.info(`[DEBUG] bulkCreate returned ${createdVideos.length} records`, {
           channelId: channel.id,
           firstVideoId: createdVideos.length > 0 ? createdVideos[0].get('id') : 'none',
+          firstYoutubeId: createdVideos.length > 0 ? createdVideos[0].get('youtubeId') : 'none',
           newVideos: createdVideos.length - existingYoutubeIds.length,
           updatedVideos: existingYoutubeIds.length
         });
-        
+
         // Verify videos were created by counting them
+        logger.info(`[DEBUG] Verifying video count in database...`);
         const videoCount = await Video.count({ where: { channelId: channel.id } });
-        logger.info(`Verified ${videoCount} videos in database for channel ${channelDetails.name}`, {
-          channelId: channel.id,
-          expectedCount: videosToCreate.length
-        });
+        logger.info(`[DEBUG] ========== FINAL VERIFICATION ==========`);
+        logger.info(`[DEBUG] Database video count for channel: ${videoCount}`);
+        logger.info(`[DEBUG] Expected count (videosToCreate): ${videosToCreate.length}`);
+        logger.info(`[DEBUG] YouTube reported videoCount: ${channelDetails.videoCount}`);
+
+        if (videoCount !== videosToCreate.length) {
+          logger.warn(`[DEBUG] DISCREPANCY: Database has ${videoCount} videos, but we tried to create ${videosToCreate.length}`);
+        }
+        if (videoCount !== channelDetails.videoCount) {
+          logger.warn(`[DEBUG] DISCREPANCY: Database has ${videoCount} videos, but YouTube reported ${channelDetails.videoCount}`);
+        }
       } catch (dbError) {
         logger.error(`Database error creating videos for channel ${channelDetails.name}`, {
           error: dbError instanceof Error ? dbError.message : String(dbError),
@@ -307,7 +352,7 @@ export class ChannelService {
    * @returns Array of video IDs
    */
   private async fetchAllVideoIdsForChannel(
-    channelId: string, 
+    channelId: string,
     apiKey: string,
     maxResults = 50
   ): Promise<string[]> {
@@ -315,52 +360,111 @@ export class ChannelService {
       let videoIds: string[] = [];
       let nextPageToken: string | undefined;
       let pageCount = 0;
-      
-      logger.info(`Starting video fetch for channel: ${channelId}`);
-      
+      let youtubeReportedTotal: number | null = null;
+
+      // Derive the uploads playlist ID from the channel ID
+      // YouTube channels have an "uploads" playlist with ID = channel ID with "UC" replaced by "UU"
+      const uploadsPlaylistId = getUploadsPlaylistId(channelId);
+
+      logger.info(`[DEBUG] ========== STARTING VIDEO FETCH (PlaylistItems API) ==========`);
+      logger.info(`[DEBUG] Channel ID: ${channelId}`);
+      logger.info(`[DEBUG] Uploads Playlist ID: ${uploadsPlaylistId}`);
+      logger.info(`[DEBUG] maxResults per page: ${maxResults}`);
+
       do {
         pageCount++;
-        logger.info(`Fetching page ${pageCount} for channel ${channelId} (maxResults: ${maxResults}, pageToken: ${nextPageToken || 'none'})`);
-        
-        // Fetch a page of videos
-        const searchResponse = await fetchChannelVideos(
-          channelId,
+        logger.info(`[DEBUG] ---------- PAGE ${pageCount} ----------`);
+        logger.info(`[DEBUG] Fetching page ${pageCount} for playlist ${uploadsPlaylistId} (pageToken: ${nextPageToken ? nextPageToken.substring(0, 20) + '...' : 'INITIAL'})`);
+
+        // Fetch a page of videos using PlaylistItems API (more reliable than Search API)
+        const playlistResponse = await fetchPlaylistVideos(
+          uploadsPlaylistId,
           apiKey,
           maxResults,
           nextPageToken
         );
-        
-        if (!searchResponse || !searchResponse.items) {
-          logger.warn(`No search response or items for channel ${channelId} on page ${pageCount}`);
+
+        if (!playlistResponse) {
+          logger.error(`[DEBUG] CRITICAL: playlistResponse is null/undefined for playlist ${uploadsPlaylistId} on page ${pageCount}`);
           break;
         }
-        
-        // Extract video IDs from this page
-        const pageVideoIds =  extractVideoIdsFromSearchResults(searchResponse);
-        logger.info(`Page ${pageCount} returned ${pageVideoIds.length} video IDs for channel ${channelId}`);
-        
-        if (pageVideoIds.length > 0) {
-          logger.info(`Sample video IDs from page ${pageCount}:`, pageVideoIds.slice(0, 3));
+
+        if (!playlistResponse.items) {
+          logger.error(`[DEBUG] CRITICAL: playlistResponse.items is null/undefined for playlist ${uploadsPlaylistId} on page ${pageCount}`);
+          logger.error(`[DEBUG] Full playlistResponse:`, JSON.stringify(playlistResponse, null, 2));
+          break;
         }
-        
-        videoIds = [...videoIds, ...pageVideoIds];
-        
-        // Check if there are more pages
-        nextPageToken = searchResponse.nextPageToken;
-        
-        if (nextPageToken) {
-          logger.info(`More pages available for channel ${channelId}, continuing with token: ${nextPageToken}`);
+
+        // Capture YouTube's reported total on first page
+        if (pageCount === 1 && playlistResponse.pageInfo?.totalResults) {
+          youtubeReportedTotal = playlistResponse.pageInfo.totalResults;
+          logger.info(`[DEBUG] YouTube PlaylistItems API reports TOTAL of ${youtubeReportedTotal} videos in uploads playlist`);
+        }
+
+        // Extract video IDs from this page
+        const pageVideoIds = extractVideoIdsFromPlaylistItems(playlistResponse);
+        logger.info(`[DEBUG] Page ${pageCount}: extracted ${pageVideoIds.length} video IDs from ${playlistResponse.items.length} items`);
+
+        // Log sample video IDs
+        if (pageVideoIds.length > 0) {
+          logger.info(`[DEBUG] Page ${pageCount} first 3 video IDs:`, pageVideoIds.slice(0, 3));
+          logger.info(`[DEBUG] Page ${pageCount} last video ID:`, pageVideoIds[pageVideoIds.length - 1]);
         } else {
-          logger.info(`No more pages for channel ${channelId}, stopping pagination`);
+          logger.warn(`[DEBUG] Page ${pageCount} returned 0 video IDs!`);
+        }
+
+        videoIds = [...videoIds, ...pageVideoIds];
+        logger.info(`[DEBUG] Running total after page ${pageCount}: ${videoIds.length} video IDs`);
+
+        // Check if there are more pages
+        nextPageToken = playlistResponse.nextPageToken;
+
+        if (nextPageToken) {
+          logger.info(`[DEBUG] nextPageToken found, will fetch more pages`);
+        } else {
+          logger.info(`[DEBUG] No nextPageToken - this is the LAST page`);
+        }
+
+        // Safety check to prevent infinite loops (max 100 pages = 5000 videos)
+        if (pageCount >= 100) {
+          logger.warn(`[DEBUG] Reached max page limit of 100, stopping pagination`);
+          break;
+        }
+
+        // Small delay between pages to avoid rate limiting
+        if (nextPageToken) {
+          await new Promise(resolve => setTimeout(resolve, 100));
         }
       } while (nextPageToken);
-      
-      logger.info(`Completed video fetch for channel ${channelId}: ${videoIds.length} total video IDs across ${pageCount} pages`);
+
+      logger.info(`[DEBUG] ========== VIDEO FETCH COMPLETE ==========`);
+      logger.info(`[DEBUG] Channel: ${channelId}`);
+      logger.info(`[DEBUG] Uploads Playlist: ${uploadsPlaylistId}`);
+      logger.info(`[DEBUG] Total pages fetched: ${pageCount}`);
+      logger.info(`[DEBUG] Total video IDs collected: ${videoIds.length}`);
+
+      if (youtubeReportedTotal !== null) {
+        logger.info(`[DEBUG] YouTube reported total: ${youtubeReportedTotal}`);
+        if (videoIds.length < youtubeReportedTotal) {
+          logger.warn(`[DEBUG] DISCREPANCY: Collected ${videoIds.length} video IDs but YouTube reported ${youtubeReportedTotal} total videos`);
+          logger.warn(`[DEBUG] Missing approximately ${youtubeReportedTotal - videoIds.length} videos`);
+        } else {
+          logger.info(`[DEBUG] SUCCESS: Collected all ${videoIds.length} videos (matches YouTube total: ${youtubeReportedTotal})`);
+        }
+      }
+
+      // Log first and last few video IDs for verification
+      if (videoIds.length > 0) {
+        logger.info(`[DEBUG] First 5 video IDs:`, videoIds.slice(0, 5));
+        logger.info(`[DEBUG] Last 5 video IDs:`, videoIds.slice(-5));
+      }
+
       return videoIds;
     } catch (error: any) {
-      logger.error('Error fetching all video IDs for channel', {
+      logger.error('[DEBUG] Error fetching all video IDs for channel', {
         error: error.message,
-        channelId
+        channelId,
+        stack: error.stack
       });
       throw error;
     }
