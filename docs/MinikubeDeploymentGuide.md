@@ -224,7 +224,19 @@ docker images | grep rag-widget
 minikube addons enable ingress
 ```
 
-2. **Apply the Kubernetes manifests for each component**:
+2. **Generate TLS Certificate for HTTPS**:
+
+The ingress is configured to use HTTPS with a self-signed certificate. Generate and apply the TLS secret:
+
+```bash
+cd /home/rgann/rag-widget/kubernetes
+bash generate-tls-cert.sh
+kubectl apply -f tls-secret.yaml
+```
+
+This creates a self-signed certificate for `rag-widget.local`. When accessing the application, your browser will show a security warning that you'll need to accept.
+
+3. **Apply the Kubernetes manifests for each component**:
 
 > **Important**: The `gcp-config-transcription.yml` file only contains a ConfigMap, NOT secrets.
 > All secrets (including `transcription-secrets` with the Replicate API token) are managed in
@@ -285,15 +297,17 @@ sudo sh -c "echo '$(minikube ip) rag-widget.local' >> /etc/hosts"
 
 3. **Access the application**:
 
+> **Note**: The application uses HTTPS with a self-signed certificate. Your browser will show a security warning - click "Advanced" and proceed to accept the certificate.
+
 With hosts entry:
-- Main Application: http://rag-widget.local/
-- API Service: http://rag-widget.local/api
-- Chat Service: http://rag-widget.local/chat
+- Main Application: https://rag-widget.local/
+- API Service: https://rag-widget.local/api
+- Chat Service: https://rag-widget.local/chat
 
 With Minikube IP directly:
-- Main Application: http://<minikube-ip>/
-- API Service: http://<minikube-ip>/api
-- Chat Service: http://<minikube-ip>/chat
+- Main Application: https://<minikube-ip>/
+- API Service: https://<minikube-ip>/api
+- Chat Service: https://<minikube-ip>/chat
 
 ### Method 2: Port Forwarding
 
@@ -403,9 +417,36 @@ sudo minikube tunnel
 echo "127.0.0.1 rag-widget.local" | sudo tee -a /etc/hosts
 ```
 
-3. Access the application at http://rag-widget.local
+3. Access the application at https://rag-widget.local (accept the self-signed certificate warning)
 
 Without the tunnel, you will experience connection timeouts when trying to access the Minikube IP directly from WSL.
+
+### TLS Certificate Issues
+
+If you see 404 errors or the landing page doesn't load, the TLS certificate secret may be missing:
+
+1. **Check if the TLS secret exists**:
+```bash
+kubectl get secret rag-widget-tls-secret
+```
+
+2. **If the secret is missing, generate and apply it**:
+```bash
+cd /home/rgann/rag-widget/kubernetes
+bash generate-tls-cert.sh
+kubectl apply -f tls-secret.yaml
+```
+
+3. **Verify the ingress is using the certificate**:
+```bash
+kubectl describe ingress rag-widget-ingress | grep -A2 "TLS:"
+```
+
+You should see:
+```
+TLS:
+  rag-widget-tls-secret terminates rag-widget.local
+```
 
 ### SignalR/Chat Connection Issues
 
