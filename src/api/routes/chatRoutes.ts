@@ -7,12 +7,13 @@ import {
   deleteChatSession,
   getOrCreateChatSession
 } from '../controllers/chatSessionController';
-import { 
-  createChatMessage, 
-  getChatMessages, 
-  bulkCreateChatMessages, 
-  updateChatMessage, 
-  deleteChatMessage 
+import {
+  createChatMessage,
+  getChatMessages,
+  bulkCreateChatMessages,
+  updateChatMessage,
+  deleteChatMessage,
+  reportTokenUsage
 } from '../controllers/chatMessageController';
 import { validateAuth0Token } from '../middlewares/auth';
 
@@ -35,5 +36,8 @@ router.get('/sessions/:sessionId/messages', getChatMessages);
 router.post('/sessions/:sessionId/messages/bulk', bulkCreateChatMessages);
 router.put('/messages/:messageId', updateChatMessage);
 router.delete('/messages/:messageId', deleteChatMessage);
+
+// Token Usage Reporting Route
+router.post('/usage', reportTokenUsage);
 
 export default router;

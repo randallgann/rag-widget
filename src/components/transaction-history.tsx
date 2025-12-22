@@ -6,7 +6,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 
 interface Transaction {
   id: string;
-  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant';
+  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment';
   tokens: number;
   description: string | null;
   createdAt: string;
@@ -86,6 +86,12 @@ export function TransactionHistory({
             <path fillRule="evenodd" d="M3 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1zm0 4a1 1 0 011-1h12a1 1 0 110 2H4a1 1 0 01-1-1z" clipRule="evenodd" />
           </svg>
         );
+      case 'adjustment':
+        return (
+          <svg className="w-4 h-4 text-cyan-500" fill="currentColor" viewBox="0 0 20 20">
+            <path fillRule="evenodd" d="M4 2a1 1 0 011 1v2.101a7.002 7.002 0 0111.601 2.566 1 1 0 11-1.885.666A5.002 5.002 0 005.999 7H9a1 1 0 010 2H4a1 1 0 01-1-1V3a1 1 0 011-1zm.008 9.057a1 1 0 011.276.61A5.002 5.002 0 0014.001 13H11a1 1 0 110-2h5a1 1 0 011 1v5a1 1 0 11-2 0v-2.101a7.002 7.002 0 01-11.601-2.566 1 1 0 01.61-1.276z" clipRule="evenodd" />
+          </svg>
+        );
       default:
         return null;
     }
@@ -97,6 +103,7 @@ export function TransactionHistory({
       case 'consumption': return 'blue';
       case 'refund': return 'amber';
       case 'trial_grant': return 'purple';
+      case 'adjustment': return 'cyan';
       default: return 'zinc';
     }
   };
@@ -107,6 +114,7 @@ export function TransactionHistory({
       case 'consumption': return 'Usage';
       case 'refund': return 'Refund';
       case 'trial_grant': return 'Trial Grant';
+      case 'adjustment': return 'Adjustment';
       default: return type;
     }
   };
@@ -194,8 +202,8 @@ export function TransactionHistory({
         </h3>
         
         {showFilters && (
-          <div className="flex space-x-2">
-            {['all', 'purchase', 'consumption', 'refund', 'trial_grant'].map((type) => (
+          <div className="flex space-x-2 flex-wrap gap-1">
+            {['all', 'purchase', 'consumption', 'refund', 'trial_grant', 'adjustment'].map((type) => (
               <Button
                 key={type}
                 color={selectedType === type ? 'indigo' : 'zinc'}

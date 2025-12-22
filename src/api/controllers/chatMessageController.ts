@@ -3,6 +3,8 @@ import { AppError } from '../middlewares/errorHandler';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
 import User from '../../db/models/User';
+import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
+import { ReportTokenUsageRequest } from '../../types/tokenUsage';
 
 // Create a simple logger
 const logger = {
@@ -332,6 +334,92 @@ export const deleteChatMessage = async (req: Request, res: Response, next: NextF
     });
   } catch (error) {
     logger.error('Error deleting chat message:', error);
+    next(error);
+  }
+};
+
+/**
+ * Report actual token usage from chat-copilot for reconciliation
+ * This is called by the frontend after receiving token usage data via SignalR
+ */
+export const reportTokenUsage = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = req.user!.userId;
+
+    // Get the actual user UUID from auth0_id
+    const user = await User.findOne({ where: { auth0Id } });
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+    const userId = user.id;
+
+    const { messageId, chatSessionId, tokenUsage } = req.body as ReportTokenUsageRequest;
+
+    // Validate required fields
+    if (!messageId) {
+      throw new AppError('Message ID is required', 400);
+    }
+
+    if (!chatSessionId) {
+      throw new AppError('Chat session ID is required', 400);
+    }
+
+    if (!tokenUsage || typeof tokenUsage.totalTokens !== 'number') {
+      throw new AppError('Token usage with totalTokens is required', 400);
+    }
+
+    // The messageId from the frontend is chat-copilot's external message ID
+    // We need to look it up by externalMessageId to find our internal record
+    const chatMessage = await ChatMessage.findOne({
+      where: { externalMessageId: messageId },
+      include: [
+        {
+          model: ChatSession,
+          as: 'chatSession',
+          where: { userId }
+        }
+      ]
+    });
+
+    if (!chatMessage) {
+      logger.info(`Message lookup failed for externalMessageId: ${messageId}, userId: ${userId}`);
+      throw new AppError('Chat message not found or access denied', 404);
+    }
+
+    // Verify the session ID matches - check both internal ID and external session ID
+    // Frontend might send either our persistentSessionId (internal) or chat-copilot's chatId (external)
+    const session = (chatMessage as any).chatSession as ChatSession;
+    const sessionMatches =
+      chatMessage.chatSessionId === chatSessionId ||
+      session?.externalSessionId === chatSessionId;
+
+    if (!sessionMatches) {
+      logger.info(`Session mismatch: message.chatSessionId=${chatMessage.chatSessionId}, session.externalSessionId=${session?.externalSessionId}, provided=${chatSessionId}`);
+      throw new AppError('Chat session ID does not match message', 400);
+    }
+
+    // Use our internal IDs for the reconciliation service
+    const internalMessageId = chatMessage.id;
+    const internalSessionId = chatMessage.chatSessionId;
+
+    // Reconcile the token usage
+    const result = await tokenTrackingService.reconcileTokenUsage(
+      userId,
+      internalMessageId,
+      internalSessionId,
+      tokenUsage
+    );
+
+    logger.info(
+      `Token usage reported for message ${messageId}: estimated=${result.originalEstimate}, actual=${result.actualUsage}, adjusted=${result.adjustmentApplied}`
+    );
+
+    res.json({
+      status: 'success',
+      data: result
+    });
+  } catch (error) {
+    logger.error('Error reporting token usage:', error);
     next(error);
   }
 };

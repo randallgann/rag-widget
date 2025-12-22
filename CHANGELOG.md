@@ -10,6 +10,23 @@ Each entry should include:
 
 ## Changes
 
+### 2025-12-22 (Actual Token Usage Integration from Chat-Copilot)
+- **Feature**: Integrate actual token usage from chat-copilot SignalR for billing reconciliation
+- **Problem**: Estimated token consumption was inaccurate; needed actual usage from Semantic Kernel
+- **Solution**:
+  - Added `/api/chat/usage` endpoint to report actual token usage
+  - Frontend captures tokenUsage from SignalR messages immediately when received
+  - Backend reconciles estimated vs actual usage and applies adjustments
+  - Added 'adjustment' transaction type for credit/debit corrections
+- **Key Changes**:
+  - `src/api/controllers/chatMessageController.ts` - Added `reportTokenUsage` endpoint
+  - `src/services/billing/tokenTrackingService.ts` - Added `reconcileTokenUsage()` method
+  - `src/views/channels/chat.tsx` - Capture and report token usage from SignalR
+  - `src/types/tokenUsage.ts` - New types for token usage data structures
+  - `database/init.sql` - Added 'adjustment' to transaction_type constraint
+- **Build Script Enhancement**: `scripts/build-minikube-images.sh` now supports building specific images
+- **Status**: Deployed and tested successfully
+
 ### 2025-12-16 (YouTube Channel Video Fetching Bug Fix - PENDING DEPLOYMENT)
 - **Bug**: Adding YouTube channels (e.g., Stanford Online with 2864 videos) only showed 4-6 videos
 - **Root Cause**: YouTube Search API only returns publicly indexed/searchable videos, not all channel videos

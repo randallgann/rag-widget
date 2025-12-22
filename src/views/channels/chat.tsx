@@ -7,6 +7,7 @@ import { clientChatService } from '../../services/chat/clientChatService';
 import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
+import { ActualTokenUsage, FunctionTokenBreakdown } from '../../types/tokenUsage';
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
 import { systemDescriptionService } from '../../services/systemDescriptionService';
@@ -123,6 +124,10 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   
   // Ref to avoid stale closure in cleanup
   const currentSessionRef = useRef<ChatSession | null>(null);
+
+  // Ref to track last estimated tokens for reconciliation
+  const lastEstimatedTokensRef = useRef<number>(0);
+  const lastMessageIdRef = useRef<string | null>(null);
   
   // Use SignalR context instead of managing connection directly
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
@@ -130,9 +135,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Create a simple logger
   const logger = {
     debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[CHAT DEBUG] ${message}`, data || '');
-      }
+      // Always log debug - webpack production mode sets NODE_ENV at build time
+      console.log(`[CHAT DEBUG] ${message}`, data || '');
     },
     error: (message: string, data?: any) => {
       console.error(`[CHAT ERROR] ${message}`, data || '');
@@ -443,6 +447,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   
   // Ref to track which messages have already been persisted to prevent duplicates
   const persistedMessagesRef = useRef<Set<string>>(new Set());
+
+  // Ref to store captured token usage per message (since message object gets mutated during streaming)
+  const capturedTokenUsageRef = useRef<Record<string, any>>({});
   
   // Function to scroll to the bottom of the chat
   const scrollToBottom = useCallback(() => {
@@ -511,14 +518,48 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     
     // Helper function to handle ReceiveMessageUpdate events
     const handleReceiveMessageUpdate = (message: any) => {
-      logger.debug('Received message update from SignalR:', message);
-      
+      // VERBOSE DEBUG: Log the raw message structure for token usage debugging
+      logger.debug('=== SIGNALR ReceiveMessageUpdate RAW ===');
+      logger.debug('Raw message:', message);
+      logger.debug('Message type:', typeof message);
+      logger.debug('Message keys:', message ? Object.keys(message) : 'null');
+      logger.debug('Has tokenUsage direct:', !!message?.tokenUsage);
+      logger.debug('Has variables array:', !!message?.variables);
+
+      // Capture tokenUsage immediately when we see it AND report it right away
+      // (tokenUsage often arrives in a final update AFTER the streaming timeout fires)
+      if (message?.id && message?.tokenUsage) {
+        logger.debug('CAPTURING tokenUsage for message: ' + message.id, message.tokenUsage);
+        capturedTokenUsageRef.current[message.id] = message.tokenUsage;
+
+        // Report immediately since tokenUsage indicates the response is complete
+        reportTokenUsageImmediately(message.id, message.chatId, message.tokenUsage);
+      } else if (message?.id && message?.variables && Array.isArray(message.variables)) {
+        const tokenVar = message.variables.find((v: any) => v.key === 'tokenUsage');
+        if (tokenVar) {
+          logger.debug('CAPTURING tokenUsage from variables for message: ' + message.id, tokenVar.value);
+          try {
+            const parsedTokenUsage = typeof tokenVar.value === 'string'
+              ? JSON.parse(tokenVar.value)
+              : tokenVar.value;
+            capturedTokenUsageRef.current[message.id] = parsedTokenUsage;
+
+            // Report immediately
+            reportTokenUsageImmediately(message.id, message.chatId, parsedTokenUsage);
+          } catch (e) {
+            logger.error('Failed to parse tokenUsage from variables:', e);
+          }
+        }
+      }
+
+      logger.debug('=== END SIGNALR DEBUG ===');
+
       // Only process messages for our current chat session
       if (message.chatId !== currentSessionRef.current?.id) {
         logger.debug(`Ignoring message update for different chat session (received: ${message.chatId}, current: ${currentSessionRef.current?.id})`);
         return;
       }
-      
+
       // Update existing message or add new one if it doesn't exist
       if (message && message.content && message.id) {
         setMessages(prev => {
@@ -570,9 +611,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             delete persistenceTimeoutsRef.current[messageId];
             return;
           }
-          
+
           logger.debug('Saving complete assistant message to persistence after streaming ended');
-          
+
           try {
             await clientChatService.storeAssistantMessage(
               message.chatId,
@@ -583,15 +624,57 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
               authenticatedFetch,
               channelId
             );
-            
+
             // Mark this message as persisted
             persistedMessagesRef.current.add(messageId);
             logger.debug(`Marked message ${messageId} as persisted`);
-            
+
+            // Check if token usage was already reported immediately when captured
+            if (capturedTokenUsageRef.current[messageId + '_reported']) {
+              logger.debug('Token usage already reported for message:', messageId);
+              delete capturedTokenUsageRef.current[messageId];
+              delete capturedTokenUsageRef.current[messageId + '_reported'];
+            } else {
+              // Extract and report token usage from the CAPTURED tokenUsage (not the mutated message)
+              logger.debug('=== EXTRACTING TOKEN USAGE (timeout fallback) ===');
+              logger.debug('Message ID:', messageId);
+              logger.debug('Captured tokenUsage ref contents:', capturedTokenUsageRef.current);
+
+              // Use captured tokenUsage from ref (captured when message first arrived with tokenUsage)
+              const capturedTokenUsage = capturedTokenUsageRef.current[messageId];
+              logger.debug('Captured tokenUsage for this message:', capturedTokenUsage);
+
+              let tokenUsage = null;
+              if (capturedTokenUsage) {
+                // Process the captured tokenUsage
+                tokenUsage = extractTokenUsage({ tokenUsage: capturedTokenUsage });
+                logger.debug('Extracted from captured tokenUsage:', tokenUsage);
+              } else {
+                // Fallback to trying to extract from message (might work if not mutated)
+                logger.debug('No captured tokenUsage, trying message object');
+                tokenUsage = extractTokenUsage(message);
+              }
+
+              logger.debug('Final tokenUsage result:', tokenUsage);
+              if (tokenUsage) {
+                logger.debug('Token usage found, reporting to backend');
+                // Get the persistent session ID for reporting
+                const persistentSessionId = (currentSessionRef.current as any)?.persistentSessionId || message.chatId;
+                logger.debug('Reporting to persistentSessionId:', persistentSessionId);
+                await reportTokenUsage(message.id, persistentSessionId, tokenUsage);
+
+                // Clean up the captured tokenUsage
+                delete capturedTokenUsageRef.current[messageId];
+              } else {
+                logger.debug('No token usage data available - extraction returned null');
+              }
+              logger.debug('=== END EXTRACTING TOKEN USAGE ===');
+            }
+
           } catch (error) {
             logger.error('Failed to persist assistant message update:', error);
           }
-          
+
           // Clean up timeout
           delete persistenceTimeoutsRef.current[messageId];
         }, 1500); // Wait 1.5 seconds after last update to ensure streaming is complete
@@ -652,6 +735,165 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Function to handle user logout
   const handleLogout = async (): Promise<void> => {
     await handleLogoutUtil(authenticatedFetch);
+  };
+
+  // Helper to process and report tokenUsage immediately when captured from SignalR
+  const reportTokenUsageImmediately = async (
+    messageId: string,
+    chatId: string,
+    rawTokenUsage: any
+  ): Promise<void> => {
+    logger.debug('=== IMMEDIATE TOKEN USAGE REPORTING ===');
+    logger.debug('Message ID:', messageId);
+    logger.debug('Chat ID:', chatId);
+    logger.debug('Raw tokenUsage:', rawTokenUsage);
+
+    try {
+      // Process the raw tokenUsage into our expected format
+      const tokenUsage = extractTokenUsage({ tokenUsage: rawTokenUsage });
+      logger.debug('Processed tokenUsage:', tokenUsage);
+
+      if (tokenUsage) {
+        // Get the persistent session ID for reporting
+        const persistentSessionId = (currentSessionRef.current as any)?.persistentSessionId || chatId;
+        logger.debug('Reporting to persistentSessionId:', persistentSessionId);
+
+        await reportTokenUsage(messageId, persistentSessionId, tokenUsage);
+        logger.debug('Token usage reported successfully');
+
+        // Mark as already reported so the timeout doesn't report again
+        capturedTokenUsageRef.current[messageId + '_reported'] = true;
+      } else {
+        logger.debug('Failed to process tokenUsage into expected format');
+      }
+    } catch (error) {
+      logger.error('Error in immediate token usage reporting:', error);
+    }
+    logger.debug('=== END IMMEDIATE TOKEN USAGE REPORTING ===');
+  };
+
+  // Report actual token usage to the backend for reconciliation
+  const reportTokenUsage = async (
+    messageId: string,
+    chatSessionId: string,
+    tokenUsage: ActualTokenUsage
+  ): Promise<void> => {
+    try {
+      logger.debug('Reporting token usage to backend:', { messageId, chatSessionId, tokenUsage });
+
+      const response = await authenticatedFetch('/api/chat/usage', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messageId,
+          chatSessionId,
+          tokenUsage
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        logger.error('Failed to report token usage:', errorData);
+        return;
+      }
+
+      const result = await response.json();
+      logger.debug('Token usage reconciliation result:', result);
+
+      // If there was an adjustment, log it for debugging
+      if (result.data?.adjustmentApplied) {
+        logger.debug(`Token adjustment applied: ${result.data.adjustmentDirection} ${result.data.adjustmentAmount} tokens`);
+        logger.debug(`New balance: ${result.data.newBalance?.tokenBalance} paid, ${result.data.newBalance?.trialTokensRemaining} trial`);
+      }
+    } catch (error) {
+      logger.error('Error reporting token usage:', error);
+      // Don't throw - this is non-critical and shouldn't break the chat flow
+    }
+  };
+
+  // Extract token usage from SignalR message
+  const extractTokenUsage = (message: any): ActualTokenUsage | null => {
+    logger.debug('extractTokenUsage called with message:', message);
+    try {
+      // The tokenUsage can be in different locations depending on the SignalR message format
+      let tokenUsageData = null;
+
+      // Option 1: Direct tokenUsage property on the message
+      logger.debug('Checking Option 1: message.tokenUsage =', message?.tokenUsage);
+      if (message.tokenUsage) {
+        logger.debug('Found tokenUsage directly on message');
+        tokenUsageData = message.tokenUsage;
+      }
+      // Option 2: In the variables array (chat-copilot format)
+      else if (message.variables && Array.isArray(message.variables)) {
+        logger.debug('Checking Option 2: variables array, length =', message.variables.length);
+        logger.debug('Variables contents:', JSON.stringify(message.variables));
+        const tokenVar = message.variables.find(
+          (v: any) => v.key === 'tokenUsage'
+        );
+        logger.debug('Token variable search result:', tokenVar);
+        if (tokenVar) {
+          try {
+            logger.debug('Found tokenUsage in variables, value type:', typeof tokenVar.value);
+            logger.debug('Token variable value:', tokenVar.value);
+            tokenUsageData = typeof tokenVar.value === 'string'
+              ? JSON.parse(tokenVar.value)
+              : tokenVar.value;
+            logger.debug('Parsed tokenUsageData:', tokenUsageData);
+          } catch (e) {
+            logger.error('Failed to parse token usage from variables:', e);
+            return null;
+          }
+        } else {
+          logger.debug('No tokenUsage key found in variables array');
+        }
+      } else {
+        logger.debug('No tokenUsage property and no variables array found');
+      }
+
+      if (!tokenUsageData) {
+        logger.debug('tokenUsageData is null after all checks');
+        return null;
+      }
+
+      logger.debug('tokenUsageData before normalization:', tokenUsageData);
+      const tokenUsage = tokenUsageData;
+
+      // If it's already in our expected format
+      if (typeof tokenUsage.totalTokens === 'number') {
+        return tokenUsage as ActualTokenUsage;
+      }
+
+      // If it's a dictionary of function -> token count (chat-copilot format)
+      if (typeof tokenUsage === 'object') {
+        // Sum up all token counts from the function breakdown
+        let totalTokens = 0;
+        const functionBreakdown: Record<string, number> = {};
+
+        for (const [funcName, tokens] of Object.entries(tokenUsage)) {
+          if (typeof tokens === 'number') {
+            totalTokens += tokens;
+            functionBreakdown[funcName] = tokens;
+          }
+        }
+
+        if (totalTokens > 0) {
+          return {
+            totalTokens,
+            functionBreakdown,
+            model: message.model || undefined,
+            timestamp: new Date().toISOString()
+          };
+        }
+      }
+
+      return null;
+    } catch (error) {
+      logger.error('Error extracting token usage:', error);
+      return null;
+    }
   };
 
   // Estimate token consumption for a message
@@ -743,7 +985,10 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       
       const billingData = await billingResponse.json();
       logger.debug('Token consumption processed successfully:', billingData);
-      
+
+      // Store the estimated tokens for reconciliation when actual usage arrives via SignalR
+      lastEstimatedTokensRef.current = estimatedTokensForMessage;
+
       // Create message object with a temporary ID
       const messageId = Math.random().toString(36).substring(2, 9);
       const userMessage: Message = {
