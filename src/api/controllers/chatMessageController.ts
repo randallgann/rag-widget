@@ -4,7 +4,8 @@ import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
 import User from '../../db/models/User';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
-import { ReportTokenUsageRequest } from '../../types/tokenUsage';
+import { tokenVerificationService } from '../../services/chat/tokenVerificationService';
+import { ReportTokenUsageRequest, validateTokenUsage } from '../../types/tokenUsage';
 
 // Create a simple logger
 const logger = {
@@ -364,8 +365,15 @@ export const reportTokenUsage = async (req: Request, res: Response, next: NextFu
       throw new AppError('Chat session ID is required', 400);
     }
 
-    if (!tokenUsage || typeof tokenUsage.totalTokens !== 'number') {
-      throw new AppError('Token usage with totalTokens is required', 400);
+    if (!tokenUsage) {
+      throw new AppError('Token usage is required', 400);
+    }
+
+    // Validate token usage for reasonable bounds and consistency (Option 3 - immediate mitigation)
+    const validationResult = validateTokenUsage(tokenUsage);
+    if (!validationResult.valid) {
+      logger.info(`Token usage validation failed for user ${userId}: ${validationResult.error}`);
+      throw new AppError(`Invalid token usage: ${validationResult.error}`, 400);
     }
 
     // The messageId from the frontend is chat-copilot's external message ID
@@ -398,16 +406,35 @@ export const reportTokenUsage = async (req: Request, res: Response, next: NextFu
       throw new AppError('Chat session ID does not match message', 400);
     }
 
+    // Server-side verification against chat-copilot (Option 1 - full security)
+    // Use the external session ID for chat-copilot API call
+    const externalChatId = session?.externalSessionId || chatSessionId;
+    const verificationResult = await tokenVerificationService.verifyTokenUsage(
+      externalChatId,
+      messageId,
+      tokenUsage,
+      userId
+    );
+
+    // Log verification result
+    if (!verificationResult.verified && !verificationResult.useFallback) {
+      logger.info(`Token usage verification failed for user ${userId}, message ${messageId}: ${verificationResult.error}`);
+      // Use server data instead of rejecting - this prevents DoS while ensuring correct billing
+    }
+
+    // Get the authoritative token usage (server if available, client if not)
+    const authoritativeTokenUsage = tokenVerificationService.getAuthoritativeTokenUsage(verificationResult);
+
     // Use our internal IDs for the reconciliation service
     const internalMessageId = chatMessage.id;
     const internalSessionId = chatMessage.chatSessionId;
 
-    // Reconcile the token usage
+    // Reconcile using the authoritative token usage
     const result = await tokenTrackingService.reconcileTokenUsage(
       userId,
       internalMessageId,
       internalSessionId,
-      tokenUsage
+      authoritativeTokenUsage
     );
 
     logger.info(
