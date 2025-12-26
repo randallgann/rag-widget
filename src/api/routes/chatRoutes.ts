@@ -1,9 +1,9 @@
 import express from 'express';
-import { 
-  createChatSession, 
-  getChatSessionsByChannel, 
-  getChatSession, 
-  updateChatSession, 
+import {
+  createChatSession,
+  getChatSessionsByChannel,
+  getChatSession,
+  updateChatSession,
   deleteChatSession,
   getOrCreateChatSession
 } from '../controllers/chatSessionController';
@@ -16,6 +16,7 @@ import {
   reportTokenUsage
 } from '../controllers/chatMessageController';
 import { validateAuth0Token } from '../middlewares/auth';
+import { tokenUsageLimiter } from '../middlewares/rateLimiter';
 
 const router = express.Router();
 
@@ -37,7 +38,7 @@ router.post('/sessions/:sessionId/messages/bulk', bulkCreateChatMessages);
 router.put('/messages/:messageId', updateChatMessage);
 router.delete('/messages/:messageId', deleteChatMessage);
 
-// Token Usage Reporting Route
-router.post('/usage', reportTokenUsage);
+// Token Usage Reporting Route (rate limited to prevent abuse)
+router.post('/usage', tokenUsageLimiter, reportTokenUsage);
 
 export default router;
