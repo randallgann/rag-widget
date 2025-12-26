@@ -1,4 +1,4 @@
-import { Transaction, Op } from 'sequelize';
+import { Transaction } from 'sequelize';
 import sequelize from '../../config/db';
 import User from '../../db/models/User';
 import TokenTransaction from '../../db/models/TokenTransaction';
@@ -262,6 +262,9 @@ export class TokenTrackingService {
   /**
    * Reconcile actual token usage with estimated consumption
    * This is called after receiving actual token counts from chat-copilot
+   *
+   * SECURITY: Uses pessimistic locking and idempotency checks to prevent
+   * race conditions that could lead to double-crediting or incorrect balances.
    */
   async reconcileTokenUsage(
     userId: string,
@@ -269,104 +272,176 @@ export class TokenTrackingService {
     chatSessionId: string,
     actualUsage: ActualTokenUsage
   ): Promise<ReconciliationResult> {
-    // Find the most recent consumption transaction for this session
-    const originalTransaction = await TokenTransaction.findOne({
-      where: {
+    // Start transaction immediately to ensure all operations are atomic
+    const transaction = await sequelize.transaction();
+
+    try {
+      // IDEMPOTENCY CHECK: Check if this message has already been reconciled
+      // This prevents duplicate reconciliations from concurrent requests
+      const existingMessage = await ChatMessage.findByPk(messageId, { transaction });
+
+      if (existingMessage?.tokenUsage) {
+        const existingUsage = existingMessage.tokenUsage as ActualTokenUsage;
+        if (existingUsage.reconciled) {
+          await transaction.rollback();
+          logger.warn(`Message ${messageId} has already been reconciled at ${existingUsage.reconciledAt}. Ignoring duplicate request.`);
+
+          // Return the existing reconciliation result
+          const balance = await this.getTokenBalance(userId);
+          return {
+            originalEstimate: existingUsage.estimatedTokens || 0,
+            actualUsage: existingUsage.totalTokens,
+            difference: 0,
+            percentDifference: 0,
+            adjustmentApplied: false,
+            adjustmentAmount: 0,
+            adjustmentDirection: 'none',
+            newBalance: {
+              tokenBalance: balance?.tokenBalance || 0,
+              trialTokensRemaining: balance?.trialTokensRemaining || 0
+            }
+          };
+        }
+      }
+
+      // PESSIMISTIC LOCK: Lock the user record to prevent concurrent balance modifications
+      const user = await User.findByPk(userId, {
+        transaction,
+        lock: transaction.LOCK.UPDATE  // SELECT FOR UPDATE
+      });
+
+      if (!user) {
+        await transaction.rollback();
+        throw new Error(`User ${userId} not found`);
+      }
+
+      // Find the original consumption transaction WITHIN the locked transaction
+      // This ensures consistency between reading the transaction and applying adjustments
+      const originalTransaction = await TokenTransaction.findOne({
+        where: {
+          userId,
+          chatSessionId,
+          transactionType: 'consumption'
+        },
+        order: [['createdAt', 'DESC']],
+        transaction
+      });
+
+      // If no original consumption found, just store the actual usage
+      if (!originalTransaction) {
+        logger.warn(`No original consumption found for message ${messageId} in session ${chatSessionId}`);
+
+        // Mark as reconciled with the actual usage
+        const usageWithReconciliation: ActualTokenUsage = {
+          ...actualUsage,
+          reconciled: true,
+          reconciledAt: new Date().toISOString()
+        };
+
+        await ChatMessage.update(
+          { tokenUsage: usageWithReconciliation },
+          { where: { id: messageId }, transaction }
+        );
+
+        await transaction.commit();
+
+        return {
+          originalEstimate: 0,
+          actualUsage: actualUsage.totalTokens,
+          difference: actualUsage.totalTokens,
+          percentDifference: 100,
+          adjustmentApplied: false,
+          adjustmentAmount: 0,
+          adjustmentDirection: 'none',
+          newBalance: {
+            tokenBalance: user.tokenBalance,
+            trialTokensRemaining: user.trialTokensRemaining
+          }
+        };
+      }
+
+      const estimatedTokens = Math.abs(originalTransaction.tokens);
+      const actualTokens = actualUsage.totalTokens;
+      const difference = actualTokens - estimatedTokens;
+      const percentDifference = estimatedTokens > 0
+        ? Math.abs(difference) / estimatedTokens
+        : 1;
+
+      // Determine if adjustment is needed
+      const shouldAdjust =
+        percentDifference > RECONCILIATION_THRESHOLDS.PERCENT_THRESHOLD ||
+        Math.abs(difference) > RECONCILIATION_THRESHOLDS.ABSOLUTE_THRESHOLD;
+
+      // Prepare usage data with reconciliation tracking
+      const usageWithReconciliation: ActualTokenUsage = {
+        ...actualUsage,
+        estimatedTokens,
+        reconciled: true,
+        reconciledAt: new Date().toISOString()
+      };
+
+      if (!shouldAdjust) {
+        // Just update the message with actual usage, no balance adjustment
+        await ChatMessage.update(
+          { tokenUsage: usageWithReconciliation },
+          { where: { id: messageId }, transaction }
+        );
+
+        await transaction.commit();
+
+        logger.info(
+          `Token reconciliation for user ${userId}: estimated=${estimatedTokens}, actual=${actualTokens}, diff=${difference} (${(percentDifference * 100).toFixed(1)}%) - no adjustment needed`
+        );
+
+        return {
+          originalEstimate: estimatedTokens,
+          actualUsage: actualTokens,
+          difference,
+          percentDifference,
+          adjustmentApplied: false,
+          adjustmentAmount: 0,
+          adjustmentDirection: 'none',
+          newBalance: {
+            tokenBalance: user.tokenBalance,
+            trialTokensRemaining: user.trialTokensRemaining
+          }
+        };
+      }
+
+      // Apply adjustment with the already-locked user
+      const result = await this.applyTokenAdjustmentLocked(
+        user,
         userId,
+        messageId,
         chatSessionId,
-        transactionType: 'consumption'
-      },
-      order: [['createdAt', 'DESC']]
-    });
-
-    // If no original consumption found, just store the actual usage
-    if (!originalTransaction) {
-      logger.warn(`No original consumption found for message ${messageId} in session ${chatSessionId}`);
-
-      // Still update the message with actual usage for analytics
-      await ChatMessage.update(
-        { tokenUsage: actualUsage },
-        { where: { id: messageId } }
-      );
-
-      const balance = await this.getTokenBalance(userId);
-      return {
-        originalEstimate: 0,
-        actualUsage: actualUsage.totalTokens,
-        difference: actualUsage.totalTokens,
-        percentDifference: 100,
-        adjustmentApplied: false,
-        adjustmentAmount: 0,
-        adjustmentDirection: 'none',
-        newBalance: {
-          tokenBalance: balance?.tokenBalance || 0,
-          trialTokensRemaining: balance?.trialTokensRemaining || 0
-        }
-      };
-    }
-
-    const estimatedTokens = Math.abs(originalTransaction.tokens);
-    const actualTokens = actualUsage.totalTokens;
-    const difference = actualTokens - estimatedTokens;
-    const percentDifference = estimatedTokens > 0
-      ? Math.abs(difference) / estimatedTokens
-      : 1;
-
-    // Determine if adjustment is needed
-    const shouldAdjust =
-      percentDifference > RECONCILIATION_THRESHOLDS.PERCENT_THRESHOLD ||
-      Math.abs(difference) > RECONCILIATION_THRESHOLDS.ABSOLUTE_THRESHOLD;
-
-    // Store actual usage with the estimated value for analytics
-    const usageWithEstimate = {
-      ...actualUsage,
-      estimatedTokens
-    };
-
-    if (!shouldAdjust) {
-      // Just update the message with actual usage, no balance adjustment
-      await ChatMessage.update(
-        { tokenUsage: usageWithEstimate },
-        { where: { id: messageId } }
-      );
-
-      const balance = await this.getTokenBalance(userId);
-      logger.info(
-        `Token reconciliation for user ${userId}: estimated=${estimatedTokens}, actual=${actualTokens}, diff=${difference} (${(percentDifference * 100).toFixed(1)}%) - no adjustment needed`
-      );
-
-      return {
-        originalEstimate: estimatedTokens,
-        actualUsage: actualTokens,
         difference,
+        estimatedTokens,
+        actualTokens,
         percentDifference,
-        adjustmentApplied: false,
-        adjustmentAmount: 0,
-        adjustmentDirection: 'none',
-        newBalance: {
-          tokenBalance: balance?.tokenBalance || 0,
-          trialTokensRemaining: balance?.trialTokensRemaining || 0
-        }
-      };
-    }
+        usageWithReconciliation,
+        transaction
+      );
 
-    // Apply adjustment
-    return await this.applyTokenAdjustment(
-      userId,
-      messageId,
-      chatSessionId,
-      difference,
-      estimatedTokens,
-      actualTokens,
-      percentDifference,
-      usageWithEstimate
-    );
+      await transaction.commit();
+
+      // Broadcast the updated balance (after commit)
+      await this.broadcastBalanceUpdate(userId);
+
+      return result;
+
+    } catch (error: any) {
+      await transaction.rollback();
+      logger.error('Error in reconcileTokenUsage:', error);
+      throw error;
+    }
   }
 
   /**
-   * Apply token adjustment based on difference between estimated and actual
+   * Apply token adjustment with an already-locked user record
+   * This is called within an existing transaction to maintain atomicity
    */
-  private async applyTokenAdjustment(
+  private async applyTokenAdjustmentLocked(
+    user: User,
     userId: string,
     messageId: string,
     chatSessionId: string,
@@ -374,118 +449,104 @@ export class TokenTrackingService {
     estimatedTokens: number,
     actualTokens: number,
     percentDifference: number,
-    actualUsage: ActualTokenUsage
+    actualUsage: ActualTokenUsage,
+    transaction: Transaction
   ): Promise<ReconciliationResult> {
-    const transaction = await sequelize.transaction();
+    let adjustmentDirection: 'credit' | 'debit' | 'none' = 'none';
+    let newTokenBalance = user.tokenBalance;
+    let newTrialTokensRemaining = user.trialTokensRemaining;
 
-    try {
-      const user = await User.findByPk(userId, { transaction });
-      if (!user) {
-        await transaction.rollback();
-        throw new Error(`User ${userId} not found`);
+    if (difference > 0) {
+      // Undercharged - need to deduct more tokens
+      // Use the same priority: trial first, then paid
+      adjustmentDirection = 'debit';
+
+      let remainingToDeduct = difference;
+      let trialDeduction = 0;
+      let paidDeduction = 0;
+
+      // Deduct from trial tokens first
+      if (user.trialTokensRemaining > 0 && remainingToDeduct > 0) {
+        trialDeduction = Math.min(user.trialTokensRemaining, remainingToDeduct);
+        remainingToDeduct -= trialDeduction;
       }
 
-      let adjustmentDirection: 'credit' | 'debit' | 'none' = 'none';
+      // Deduct remaining from paid tokens
+      if (remainingToDeduct > 0 && user.tokenBalance >= remainingToDeduct) {
+        paidDeduction = remainingToDeduct;
+        remainingToDeduct = 0;
+      }
 
-      if (difference > 0) {
-        // Undercharged - need to deduct more tokens
-        // Use the same priority: trial first, then paid
-        adjustmentDirection = 'debit';
-
-        let remainingToDeduct = difference;
-        let trialDeduction = 0;
-        let paidDeduction = 0;
-
-        // Deduct from trial tokens first
-        if (user.trialTokensRemaining > 0 && remainingToDeduct > 0) {
-          trialDeduction = Math.min(user.trialTokensRemaining, remainingToDeduct);
-          remainingToDeduct -= trialDeduction;
-        }
-
-        // Deduct remaining from paid tokens
-        if (remainingToDeduct > 0 && user.tokenBalance >= remainingToDeduct) {
-          paidDeduction = remainingToDeduct;
-          remainingToDeduct = 0;
-        }
-
-        // If user doesn't have enough tokens, deduct what we can
-        if (remainingToDeduct > 0) {
-          paidDeduction = user.tokenBalance;
-          logger.warn(
-            `User ${userId} doesn't have enough tokens for adjustment. Needed: ${difference}, Available: ${user.tokenBalance + user.trialTokensRemaining}`
-          );
-        }
-
-        await user.update({
-          trialTokensRemaining: user.trialTokensRemaining - trialDeduction,
-          tokenBalance: user.tokenBalance - paidDeduction
-        }, { transaction });
-
-        await TokenTransaction.create({
-          userId,
-          transactionType: 'adjustment',
-          tokens: -(trialDeduction + paidDeduction),
-          description: `Adjustment: actual usage (${actualTokens}) exceeded estimate (${estimatedTokens}) by ${difference} tokens`,
-          chatSessionId
-        }, { transaction });
-
-        logger.info(
-          `Applied debit adjustment for user ${userId}: ${trialDeduction + paidDeduction} tokens (trial: ${trialDeduction}, paid: ${paidDeduction})`
+      // If user doesn't have enough tokens, deduct what we can
+      if (remainingToDeduct > 0) {
+        paidDeduction = user.tokenBalance;
+        logger.warn(
+          `User ${userId} doesn't have enough tokens for adjustment. Needed: ${difference}, Available: ${user.tokenBalance + user.trialTokensRemaining}`
         );
-
-      } else {
-        // Overcharged - need to credit back tokens
-        adjustmentDirection = 'credit';
-        const creditAmount = Math.abs(difference);
-
-        // Credit back to paid balance (not trial)
-        await user.update({
-          tokenBalance: user.tokenBalance + creditAmount
-        }, { transaction });
-
-        await TokenTransaction.create({
-          userId,
-          transactionType: 'adjustment',
-          tokens: creditAmount,
-          description: `Adjustment: estimate (${estimatedTokens}) exceeded actual usage (${actualTokens}) by ${creditAmount} tokens`,
-          chatSessionId
-        }, { transaction });
-
-        logger.info(`Applied credit adjustment for user ${userId}: ${creditAmount} tokens`);
       }
 
-      // Update the message with actual token usage
-      await ChatMessage.update(
-        { tokenUsage: actualUsage },
-        { where: { id: messageId }, transaction }
+      newTrialTokensRemaining = user.trialTokensRemaining - trialDeduction;
+      newTokenBalance = user.tokenBalance - paidDeduction;
+
+      await user.update({
+        trialTokensRemaining: newTrialTokensRemaining,
+        tokenBalance: newTokenBalance
+      }, { transaction });
+
+      await TokenTransaction.create({
+        userId,
+        transactionType: 'adjustment',
+        tokens: -(trialDeduction + paidDeduction),
+        description: `Adjustment: actual usage (${actualTokens}) exceeded estimate (${estimatedTokens}) by ${difference} tokens`,
+        chatSessionId
+      }, { transaction });
+
+      logger.info(
+        `Applied debit adjustment for user ${userId}: ${trialDeduction + paidDeduction} tokens (trial: ${trialDeduction}, paid: ${paidDeduction})`
       );
 
-      await transaction.commit();
+    } else {
+      // Overcharged - need to credit back tokens
+      adjustmentDirection = 'credit';
+      const creditAmount = Math.abs(difference);
 
-      // Broadcast the updated balance
-      await this.broadcastBalanceUpdate(userId);
+      newTokenBalance = user.tokenBalance + creditAmount;
 
-      const updatedBalance = await this.getTokenBalance(userId);
+      // Credit back to paid balance (not trial)
+      await user.update({
+        tokenBalance: newTokenBalance
+      }, { transaction });
 
-      return {
-        originalEstimate: estimatedTokens,
-        actualUsage: actualTokens,
-        difference,
-        percentDifference,
-        adjustmentApplied: true,
-        adjustmentAmount: Math.abs(difference),
-        adjustmentDirection,
-        newBalance: {
-          tokenBalance: updatedBalance?.tokenBalance || 0,
-          trialTokensRemaining: updatedBalance?.trialTokensRemaining || 0
-        }
-      };
+      await TokenTransaction.create({
+        userId,
+        transactionType: 'adjustment',
+        tokens: creditAmount,
+        description: `Adjustment: estimate (${estimatedTokens}) exceeded actual usage (${actualTokens}) by ${creditAmount} tokens`,
+        chatSessionId
+      }, { transaction });
 
-    } catch (error: any) {
-      await transaction.rollback();
-      logger.error('Error applying token adjustment:', error);
-      throw error;
+      logger.info(`Applied credit adjustment for user ${userId}: ${creditAmount} tokens`);
     }
+
+    // Update the message with actual token usage (includes reconciliation flag)
+    await ChatMessage.update(
+      { tokenUsage: actualUsage },
+      { where: { id: messageId }, transaction }
+    );
+
+    return {
+      originalEstimate: estimatedTokens,
+      actualUsage: actualTokens,
+      difference,
+      percentDifference,
+      adjustmentApplied: true,
+      adjustmentAmount: Math.abs(difference),
+      adjustmentDirection,
+      newBalance: {
+        tokenBalance: newTokenBalance,
+        trialTokensRemaining: newTrialTokensRemaining
+      }
+    };
   }
 
   /**
