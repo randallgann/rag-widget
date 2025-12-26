@@ -87,8 +87,8 @@ function AccountDropdownMenu({
 
 const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initialUser }) => {
   const [user, setUser] = React.useState<UserProfileResponse['user'] | null>(initialUser || null);
-  const { 
-    addFiles, 
+  const {
+    addFiles,
     uploadJobs,
     startUpload,
     cancelUpload,
@@ -97,6 +97,7 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
     updateUploadJob,
     formatFileSize,
     getFileIcon,
+    getFileForJob,
     folders,
     createFolder
   } = useUpload();
@@ -297,6 +298,7 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
               onUpdateJob={updateUploadJob}
               formatFileSize={formatFileSize}
               getFileIcon={getFileIcon}
+              getFileForJob={getFileForJob}
             />
           )}
         </div>

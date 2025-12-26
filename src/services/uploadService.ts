@@ -19,11 +19,27 @@ const UPLOAD_PROCESSING_TOPIC = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-p
 // Supported file formats
 const SUPPORTED_AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
 const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
-const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS];
+const SUPPORTED_DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
+const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS, ...SUPPORTED_DOCUMENT_FORMATS];
 
 // File size limits
-const MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
+const MAX_MEDIA_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
+const MAX_DOCUMENT_FILE_SIZE = 100 * 1024 * 1024; // 100MB for documents
 const MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
+
+/**
+ * Check if a file extension is a document type
+ */
+function isDocumentFormat(ext: string): boolean {
+  return SUPPORTED_DOCUMENT_FORMATS.includes(ext.toLowerCase());
+}
+
+/**
+ * Get maximum file size based on file type
+ */
+function getMaxFileSize(ext: string): number {
+  return isDocumentFormat(ext) ? MAX_DOCUMENT_FILE_SIZE : MAX_MEDIA_FILE_SIZE;
+}
 
 export interface UploadFileOptions {
   userId: string;
@@ -51,15 +67,19 @@ class UploadService {
       throw new AppError('No file provided', 400);
     }
 
-    // Check file size
-    if (file.size > MAX_FILE_SIZE) {
-      throw new AppError(`File size exceeds maximum limit of ${MAX_FILE_SIZE / (1024 * 1024 * 1024)}GB`, 400);
-    }
-
-    // Check file format
+    // Check file format first (needed to determine size limit)
     const ext = path.extname(file.originalname).toLowerCase();
     if (!SUPPORTED_FORMATS.includes(ext)) {
       throw new AppError(`Unsupported file format. Supported formats: ${SUPPORTED_FORMATS.join(', ')}`, 400);
+    }
+
+    // Check file size based on type
+    const maxSize = getMaxFileSize(ext);
+    if (file.size > maxSize) {
+      const limitDisplay = isDocumentFormat(ext)
+        ? `${MAX_DOCUMENT_FILE_SIZE / (1024 * 1024)}MB`
+        : `${MAX_MEDIA_FILE_SIZE / (1024 * 1024 * 1024)}GB`;
+      throw new AppError(`File size exceeds maximum limit of ${limitDisplay} for ${isDocumentFormat(ext) ? 'documents' : 'media files'}`, 400);
     }
   }
 

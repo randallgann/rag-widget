@@ -4,33 +4,59 @@ import { AppError } from './errorHandler';
 // Configure multer for file uploads
 const storage = multer.memoryStorage(); // Store files in memory for GCS upload
 
+// Supported file extensions by category
+const supportedAudioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
+const supportedVideoFormats = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
+const supportedDocumentFormats = ['.pdf', '.docx', '.txt'];
+const supportedFormats = [...supportedAudioFormats, ...supportedVideoFormats, ...supportedDocumentFormats];
+
+// Supported MIME types by category
+const supportedAudioMimeTypes = [
+  'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/flac', 'audio/aac',
+  'audio/ogg', 'audio/mp4', 'audio/x-m4a',
+];
+const supportedVideoMimeTypes = [
+  'video/mp4', 'video/avi', 'video/quicktime', 'video/x-msvideo',
+  'video/x-ms-wmv', 'video/webm', 'video/x-flv', 'video/x-matroska',
+];
+const supportedDocumentMimeTypes = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+];
+const supportedMimeTypes = [...supportedAudioMimeTypes, ...supportedVideoMimeTypes, ...supportedDocumentMimeTypes];
+
+// Size limits by content type
+const MAX_MEDIA_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
+const MAX_DOCUMENT_SIZE = 100 * 1024 * 1024; // 100MB for documents
+
+/**
+ * Determine if a file extension is a document type
+ */
+function isDocumentExtension(ext: string): boolean {
+  return supportedDocumentFormats.includes(ext.toLowerCase());
+}
+
+/**
+ * Get the maximum file size based on file type
+ */
+function getMaxFileSize(ext: string): number {
+  return isDocumentExtension(ext) ? MAX_DOCUMENT_SIZE : MAX_MEDIA_SIZE;
+}
+
 // File filter function
 const fileFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
-  // Supported file extensions
-  const supportedAudioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
-  const supportedVideoFormats = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
-  const supportedFormats = [...supportedAudioFormats, ...supportedVideoFormats];
-
   const fileExt = file.originalname.toLowerCase().match(/\.[^.]*$/)?.[0];
-  
+
   if (!fileExt || !supportedFormats.includes(fileExt)) {
     return cb(new AppError(`Unsupported file format. Supported formats: ${supportedFormats.join(', ')}`, 400));
   }
-  
+
   // Additional MIME type validation
-  const supportedMimeTypes = [
-    // Audio
-    'audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/flac', 'audio/aac', 
-    'audio/ogg', 'audio/mp4', 'audio/x-m4a',
-    // Video
-    'video/mp4', 'video/avi', 'video/quicktime', 'video/x-msvideo',
-    'video/x-ms-wmv', 'video/webm', 'video/x-flv', 'video/x-matroska',
-  ];
-  
   if (!supportedMimeTypes.includes(file.mimetype)) {
     return cb(new AppError('Invalid file type detected', 400));
   }
-  
+
   cb(null, true);
 };
 

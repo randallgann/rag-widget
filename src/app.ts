@@ -14,6 +14,7 @@ import sequelize from './config/db';
 import fs from 'fs';
 import { videoProcStatusSubscriber } from './services/processing/videoProcStatusSubscriber';
 import { transcriptMemoryService } from './services/transcription/transcriptMemoryService';
+import { documentProcessorService } from './services/processing/documentPubSubHandler';
 import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 
@@ -309,7 +310,16 @@ if (process.env.NODE_ENV !== 'test') {
         logger.error('Failed to start transcript memory service:', error);
         // Continue application execution even if service fails
       }
-      
+
+      // Start the document processor service
+      try {
+        await documentProcessorService.start();
+        logger.info('Document processor service started');
+      } catch (error) {
+        logger.error('Failed to start document processor service:', error);
+        // Continue application execution even if service fails
+      }
+
       // Start kernel status monitor
       try {
         kernelStatusMonitor.start();
@@ -340,20 +350,25 @@ if (process.env.NODE_ENV !== 'test') {
 // Add cleanup handlers for graceful shutdown
 process.on('SIGTERM', () => {
   logger.info('SIGTERM signal received. Shutting down gracefully...');
-  
+
   // Stop kernel status monitor
   kernelStatusMonitor.stop();
-  
+
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
     videoProcStatusSubscriber.stop();
   }
-  
+
   // Stop transcript memory service
   if (transcriptMemoryService && typeof transcriptMemoryService.stop === 'function') {
     transcriptMemoryService.stop();
   }
-  
+
+  // Stop document processor service
+  if (documentProcessorService && typeof documentProcessorService.stop === 'function') {
+    documentProcessorService.stop();
+  }
+
   // Close server and exit
   server.close(() => {
     logger.info('Server closed. Exiting process.');
@@ -363,15 +378,25 @@ process.on('SIGTERM', () => {
 
 process.on('SIGINT', () => {
   logger.info('SIGINT signal received. Shutting down gracefully...');
-  
+
   // Stop kernel status monitor
   kernelStatusMonitor.stop();
-  
+
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
     videoProcStatusSubscriber.stop();
   }
-  
+
+  // Stop transcript memory service
+  if (transcriptMemoryService && typeof transcriptMemoryService.stop === 'function') {
+    transcriptMemoryService.stop();
+  }
+
+  // Stop document processor service
+  if (documentProcessorService && typeof documentProcessorService.stop === 'function') {
+    documentProcessorService.stop();
+  }
+
   // Close server and exit
   server.close(() => {
     logger.info('Server closed. Exiting process.');

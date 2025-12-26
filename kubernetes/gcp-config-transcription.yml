@@ -24,7 +24,13 @@ data:
   TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-transcription-outputs"
   TRANSCRIPTION_TEMP_BUCKET: "rag-widget-audio-chunks"
   TRANSCRIPTION_LOGS_BUCKET: "rag-widget-processing-logs"
-  
+
+  # Document Upload Processing configuration for LOCAL DEVELOPMENT (Minikube)
+  # Uses separate -dev suffix topics for isolation from production
+  UPLOAD_PROCESSING_TOPIC: "upload-processing-requests-dev"
+  UPLOAD_PROCESSING_SUBSCRIPTION: "upload-processing-requests-dev-sub"
+  GCS_UPLOAD_BUCKET: "rag-widget-uploads"
+
   # Processing configuration
   MAX_CONCURRENT_JOBS: "3"
   PROCESSING_TIMEOUT: "3600"

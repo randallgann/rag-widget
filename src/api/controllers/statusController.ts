@@ -94,7 +94,29 @@ export const setupWebSocketServer = (server: Server) => {
     
     logger.debug(`Sent status update to ${sentCount}/${connections.length} active clients`);
   });
-  
+
+  // Set up event listener for upload/document status updates from videoProcStatusSubscriber
+  videoProcStatusSubscriber.on('uploadStatusUpdate', (statusUpdate) => {
+    // Broadcast upload status update to all connected WebSocket clients
+    const payload = JSON.stringify({
+      ...statusUpdate,
+      type: 'upload_status',
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.debug(`Broadcasting upload status for ${statusUpdate.uploadId} to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent upload status update to ${sentCount}/${connections.length} active clients`);
+  });
+
   // Set up event listeners for transcript memory service
   transcriptMemoryService.on('statusUpdate', (statusUpdate) => {
     // Broadcast memory import status updates to WebSocket clients
@@ -117,6 +139,78 @@ export const setupWebSocketServer = (server: Server) => {
     logger.debug(`Sent memory import status to ${sentCount}/${connections.length} active clients`);
   });
   
+  // Listen for document upload status updates
+  transcriptMemoryService.on('uploadStatusUpdate', (statusUpdate) => {
+    // Broadcast upload status updates to WebSocket clients
+    const payload = JSON.stringify({
+      ...statusUpdate,
+      type: 'upload_status',
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.debug(`Broadcasting upload status for upload ${statusUpdate.uploadId} to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent upload status to ${sentCount}/${connections.length} active clients`);
+  });
+
+  // Listen for document import success
+  transcriptMemoryService.on('documentImported', (importResult) => {
+    // Broadcast successful document import results
+    const payload = JSON.stringify({
+      type: 'document_imported',
+      uploadId: importResult.uploadId,
+      messageId: importResult.messageId,
+      documentType: importResult.documentType,
+      collectionName: importResult.collectionName,
+      segmentsImported: importResult.segmentsImported,
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.info(`Broadcasting document import success for upload ${importResult.uploadId} (${importResult.segmentsImported} segments) to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent document import success to ${sentCount}/${connections.length} active clients`);
+  });
+
+  // Listen for document import errors
+  transcriptMemoryService.on('documentImportError', (errorResult) => {
+    // Broadcast document import errors
+    const payload = JSON.stringify({
+      type: 'document_import_error',
+      uploadId: errorResult.uploadId,
+      messageId: errorResult.messageId,
+      error: errorResult.error,
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.error(`Broadcasting document import error for upload ${errorResult.uploadId} to ${connections.length} clients: ${errorResult.error}`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent document import error to ${sentCount}/${connections.length} active clients`);
+  });
+
   transcriptMemoryService.on('transcriptImported', (importResult) => {
     // Broadcast successful import results
     const payload = JSON.stringify({

@@ -7,6 +7,7 @@ import {
   ExclamationTriangleIcon,
   CheckCircleIcon,
   DocumentIcon,
+  DocumentTextIcon,
   MusicalNoteIcon,
   VideoCameraIcon
 } from '@heroicons/react/24/outline';
@@ -27,10 +28,20 @@ interface FileValidationResult {
   warnings?: string[];
 }
 
+// File format constants
+const AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
+const VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
+const DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
+const ALL_FORMATS = [...AUDIO_FORMATS, ...VIDEO_FORMATS, ...DOCUMENT_FORMATS];
+
+// File size limits
+const MAX_MEDIA_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
+const MAX_DOCUMENT_SIZE = 100 * 1024 * 1024; // 100MB for documents
+
 export const UploadZone: React.FC<UploadZoneProps> = ({
   onFilesSelected,
-  acceptedFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma', '.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'],
-  maxFileSize = 2 * 1024 * 1024 * 1024, // 2GB
+  acceptedFormats = ALL_FORMATS,
+  maxFileSize = MAX_MEDIA_SIZE,
   maxFiles = 10,
   disabled = false,
   className
@@ -38,6 +49,16 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   const [dragOver, setDragOver] = useState(false);
   const [dragCount, setDragCount] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Check if extension is a document type
+  const isDocumentFormat = useCallback((ext: string): boolean => {
+    return DOCUMENT_FORMATS.includes(ext.toLowerCase());
+  }, []);
+
+  // Get max file size based on file type
+  const getMaxFileSizeForType = useCallback((ext: string): number => {
+    return isDocumentFormat(ext) ? MAX_DOCUMENT_SIZE : MAX_MEDIA_SIZE;
+  }, [isDocumentFormat]);
 
   // File validation
   const validateFiles = useCallback((fileList: FileList): { validFiles: File[]; errors: string[] } => {
@@ -52,23 +73,29 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
 
     files.forEach((file, index) => {
       const ext = file.name.toLowerCase().match(/\.[^.]*$/)?.[0];
-      
+
       if (!ext || !acceptedFormats.includes(ext)) {
         errors.push(`File ${index + 1}: Unsupported format "${ext}". Supported: ${acceptedFormats.join(', ')}`);
         return;
       }
-      
-      if (file.size > maxFileSize) {
-        const sizeMB = Math.round(maxFileSize / (1024 * 1024));
-        errors.push(`File ${index + 1}: Too large (${formatFileSize(file.size)}). Maximum: ${sizeMB}MB`);
+
+      // Use type-specific file size limits
+      const fileSizeLimit = getMaxFileSizeForType(ext);
+      if (file.size > fileSizeLimit) {
+        const isDocument = isDocumentFormat(ext);
+        const limitDisplay = isDocument
+          ? `${Math.round(MAX_DOCUMENT_SIZE / (1024 * 1024))}MB`
+          : `${Math.round(MAX_MEDIA_SIZE / (1024 * 1024 * 1024))}GB`;
+        const fileType = isDocument ? 'documents' : 'media files';
+        errors.push(`File ${index + 1}: Too large (${formatFileSize(file.size)}). Maximum for ${fileType}: ${limitDisplay}`);
         return;
       }
-      
+
       validFiles.push(file);
     });
 
     return { validFiles, errors };
-  }, [acceptedFormats, maxFileSize, maxFiles]);
+  }, [acceptedFormats, maxFiles, getMaxFileSizeForType, isDocumentFormat]);
 
   // Format file size helper
   const formatFileSize = useCallback((bytes: number): string => {
@@ -82,14 +109,15 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
   // Get file icon based on extension
   const getFileTypeIcon = useCallback((filename: string) => {
     const ext = filename.toLowerCase().match(/\.[^.]*$/)?.[0];
-    const audioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
-    const videoFormats = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
-    
-    if (audioFormats.includes(ext || '')) {
+
+    if (AUDIO_FORMATS.includes(ext || '')) {
       return <MusicalNoteIcon className="w-8 h-8 text-blue-500" />;
     }
-    if (videoFormats.includes(ext || '')) {
+    if (VIDEO_FORMATS.includes(ext || '')) {
       return <VideoCameraIcon className="w-8 h-8 text-green-500" />;
+    }
+    if (DOCUMENT_FORMATS.includes(ext || '')) {
+      return <DocumentTextIcon className="w-8 h-8 text-orange-500" />;
     }
     return <DocumentIcon className="w-8 h-8 text-gray-500" />;
   }, []);
@@ -240,9 +268,9 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
                 'text-gray-500 dark:text-gray-400': disabled,
               }
             )}>
-              {dragOver && !disabled ? 'Drop files here' : 'Upload files for transcription'}
+              {dragOver && !disabled ? 'Drop files here' : 'Upload files for processing'}
             </Heading>
-            
+
             <Text className={clsx(
               'transition-colors duration-200',
               {
@@ -252,7 +280,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
               }
             )}>
               {!disabled ? (
-                <>Drag & drop your audio or video files here, or{' '}
+                <>Drag & drop your audio, video, or document files here, or{' '}
                 <span className="font-medium underline">click to browse</span></>
               ) : (
                 'Upload disabled'
@@ -287,9 +315,13 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
                 <VideoCameraIcon className="w-4 h-4 text-green-500" />
                 <span>Video: MP4, AVI, MOV, MKV, WMV, WEBM, FLV, M4V</span>
               </div>
+              <div className="flex items-center space-x-2">
+                <DocumentTextIcon className="w-4 h-4 text-orange-500" />
+                <span>Documents: PDF, DOCX, TXT</span>
+              </div>
             </div>
             <Text className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-              Maximum file size: {Math.round(maxFileSize / (1024 * 1024))}MB per file • 
+              Maximum file size: {Math.round(MAX_MEDIA_SIZE / (1024 * 1024 * 1024))}GB for media, {Math.round(MAX_DOCUMENT_SIZE / (1024 * 1024))}MB for documents •
               Up to {maxFiles} files at once
             </Text>
           </div>

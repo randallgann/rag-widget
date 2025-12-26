@@ -4,6 +4,7 @@ import { EventEmitter } from 'events';
 import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Channel from '../../db/models/Channel';
+import Upload from '../../db/models/Upload';
 import { config } from '../../config/environment';
 
 /**
@@ -11,6 +12,7 @@ import { config } from '../../config/environment';
  */
 interface VideoCompletionMessage {
   message_id: string;
+  type?: 'video';  // Optional, defaults to video for backward compatibility
   video_id: string; // YouTube video ID
   video_url: string;
   status: 'completed' | 'failed';
@@ -21,6 +23,40 @@ interface VideoCompletionMessage {
   error?: string;
   timestamp: string;
 }
+
+/**
+ * Interface for document processing completion messages
+ */
+interface DocumentCompletionMessage {
+  message_id: string;
+  type: 'document';
+  upload_id: string;
+  video_id: string;  // Same as upload_id for compatibility
+  user_id: string;
+  channel_id: string;  // folderId
+  status: 'completed' | 'failed';
+  segments: Array<{
+    text: string;
+    start_time: number;
+    end_time: number;
+  }>;
+  metadata: {
+    documentType: 'pdf' | 'docx' | 'txt';
+    filename: string;
+    title: string;
+    pageCount?: number;
+    chunkCount: number;
+    totalCharacters: number;
+    estimatedTokens: number;
+  };
+  error?: string;
+  timestamp: string;
+}
+
+/**
+ * Union type for completion messages
+ */
+type CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage;
 
 /**
  * Interface for transcript JSON structure from GCS
@@ -154,37 +190,79 @@ export class TranscriptMemoryService extends EventEmitter {
   }
   
   /**
-   * Handle incoming video completion messages
+   * Handle incoming completion messages (video or document)
    */
   private async handleCompletionMessage(message: Message) {
     try {
       const messageStr = Buffer.from(message.data).toString();
       logger.debug(`Raw completion message: ${messageStr}`);
-      
-      const data: VideoCompletionMessage = JSON.parse(messageStr);
-      
-      logger.info(`Received completion message for video ${data.video_id}:`, {
-        messageId: data.message_id,
-        status: data.status,
-        transcriptLocation: data.transcript_location
-      });
-      
-      // Only process successful completions with transcript location
-      if (data.status !== 'completed' || !data.transcript_location) {
-        logger.info(`Skipping video ${data.video_id} - status: ${data.status}, location: ${data.transcript_location}`);
-        message.ack();
-        return;
+
+      const data = JSON.parse(messageStr);
+
+      // Route based on message type
+      if (data.type === 'document') {
+        await this.handleDocumentCompletion(data as DocumentCompletionMessage, message);
+      } else {
+        // Default to video for backward compatibility
+        await this.handleVideoCompletion(data as VideoCompletionMessage, message);
       }
-      
-      // Process the transcript
-      await this.processTranscript(data);
-      
-      message.ack();
     } catch (error: any) {
       logger.error(`Error processing completion message: ${error.message}`);
       logger.error(`Message data: ${Buffer.from(message.data).toString()}`);
       message.ack(); // Acknowledge to prevent infinite redelivery
     }
+  }
+
+  /**
+   * Handle video completion messages
+   */
+  private async handleVideoCompletion(data: VideoCompletionMessage, message: Message) {
+    logger.info(`Received video completion message for ${data.video_id}:`, {
+      messageId: data.message_id,
+      status: data.status,
+      transcriptLocation: data.transcript_location
+    });
+
+    // Only process successful completions with transcript location
+    if (data.status !== 'completed' || !data.transcript_location) {
+      logger.info(`Skipping video ${data.video_id} - status: ${data.status}, location: ${data.transcript_location}`);
+      message.ack();
+      return;
+    }
+
+    // Process the transcript
+    await this.processTranscript(data);
+
+    message.ack();
+  }
+
+  /**
+   * Handle document completion messages
+   */
+  private async handleDocumentCompletion(data: DocumentCompletionMessage, message: Message) {
+    logger.info(`Received document completion message for upload ${data.upload_id}:`, {
+      messageId: data.message_id,
+      status: data.status,
+      documentType: data.metadata?.documentType,
+      chunkCount: data.metadata?.chunkCount
+    });
+
+    // Handle failed documents
+    if (data.status !== 'completed') {
+      logger.error(`Document processing failed for upload ${data.upload_id}: ${data.error}`);
+      message.ack();
+      return;
+    }
+
+    // Validate required fields
+    if (!data.segments || data.segments.length === 0) {
+      logger.error(`No segments found in document completion for upload ${data.upload_id}`);
+      message.ack();
+      return;
+    }
+
+    await this.processDocument(data);
+    message.ack();
   }
   
   /**
@@ -282,7 +360,133 @@ export class TranscriptMemoryService extends EventEmitter {
       });
     }
   }
-  
+
+  /**
+   * Process a completed document by importing segments to chat-copilot
+   */
+  private async processDocument(completionData: DocumentCompletionMessage) {
+    const { upload_id, user_id, channel_id, segments, metadata, message_id } = completionData;
+
+    try {
+      logger.info(`Processing document for upload ${upload_id} (${metadata.documentType})`);
+
+      // Find the upload in database
+      const upload = await Upload.findByPk(upload_id);
+      if (!upload) {
+        logger.error(`Upload not found in database for ID: ${upload_id}`);
+        return;
+      }
+
+      // Update upload status to indicate memory import is starting
+      await this.updateUploadStatus(upload_id, 'processing', 90, 'memory_import');
+
+      // Prepare import request for chat-copilot
+      const importRequest: ChatCopilotImportRequest = {
+        userId: user_id,
+        channelId: channel_id || 'default',
+        videoId: upload_id,  // Using uploadId as the content identifier
+        videoTitle: metadata.title || upload.title,
+        videoUrl: `document://${upload_id}/${metadata.filename}`,  // Document URI scheme
+        segments: segments.map(segment => ({
+          text: segment.text,
+          startTime: segment.start_time,
+          endTime: segment.end_time
+        }))
+      };
+
+      logger.info(`Importing ${importRequest.segments.length} document segments to chat-copilot for upload ${upload_id}`);
+
+      // Update progress
+      await this.updateUploadStatus(upload_id, 'processing', 95, 'generating_embeddings');
+
+      // Import to chat-copilot
+      const importResponse = await this.importToChatCopilot(importRequest);
+
+      if (importResponse.status === 'success') {
+        // Update upload status to completed
+        await this.updateUploadStatus(upload_id, 'completed', 100, 'completed');
+
+        logger.info(`Successfully imported document for upload ${upload_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
+
+        // Emit success event
+        this.emit('documentImported', {
+          uploadId: upload_id,
+          messageId: message_id,
+          documentType: metadata.documentType,
+          collectionName: importResponse.collectionName,
+          segmentsImported: importResponse.segmentsImported
+        });
+      } else {
+        throw new Error(importResponse.error || 'Unknown import error');
+      }
+
+    } catch (error: any) {
+      logger.error(`Error processing document for upload ${upload_id}:`, error);
+
+      // Update status to failed
+      try {
+        await this.updateUploadStatus(upload_id, 'failed', 90, 'memory_import', error.message);
+      } catch (updateError) {
+        logger.error('Failed to update upload status after error:', updateError);
+      }
+
+      // Emit error event
+      this.emit('documentImportError', {
+        uploadId: upload_id,
+        messageId: message_id,
+        error: error.message
+      });
+    }
+  }
+
+  /**
+   * Update upload status in database
+   */
+  private async updateUploadStatus(
+    uploadId: string,
+    status: 'processing' | 'completed' | 'failed',
+    progress: number,
+    stage?: string,
+    error?: string
+  ) {
+    try {
+      const updateData: Record<string, any> = {
+        processingStatus: status,
+        processingProgress: progress,
+        processingLastUpdated: new Date()
+      };
+
+      if (stage !== undefined) {
+        updateData.processingStage = stage;
+      }
+      if (error !== undefined) {
+        updateData.processingError = error;
+      }
+      if (status === 'completed') {
+        updateData.processingCompletedAt = new Date();
+      }
+
+      await Upload.update(updateData, {
+        where: { id: uploadId }
+      });
+
+      logger.debug(`Updated upload ${uploadId} status: ${status} (${progress}%) - ${stage}`);
+
+      // Emit status update event for WebSocket broadcasting
+      this.emit('uploadStatusUpdate', {
+        uploadId: uploadId,
+        processingStatus: status,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      });
+
+    } catch (updateError: any) {
+      logger.error(`Error updating upload status: ${updateError.message}`);
+    }
+  }
+
   /**
    * Download transcript JSON from GCS
    */

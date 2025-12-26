@@ -79,6 +79,62 @@ User clicks "Process" → API Service → Pub/Sub Topic → Transcriptor Service
 - View status: `kubectl get pods | grep transcriptor`
 - Debug messages: Enable LOG_LEVEL=DEBUG
 
+## Document Upload Processing Service
+
+### Overview
+The document upload processing service handles PDF, DOCX, and TXT file uploads. Documents are processed in-process by the API service (unlike video transcription which uses a separate service).
+
+### Supported Formats
+- **PDF**: Uses `pdf-parse` library for text extraction
+- **DOCX**: Uses `mammoth` library for text extraction
+- **TXT**: Direct text reading with encoding detection (`chardet`, `iconv-lite`)
+
+### Processing Flow
+```
+User uploads file → API Service → GCS bucket → Pub/Sub message
+                         ↓
+                   documentPubSubHandler picks up message
+                         ↓
+                   documentProcessor extracts text
+                         ↓
+                   chunker splits into segments
+                         ↓
+                   Publishes completion to results topic
+                         ↓
+                   TranscriptMemoryService imports to chat-copilot
+                         ↓
+                   WebSocket broadcasts status updates
+```
+
+### GCP Resources (Document Processing)
+
+**Cloud Storage**:
+- `rag-widget-uploads`: Stores uploaded document files
+
+**Pub/Sub Topics & Subscriptions**:
+- `upload-processing-requests` → `upload-processing-requests-sub` (processing queue)
+- Uses existing `video-processing-progress` for status updates
+- Uses existing `video-processing-results` for completion notifications
+
+**Setup Script**: `./scripts/setup-gcp-upload-resources.sh`
+
+### Key Files
+- `src/services/processing/documentProcessor.ts`: Main processing orchestration
+- `src/services/processing/documentPubSubHandler.ts`: Pub/Sub message handling
+- `src/services/processing/chunker.ts`: Text chunking with overlap
+- `src/services/processing/extractors/pdfExtractor.ts`: PDF text extraction
+- `src/services/processing/extractors/docxExtractor.ts`: DOCX text extraction
+- `src/services/processing/extractors/textExtractor.ts`: Plain text extraction
+
+### Environment Variables
+- `GCS_UPLOAD_BUCKET`: Upload bucket name (default: `rag-widget-uploads`)
+- `UPLOAD_PROCESSING_TOPIC`: Pub/Sub topic (default: `upload-processing-requests`)
+- `UPLOAD_PROCESSING_SUBSCRIPTION`: Subscription name (default: `upload-processing-requests-sub`)
+
+### File Size Limits
+- **Documents (PDF, DOCX, TXT)**: 100MB max
+- **Media (Audio/Video)**: 2GB max
+
 ## Project Commands
 - Build: `npm run build`
 - Development: `npm run dev`

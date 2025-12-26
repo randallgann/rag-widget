@@ -1,7 +1,10 @@
 #!/bin/bash
 
 # Deploy to Minikube with YouTube Video Transcription Service
-# This script should be run after build-minikube-images.sh and setup-gcp-transcription-resources.sh
+# This script should be run after:
+#   1. build-minikube-images.sh
+#   2. setup-gcp-transcription-resources.sh
+#   3. setup-gcp-upload-resources.sh
 
 set -e  # Exit on any error
 
