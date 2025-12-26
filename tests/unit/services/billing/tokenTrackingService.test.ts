@@ -31,6 +31,7 @@ jest.mock('../../../../src/db/models/ChatMessage', () => ({
   __esModule: true,
   default: {
     findOne: jest.fn(),
+    findByPk: jest.fn(),
     update: jest.fn(),
   },
 }));
@@ -63,10 +64,14 @@ describe('TokenTrackingService', () => {
   const messageId = 'test-message-id';
   const chatSessionId = 'test-session-id';
 
-  // Mock transaction
+  // Mock transaction with pessimistic locking support
   const mockTransaction = {
     commit: jest.fn(),
     rollback: jest.fn(),
+    LOCK: {
+      UPDATE: 'UPDATE',
+      SHARE: 'SHARE',
+    },
   };
 
   beforeEach(() => {
@@ -86,10 +91,16 @@ describe('TokenTrackingService', () => {
     describe('when no original consumption transaction is found', () => {
       it('should store actual usage and return result with no adjustment', async () => {
         // Arrange
+        // First call: idempotency check - message exists but not reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
         (TokenTransaction.findOne as MockFn).mockResolvedValue(null as any);
         (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
 
-        // Mock getTokenBalance
+        // Mock user fetch with pessimistic lock
         (User.findByPk as MockFn).mockResolvedValue({
           tokenBalance: 1000,
           trialTokensRemaining: 500,
@@ -115,10 +126,25 @@ describe('TokenTrackingService', () => {
         expect(result.adjustmentApplied).toBe(false);
         expect(result.adjustmentDirection).toBe('none');
 
-        // Verify ChatMessage was updated with actual usage
+        // Verify idempotency check was performed
+        expect(ChatMessage.findByPk).toHaveBeenCalledWith(messageId, { transaction: mockTransaction });
+
+        // Verify user was fetched with pessimistic lock
+        expect(User.findByPk).toHaveBeenCalledWith(userId, {
+          transaction: mockTransaction,
+          lock: mockTransaction.LOCK.UPDATE
+        });
+
+        // Verify ChatMessage was updated with actual usage + reconciliation flag
         expect(ChatMessage.update).toHaveBeenCalledWith(
-          { tokenUsage: actualUsage },
-          { where: { id: messageId } }
+          expect.objectContaining({
+            tokenUsage: expect.objectContaining({
+              totalTokens: 150,
+              reconciled: true,
+              reconciledAt: expect.any(String)
+            })
+          }),
+          { where: { id: messageId }, transaction: mockTransaction }
         );
       });
     });
@@ -128,6 +154,12 @@ describe('TokenTrackingService', () => {
         // Arrange - estimate 100, actual 105 (5% difference, below 10% threshold)
         const estimatedTokens = 100;
         const actualTokens = 105;
+
+        // Idempotency check - message not yet reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
 
         (TokenTransaction.findOne as MockFn).mockResolvedValue({
           id: 'transaction-id',
@@ -164,15 +196,17 @@ describe('TokenTrackingService', () => {
         expect(result.adjustmentApplied).toBe(false);
         expect(result.adjustmentDirection).toBe('none');
 
-        // Verify ChatMessage was updated with actual usage + estimate
+        // Verify ChatMessage was updated with actual usage + estimate + reconciliation flag
         expect(ChatMessage.update).toHaveBeenCalledWith(
           expect.objectContaining({
             tokenUsage: expect.objectContaining({
               totalTokens: actualTokens,
-              estimatedTokens: estimatedTokens
+              estimatedTokens: estimatedTokens,
+              reconciled: true,
+              reconciledAt: expect.any(String)
             })
           }),
-          { where: { id: messageId } }
+          { where: { id: messageId }, transaction: mockTransaction }
         );
       });
     });
@@ -183,6 +217,12 @@ describe('TokenTrackingService', () => {
         const estimatedTokens = 100;
         const actualTokens = 150;
         const difference = actualTokens - estimatedTokens; // 50
+
+        // Idempotency check - message not yet reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
 
         const mockUserUpdate = jest.fn();
         const mockUser = {
@@ -245,6 +285,12 @@ describe('TokenTrackingService', () => {
         const estimatedTokens = 100;
         const actualTokens = 200;
 
+        // Idempotency check - message not yet reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
         const mockUserUpdate = jest.fn();
         const mockUser = {
           id: userId,
@@ -293,6 +339,12 @@ describe('TokenTrackingService', () => {
         const estimatedTokens = 200;
         const actualTokens = 100;
         const creditAmount = estimatedTokens - actualTokens; // 100
+
+        // Idempotency check - message not yet reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
 
         const mockUserUpdate = jest.fn();
         const mockUser = {
@@ -360,6 +412,12 @@ describe('TokenTrackingService', () => {
         const estimatedTokens = 100;
         const actualTokens = 111;
 
+        // Idempotency check
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
         const mockUserUpdate = jest.fn();
         const mockUser = {
           id: userId,
@@ -389,6 +447,12 @@ describe('TokenTrackingService', () => {
         // Absolute threshold of 50 tokens: 500 -> 551 (51 token difference, just over)
         const estimatedTokens = 500;
         const actualTokens = 551;
+
+        // Idempotency check
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
 
         const mockUserUpdate = jest.fn();
         const mockUser = {
@@ -420,6 +484,12 @@ describe('TokenTrackingService', () => {
         const estimatedTokens = 1000;
         const actualTokens = 1045;
 
+        // Idempotency check
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
         (TokenTransaction.findOne as MockFn).mockResolvedValue({
           tokens: -estimatedTokens,
         } as any);
@@ -437,6 +507,203 @@ describe('TokenTrackingService', () => {
         );
 
         expect(result.adjustmentApplied).toBe(false);
+      });
+    });
+
+    describe('race condition prevention', () => {
+      it('should reject duplicate reconciliation requests (idempotency)', async () => {
+        // Arrange - message was already reconciled
+        const previousReconciliationTime = '2025-12-26T10:00:00.000Z';
+
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: {
+            totalTokens: 100,
+            estimatedTokens: 150,
+            reconciled: true,
+            reconciledAt: previousReconciliationTime
+          }
+        } as any);
+
+        // Mock for getTokenBalance call after rollback
+        (User.findByPk as MockFn).mockResolvedValue({
+          tokenBalance: 1000,
+          trialTokensRemaining: 500,
+          subscriptionStatus: 'active'
+        } as any);
+
+        const actualUsage: ActualTokenUsage = {
+          totalTokens: 100, // Attacker trying to reconcile again
+        };
+
+        // Act
+        const result = await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          actualUsage
+        );
+
+        // Assert - should return early without processing
+        expect(result.adjustmentApplied).toBe(false);
+        expect(result.adjustmentDirection).toBe('none');
+
+        // Verify transaction was rolled back
+        expect(mockTransaction.rollback).toHaveBeenCalled();
+        expect(mockTransaction.commit).not.toHaveBeenCalled();
+
+        // Verify no token adjustment was attempted
+        expect(TokenTransaction.create).not.toHaveBeenCalled();
+        expect(ChatMessage.update).not.toHaveBeenCalled();
+      });
+
+      it('should use pessimistic locking when fetching user', async () => {
+        // Arrange
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        const mockUserUpdate = jest.fn();
+        const mockUser = {
+          id: userId,
+          tokenBalance: 1000,
+          trialTokensRemaining: 500,
+          update: mockUserUpdate,
+        };
+
+        (TokenTransaction.findOne as MockFn).mockResolvedValue({
+          tokens: -100,
+        } as any);
+        (User.findByPk as MockFn).mockResolvedValue(mockUser as any);
+        (TokenTransaction.create as MockFn).mockResolvedValue({} as any);
+        (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
+
+        // Act
+        await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          { totalTokens: 200 }
+        );
+
+        // Assert - verify pessimistic lock was used
+        expect(User.findByPk).toHaveBeenCalledWith(userId, {
+          transaction: mockTransaction,
+          lock: mockTransaction.LOCK.UPDATE
+        });
+      });
+
+      it('should execute all operations within a single transaction', async () => {
+        // Arrange
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        const mockUserUpdate = jest.fn();
+        const mockUser = {
+          id: userId,
+          tokenBalance: 1000,
+          trialTokensRemaining: 500,
+          update: mockUserUpdate,
+        };
+
+        (TokenTransaction.findOne as MockFn).mockResolvedValue({
+          tokens: -100,
+        } as any);
+        (User.findByPk as MockFn).mockResolvedValue(mockUser as any);
+        (TokenTransaction.create as MockFn).mockResolvedValue({} as any);
+        (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
+
+        // Act
+        await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          { totalTokens: 200 }
+        );
+
+        // Assert - verify all operations used the same transaction
+        expect(ChatMessage.findByPk).toHaveBeenCalledWith(
+          messageId,
+          { transaction: mockTransaction }
+        );
+        expect(TokenTransaction.findOne).toHaveBeenCalledWith(
+          expect.objectContaining({ transaction: mockTransaction })
+        );
+        expect(mockUserUpdate).toHaveBeenCalledWith(
+          expect.any(Object),
+          { transaction: mockTransaction }
+        );
+        expect(TokenTransaction.create).toHaveBeenCalledWith(
+          expect.any(Object),
+          { transaction: mockTransaction }
+        );
+        expect(ChatMessage.update).toHaveBeenCalledWith(
+          expect.any(Object),
+          expect.objectContaining({ transaction: mockTransaction })
+        );
+
+        // Verify transaction was committed
+        expect(mockTransaction.commit).toHaveBeenCalled();
+      });
+
+      it('should rollback transaction on error', async () => {
+        // Arrange
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        (User.findByPk as MockFn).mockRejectedValue(new Error('Database error'));
+
+        // Act & Assert
+        await expect(tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          { totalTokens: 100 }
+        )).rejects.toThrow('Database error');
+
+        expect(mockTransaction.rollback).toHaveBeenCalled();
+        expect(mockTransaction.commit).not.toHaveBeenCalled();
+      });
+
+      it('should mark message as reconciled with timestamp', async () => {
+        // Arrange
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        (TokenTransaction.findOne as MockFn).mockResolvedValue({
+          tokens: -100,
+        } as any);
+        (User.findByPk as MockFn).mockResolvedValue({
+          tokenBalance: 1000,
+          trialTokensRemaining: 500,
+        } as any);
+        (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
+
+        // Act
+        await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          { totalTokens: 105 } // Within threshold, no adjustment needed
+        );
+
+        // Assert - verify reconciliation flag was set
+        expect(ChatMessage.update).toHaveBeenCalledWith(
+          expect.objectContaining({
+            tokenUsage: expect.objectContaining({
+              reconciled: true,
+              reconciledAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/)
+            })
+          }),
+          expect.any(Object)
+        );
       });
     });
   });

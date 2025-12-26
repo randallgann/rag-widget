@@ -26,6 +26,10 @@ export interface ActualTokenUsage {
 
   // For reconciliation - what we estimated before actual was known
   estimatedTokens?: number;
+
+  // Reconciliation tracking for idempotency (prevents duplicate reconciliations)
+  reconciled?: boolean;
+  reconciledAt?: string;
 }
 
 /**
