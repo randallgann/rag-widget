@@ -6,10 +6,13 @@ const UPLOAD_STORAGE_KEY = 'rag-widget-uploads';
 // Supported file formats (from UI design document)
 export const SUPPORTED_AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
 export const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
-export const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS];
+export const SUPPORTED_DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
+export const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS, ...SUPPORTED_DOCUMENT_FORMATS];
 
 // File size limits
-export const MAX_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB
+export const MAX_MEDIA_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
+export const MAX_DOCUMENT_FILE_SIZE = 100 * 1024 * 1024; // 100MB for documents
+export const MAX_FILE_SIZE = MAX_MEDIA_FILE_SIZE; // Default to max media size for backwards compatibility
 export const MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
 
 // Upload interfaces
@@ -128,10 +131,11 @@ interface UploadContextType {
   
   // Validation
   validateFile: (file: File) => FileValidationResult;
-  
+
   // Utility functions
   formatFileSize: (bytes: number) => string;
   getFileIcon: (filename: string) => string;
+  getFileForJob: (jobId: string) => File | undefined;
 }
 
 const UploadContext = createContext<UploadContextType | undefined>(undefined);
@@ -150,33 +154,47 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   const [folders, setFolders] = useState<Folder[]>([]);
   const [loading, setLoading] = useState(false);
 
+  // Store File objects separately (can't be serialized to localStorage)
+  const fileMapRef = React.useRef<Map<string, File>>(new Map());
+
+  // Check if extension is a document type
+  const isDocumentFormat = useCallback((ext: string): boolean => {
+    return SUPPORTED_DOCUMENT_FORMATS.includes(ext.toLowerCase());
+  }, []);
+
   // File validation function
   const validateFile = useCallback((file: File): FileValidationResult => {
     const ext = file.name.toLowerCase().match(/\.[^.]*$/)?.[0];
-    
+
     if (!ext || !SUPPORTED_FORMATS.includes(ext)) {
-      return { 
-        valid: false, 
-        error: `Unsupported file format. Supported formats: ${SUPPORTED_FORMATS.join(', ')}` 
+      return {
+        valid: false,
+        error: `Unsupported file format. Supported formats: ${SUPPORTED_FORMATS.join(', ')}`
       };
     }
-    
-    if (file.size > MAX_FILE_SIZE) {
-      return { 
-        valid: false, 
-        error: `File size exceeds maximum limit of ${formatFileSize(MAX_FILE_SIZE)}` 
+
+    // Use type-specific file size limits
+    const maxSize = isDocumentFormat(ext) ? MAX_DOCUMENT_FILE_SIZE : MAX_MEDIA_FILE_SIZE;
+    if (file.size > maxSize) {
+      const limitDisplay = isDocumentFormat(ext)
+        ? `${Math.round(MAX_DOCUMENT_FILE_SIZE / (1024 * 1024))}MB`
+        : `${Math.round(MAX_MEDIA_FILE_SIZE / (1024 * 1024 * 1024))}GB`;
+      const fileType = isDocumentFormat(ext) ? 'documents' : 'media files';
+      return {
+        valid: false,
+        error: `File size exceeds maximum limit of ${limitDisplay} for ${fileType}`
       };
     }
-    
+
     const warnings: string[] = [];
-    
+
     // Add warnings for large files
     if (file.size > 500 * 1024 * 1024) { // 500MB
       warnings.push('Large file detected. Upload may take several minutes.');
     }
-    
+
     return { valid: true, warnings };
-  }, []);
+  }, [isDocumentFormat]);
 
   // Format file size helper
   const formatFileSize = useCallback((bytes: number): string => {
@@ -192,16 +210,21 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     const ext = filename.toLowerCase().match(/\.[^.]*$/)?.[0];
     if (SUPPORTED_AUDIO_FORMATS.includes(ext || '')) return '🎵';
     if (SUPPORTED_VIDEO_FORMATS.includes(ext || '')) return '🎥';
-    return '📄';
+    if (SUPPORTED_DOCUMENT_FORMATS.includes(ext || '')) return '📄';
+    return '📁';
   }, []);
 
   // Add files to upload queue
   const addFiles = useCallback((files: File[], metadata?: Partial<UploadFile>) => {
     const newJobs: UploadJob[] = files.map(file => {
       const validation = validateFile(file);
-      
+      const jobId = `upload_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+
+      // Store the actual File object in the map
+      fileMapRef.current.set(jobId, file);
+
       return {
-        id: `upload_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+        id: jobId,
         filename: file.name,
         fileSize: file.size,
         uploadProgress: 0,
@@ -216,13 +239,21 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     });
 
     setUploadJobs(prev => [...prev, ...newJobs]);
-    
-    // Store in localStorage for persistence
+
+    // Store in localStorage for persistence (without File objects)
     localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify([...uploadJobs, ...newJobs]));
   }, [uploadJobs, validateFile]);
 
+  // Get File object for a job
+  const getFileForJob = useCallback((jobId: string): File | undefined => {
+    return fileMapRef.current.get(jobId);
+  }, []);
+
   // Remove upload job
   const removeUploadJob = useCallback((jobId: string) => {
+    // Remove from file map
+    fileMapRef.current.delete(jobId);
+
     setUploadJobs(prev => {
       const updated = prev.filter(job => job.id !== jobId);
       localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify(updated));
@@ -411,6 +442,64 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   // Track if initial load has been done
   const hasLoadedRef = React.useRef(false);
 
+  // Listen for WebSocket upload status updates (dispatched from VideoProcessingContext)
+  useEffect(() => {
+    const handleUploadStatusUpdate = (event: CustomEvent) => {
+      const { uploadId, processingStatus, processingProgress, processingStage, processingError, type } = event.detail;
+
+      console.log(`UploadContext received status update for ${uploadId}:`, event.detail);
+
+      // Find and update the corresponding upload job
+      setUploadJobs(prev => {
+        // Find the job that has this uploadId
+        const jobIndex = prev.findIndex(job => job.uploadId === uploadId);
+        if (jobIndex === -1) {
+          console.log(`Upload job not found for uploadId: ${uploadId}`);
+          return prev;
+        }
+
+        const job = prev[jobIndex];
+        const updated = [...prev];
+
+        // Map the status to our job status
+        let uploadStatus = job.uploadStatus;
+        let jobProcessingStatus = job.processingStatus;
+
+        if (processingStatus === 'completed' || type === 'document_imported') {
+          jobProcessingStatus = 'completed';
+        } else if (processingStatus === 'failed' || type === 'document_import_error') {
+          jobProcessingStatus = 'failed';
+        } else if (processingStatus === 'processing') {
+          jobProcessingStatus = 'processing';
+        }
+
+        updated[jobIndex] = {
+          ...job,
+          processingProgress: processingProgress || job.processingProgress,
+          processingStatus: jobProcessingStatus,
+          processingStage: processingStage || job.processingStage,
+          processingError: processingError,
+          processingCompletedAt: jobProcessingStatus === 'completed' ? new Date() : job.processingCompletedAt
+        };
+
+        console.log(`Updated upload job ${job.id} (uploadId: ${uploadId}) - progress: ${updated[jobIndex].processingProgress}%, status: ${jobProcessingStatus}`);
+
+        // Persist to localStorage
+        localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify(updated));
+
+        return updated;
+      });
+    };
+
+    // Add event listener
+    window.addEventListener('uploadStatusUpdate', handleUploadStatusUpdate as EventListener);
+
+    // Cleanup
+    return () => {
+      window.removeEventListener('uploadStatusUpdate', handleUploadStatusUpdate as EventListener);
+    };
+  }, []);
+
   // Load data on mount
   useEffect(() => {
     // Only run once on initial mount
@@ -484,6 +573,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     validateFile,
     formatFileSize,
     getFileIcon,
+    getFileForJob,
   };
 
   return (

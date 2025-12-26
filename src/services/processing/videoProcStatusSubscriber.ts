@@ -2,6 +2,7 @@ import { PubSub, Subscription, Message } from '@google-cloud/pubsub';
 import { EventEmitter } from 'events';
 import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
+import Upload from '../../db/models/Upload';
 import { config } from '../../config/environment';
 
 /**
@@ -103,13 +104,20 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // Parse the message data
       const messageStr = Buffer.from(message.data).toString();
       logger.debug(`Raw message data: ${messageStr}`);
-      
+
       const data = JSON.parse(messageStr);
-      
+
       // Log the exact structure of the incoming message for debugging
       logger.debug('Parsed message data structure:', JSON.stringify(data, null, 2));
-      
-      // Map the incoming message format to the expected StatusMessage format
+
+      // Check if this is a document progress message
+      if (data.type === 'document' && data.upload_id) {
+        await this.handleUploadStatus(data);
+        message.ack();
+        return;
+      }
+
+      // Map the incoming message format to the expected StatusMessage format (for videos)
       const statusUpdate: StatusMessage = {
         // Map fields from the received message format to our expected format
         videoId: data.video_id || data.videoId,
@@ -120,24 +128,24 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         error: data.error,
         timestamp: data.timestamp || new Date().toISOString()
       };
-      
-      logger.info(`Received status update for video ${statusUpdate.videoId}:`, { 
+
+      logger.info(`Received status update for video ${statusUpdate.videoId}:`, {
         jobId: statusUpdate.jobId,
         status: statusUpdate.status,
         progress: statusUpdate.progress,
         stage: statusUpdate.stage
       });
-      
+
       if (!statusUpdate.videoId) {
         logger.error('Received message with missing videoId:', data);
         // Acknowledge this message to prevent redelivery of invalid messages
         message.ack();
         return;
       }
-      
+
       // Update video in database
       await this.updateVideoStatus(statusUpdate);
-      
+
       // Acknowledge the message
       message.ack();
     } catch (error: any) {
@@ -145,6 +153,67 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       logger.error(`Message data: ${Buffer.from(message.data).toString()}`);
       // Acknowledge the message to prevent infinite redelivery of problematic messages
       message.ack();
+    }
+  }
+
+  /**
+   * Handle upload/document status messages
+   */
+  private async handleUploadStatus(data: any) {
+    const uploadId = data.upload_id;
+    const stage = data.stage;
+    const progress = data.progress || 0;
+    const details = data.details;
+
+    logger.info(`Received document status update for upload ${uploadId}:`, {
+      stage,
+      progress,
+      details
+    });
+
+    try {
+      // Find the upload
+      const upload = await Upload.findByPk(uploadId);
+      if (!upload) {
+        logger.warn(`Upload not found for status update: ${uploadId}`);
+        return;
+      }
+
+      // Map stage to status
+      let processingStatus: 'pending' | 'processing' | 'completed' | 'failed' = 'processing';
+      if (stage === 'failed') {
+        processingStatus = 'failed';
+      } else if (stage === 'completed') {
+        processingStatus = 'completed';
+      }
+
+      // Update upload in database
+      const updateData: any = {
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage,
+        processingLastUpdated: new Date()
+      };
+
+      if (details) {
+        updateData.processingError = stage === 'failed' ? details : null;
+      }
+
+      await upload.update(updateData);
+
+      // Emit status update event for WebSocket broadcasting
+      this.emit('uploadStatusUpdate', {
+        uploadId,
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage,
+        processingError: stage === 'failed' ? details : null,
+        processingLastUpdated: new Date()
+      });
+
+      logger.info(`Updated status for upload ${uploadId} to ${processingStatus} (${progress}%) - ${stage}`);
+    } catch (error: any) {
+      logger.error(`Error updating upload status: ${error.message}`);
     }
   }
   

@@ -501,8 +501,26 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
             console.log(`WebSocket connection confirmed (ID: ${statusUpdate.connectionId})`);
             return;
           }
-          
-          // Ensure we have a valid videoId
+
+          // Handle upload status messages (for document processing)
+          if (statusUpdate.type === 'upload_status' || statusUpdate.type === 'document_imported' || statusUpdate.type === 'document_import_error') {
+            console.log(`Received upload status update for upload ${statusUpdate.uploadId}:`, statusUpdate);
+
+            // Dispatch custom event for UploadContext to handle
+            window.dispatchEvent(new CustomEvent('uploadStatusUpdate', {
+              detail: {
+                uploadId: statusUpdate.uploadId,
+                processingStatus: statusUpdate.processingStatus,
+                processingProgress: statusUpdate.processingProgress,
+                processingStage: statusUpdate.processingStage,
+                processingError: statusUpdate.processingError || statusUpdate.error,
+                type: statusUpdate.type
+              }
+            }));
+            return;
+          }
+
+          // Ensure we have a valid videoId for video status messages
           if (!statusUpdate || !statusUpdate.videoId) {
             console.warn(`Received WebSocket message without videoId:`, statusUpdate);
             return;
@@ -831,7 +849,8 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
   // Create debug panel component that's only rendered in development
   const DebugPanel = () => {
     const [showDebug, setShowDebug] = useState(false);
-    
+    const [dismissed, setDismissed] = useState(false);
+
     // Fetch config to determine if debug should be shown
     useEffect(() => {
       fetch('/api/config')
@@ -846,11 +865,11 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
           setShowDebug(false);
         });
     }, []);
-    
-    if (!showDebug) return null;
-    
+
+    if (!showDebug || dismissed) return null;
+
     const activeVideos = Object.keys(processingVideos).length;
-    
+
     return (
       <div style={{
         position: 'fixed',
@@ -867,27 +886,44 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
         transition: 'all 0.3s',
         boxShadow: '0 0 10px rgba(0, 0, 0, 0.3)'
       }}>
-        <div style={{ borderBottom: '1px solid #444', paddingBottom: '4px', marginBottom: '4px' }}>
-          <strong>WebSocket Debug</strong>
-          {socket ? (
-            <span style={{ 
-              display: 'inline-block', 
-              width: '8px', 
-              height: '8px', 
-              backgroundColor: 'green',
-              borderRadius: '50%',
-              margin: '0 5px'
-            }}></span>
-          ) : (
-            <span style={{ 
-              display: 'inline-block', 
-              width: '8px', 
-              height: '8px', 
-              backgroundColor: 'red',
-              borderRadius: '50%',
-              margin: '0 5px'
-            }}></span>
-          )}
+        <div style={{ borderBottom: '1px solid #444', paddingBottom: '4px', marginBottom: '4px', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div>
+            <strong>WebSocket Debug</strong>
+            {socket ? (
+              <span style={{
+                display: 'inline-block',
+                width: '8px',
+                height: '8px',
+                backgroundColor: 'green',
+                borderRadius: '50%',
+                margin: '0 5px'
+              }}></span>
+            ) : (
+              <span style={{
+                display: 'inline-block',
+                width: '8px',
+                height: '8px',
+                backgroundColor: 'red',
+                borderRadius: '50%',
+                margin: '0 5px'
+              }}></span>
+            )}
+          </div>
+          <button
+            onClick={() => setDismissed(true)}
+            style={{
+              background: 'none',
+              border: 'none',
+              color: '#aaa',
+              cursor: 'pointer',
+              fontSize: '14px',
+              padding: '0 4px',
+              lineHeight: 1
+            }}
+            title="Close debug panel"
+          >
+            ×
+          </button>
         </div>
         <div style={{ marginBottom: '4px' }}>
           <div><strong>Connection:</strong> {socket ? 'Active' : 'Disconnected'}</div>

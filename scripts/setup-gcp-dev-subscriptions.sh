@@ -4,8 +4,13 @@
 # This script creates COMPLETELY SEPARATE topics and subscriptions for dev
 # to ensure complete isolation from production.
 #
-# Dev topics: video-processing-requests-dev, video-processing-progress-dev, video-processing-results-dev
-# Dev subscriptions: video-processing-requests-dev-sub, video-processing-progress-dev-sub, video-processing-results-dev-sub
+# Video Processing:
+#   Dev topics: video-processing-requests-dev, video-processing-progress-dev, video-processing-results-dev
+#   Dev subscriptions: video-processing-requests-dev-sub, video-processing-progress-dev-sub, video-processing-results-dev-sub
+#
+# Document Upload Processing:
+#   Dev topics: upload-processing-requests-dev
+#   Dev subscriptions: upload-processing-requests-dev-sub
 #
 # This ensures that messages published in dev ONLY go to dev, and vice versa for production.
 
@@ -89,7 +94,26 @@ gcloud pubsub subscriptions create video-processing-results-dev-sub \
     --labels=environment=dev 2>/dev/null || echo "  Subscription already exists"
 
 echo ""
-echo "Step 3: Verifying setup..."
+echo "Step 3: Creating DEVELOPMENT Upload Processing resources..."
+echo "------------------------------------------------------------"
+
+# Create dev topic for upload/document processing requests
+echo "Creating upload-processing-requests-dev topic..."
+gcloud pubsub topics create upload-processing-requests-dev \
+    --labels=environment=dev 2>/dev/null || echo "  Topic already exists"
+
+# Create dev subscription for upload processing
+# This is used by the document processor to receive upload processing requests
+echo "Creating upload-processing-requests-dev-sub..."
+gcloud pubsub subscriptions create upload-processing-requests-dev-sub \
+    --topic=upload-processing-requests-dev \
+    --ack-deadline=600 \
+    --message-retention-duration=7d \
+    --expiration-period=never \
+    --labels=environment=dev 2>/dev/null || echo "  Subscription already exists"
+
+echo ""
+echo "Step 4: Verifying setup..."
 echo "--------------------------"
 echo ""
 echo "Development topics:"
@@ -106,10 +130,15 @@ echo "=============================================="
 echo ""
 echo "Dev environment is now COMPLETELY ISOLATED from production:"
 echo ""
+echo "  Video Processing:"
 echo "  DEV Topics:                              PROD Topics:"
 echo "  - video-processing-requests-dev          - video-processing-requests"
 echo "  - video-processing-progress-dev          - video-processing-progress"
 echo "  - video-processing-results-dev           - video-processing-results"
+echo ""
+echo "  Document Upload Processing:"
+echo "  DEV Topics:                              PROD Topics:"
+echo "  - upload-processing-requests-dev         - upload-processing-requests"
 echo ""
 echo "Messages published in dev will ONLY be received by dev services."
 echo "Messages published in prod will ONLY be received by prod services."

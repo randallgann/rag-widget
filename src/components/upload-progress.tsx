@@ -11,6 +11,7 @@ import { Field, Label } from './fieldset';
 import {
   CloudArrowUpIcon,
   DocumentIcon,
+  DocumentTextIcon,
   MusicalNoteIcon,
   VideoCameraIcon,
   PlayIcon,
@@ -35,6 +36,7 @@ interface UploadProgressProps {
   onUpdateJob: (jobId: string, updates: Partial<UploadJob>) => void;
   formatFileSize: (bytes: number) => string;
   getFileIcon: (filename: string) => string;
+  getFileForJob: (jobId: string) => File | undefined;
 }
 
 interface UploadMetadata {
@@ -53,26 +55,65 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
   onRemoveJob,
   onUpdateJob,
   formatFileSize,
-  getFileIcon
+  getFileIcon,
+  getFileForJob
 }) => {
   const [expandedJobs, setExpandedJobs] = useState<Set<string>>(new Set());
   const [metadataDialogJob, setMetadataDialogJob] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<Record<string, UploadMetadata>>({});
 
+  // File format constants
+  const audioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
+  const videoFormats = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
+  const documentFormats = ['.pdf', '.docx', '.txt'];
+
+  // Check if file is a document type
+  const isDocumentFile = useCallback((filename: string): boolean => {
+    const ext = filename.toLowerCase().match(/\.[^.]*$/)?.[0];
+    return documentFormats.includes(ext || '');
+  }, []);
+
   // Get file type icon component
   const getFileIconComponent = useCallback((filename: string) => {
     const ext = filename.toLowerCase().match(/\.[^.]*$/)?.[0];
-    const audioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
-    const videoFormats = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
-    
+
     if (audioFormats.includes(ext || '')) {
       return <MusicalNoteIcon className="w-5 h-5 text-blue-500" />;
     }
     if (videoFormats.includes(ext || '')) {
       return <VideoCameraIcon className="w-5 h-5 text-green-500" />;
     }
+    if (documentFormats.includes(ext || '')) {
+      return <DocumentTextIcon className="w-5 h-5 text-orange-500" />;
+    }
     return <DocumentIcon className="w-5 h-5 text-gray-500" />;
   }, []);
+
+  // Get processing stage display text
+  const getProcessingStageDisplay = useCallback((stage: string | undefined, filename: string): string => {
+    if (!stage) return '';
+
+    const isDocument = isDocumentFile(filename);
+
+    // Map processing stages to user-friendly text
+    const stageMap: Record<string, string> = {
+      // Document processing stages
+      'downloading': 'Downloading file...',
+      'extracting': isDocument ? 'Extracting text...' : 'Extracting audio...',
+      'chunking': isDocument ? 'Analyzing content...' : 'Processing audio...',
+      'preparing': 'Preparing segments...',
+      'importing': 'Importing to knowledge base...',
+      'memory_import': 'Importing to knowledge base...',
+      'generating_embeddings': 'Generating embeddings...',
+      'completed': 'Completed',
+      'failed': 'Failed',
+      // Audio/Video processing stages
+      'transcribing': 'Transcribing audio...',
+      'Initializing': 'Initializing...',
+    };
+
+    return stageMap[stage] || stage;
+  }, [isDocumentFile]);
 
   // Toggle job expansion
   const toggleJobExpansion = useCallback((jobId: string) => {
@@ -149,24 +190,32 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
   // Handle metadata submission
   const handleMetadataSubmit = useCallback(async (jobId: string) => {
     const job = uploadJobs.find(j => j.id === jobId);
-    const jobMetadata = metadata[jobId];
-    
-    if (!job || !jobMetadata) return;
 
-    // Create a File object placeholder (in real app, you'd store the actual File)
+    if (!job) return;
+
+    // Get the actual File object from the context
+    const file = getFileForJob(jobId);
+    if (!file) {
+      console.error('File not found for job:', jobId);
+      return;
+    }
+
+    // Get metadata with defaults if not explicitly set
+    const jobMetadata = metadata[jobId] || {};
+
     const uploadFile: UploadFile = {
       id: jobId,
-      file: new File([], job.filename), // Placeholder
+      file: file,
       title: jobMetadata.title || job.filename,
       description: jobMetadata.description,
       language: jobMetadata.language || 'en',
-      modelType: jobMetadata.modelType,
-      speakerDiarization: jobMetadata.speakerDiarization
+      modelType: jobMetadata.modelType || 'fast',
+      speakerDiarization: jobMetadata.speakerDiarization || false
     };
 
     await onStartUpload(jobId, uploadFile);
     setMetadataDialogJob(null);
-  }, [uploadJobs, metadata, onStartUpload]);
+  }, [uploadJobs, metadata, onStartUpload, getFileForJob]);
 
   if (uploadJobs.length === 0) {
     return null;
@@ -236,7 +285,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                       </div>
                       <Text className="text-sm text-gray-500 dark:text-gray-400">
                         {formatFileSize(job.fileSize)}
-                        {job.processingStage && ` • ${job.processingStage}`}
+                        {job.processingStage && ` • ${getProcessingStageDisplay(job.processingStage, job.filename)}`}
                         {job.uploadError && ` • Error: ${job.uploadError}`}
                         {job.processingError && ` • Error: ${job.processingError}`}
                       </Text>
@@ -335,7 +384,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                     {job.processingStage && (
                       <div>
                         <Text className="text-gray-500 dark:text-gray-400">Current Stage</Text>
-                        <Text className="font-medium">{job.processingStage}</Text>
+                        <Text className="font-medium">{getProcessingStageDisplay(job.processingStage, job.filename)}</Text>
                       </div>
                     )}
                     
@@ -367,7 +416,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
         <Dialog open={true} onClose={() => setMetadataDialogJob(null)}>
           <DialogTitle>Upload Settings</DialogTitle>
           <DialogDescription>
-            Configure transcription settings for your file
+            Configure processing settings for your file
           </DialogDescription>
           <DialogBody>
             <div className="space-y-4">

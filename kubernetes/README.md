@@ -17,7 +17,23 @@ The application uses GCP services like Pub/Sub for video processing. See [GCP-AU
 
 ## Deployment Instructions
 
-### 1. Create Kubernetes Secrets
+### 1. Set Up GCP Resources
+
+Before deploying, ensure the required GCP resources exist:
+
+```bash
+# Set up video transcription resources (Pub/Sub topics, Cloud Storage buckets)
+./scripts/setup-gcp-transcription-resources.sh
+
+# Set up document upload processing resources (upload bucket, processing topic)
+./scripts/setup-gcp-upload-resources.sh
+```
+
+These scripts create:
+- **Transcription Resources**: Pub/Sub topics for video processing, Cloud Storage buckets for transcripts
+- **Upload Resources**: `rag-widget-uploads` bucket, `upload-processing-requests` topic/subscription
+
+### 2. Create Kubernetes Secrets
 
 Before deploying the application components, you need to set up the required secrets:
 
@@ -27,7 +43,7 @@ Before deploying the application components, you need to set up the required sec
 kubectl apply -f kubernetes/gcp-secrets-with-key.yml
 ```
 
-### 2. Deploy Components
+### 3. Deploy Components
 
 ```bash
 kubectl apply -f kubernetes/postgres.yml
@@ -35,7 +51,7 @@ kubectl apply -f kubernetes/api-service.yml
 kubectl apply -f kubernetes/frontend.yml
 ```
 
-### 3. Access the Application
+### 4. Access the Application
 
 Once deployed, you can access the components:
 
