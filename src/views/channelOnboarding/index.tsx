@@ -3,15 +3,17 @@ import { Dialog, DialogBody, DialogDescription, DialogActions, DialogTitle } fro
 import { Button } from '@/components/button';
 import { Text } from '@/components/text';
 import { Heading } from '@/components/heading';
-import { 
-  ArrowRightIcon, 
-  VideoCameraIcon, 
-  GlobeAltIcon, 
+import {
+  ArrowRightIcon,
+  VideoCameraIcon,
+  GlobeAltIcon,
   ShieldCheckIcon,
   CheckIcon,
   XMarkIcon
 } from '@heroicons/react/16/solid';
 import { PlusIcon } from '@heroicons/react/20/solid';
+import { CollectionSelector, Collection } from '@/components/collection-selector';
+import { CreateCollectionModal } from '@/components/create-collection-modal';
 // We'll use fetch to call our backend API instead of directly using the YouTube service
 
 // Step names for the wizard
@@ -22,6 +24,7 @@ const STEPS = {
   OWN_CHANNEL_CONFIG: 'ownChannelConfig',
   PUBLIC_CHANNEL_ID: 'publicChannelId',
   PUBLIC_CHANNEL_LEGAL: 'publicChannelLegal',
+  PUBLIC_CHANNEL_COLLECTION: 'publicChannelCollection', // New step for collection selection
   PUBLIC_CHANNEL_CONFIG: 'publicChannelConfig',
   PROCESSING: 'processing',
   COMPLETED: 'completed'
@@ -90,6 +93,10 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
     processedVideos: 0,
     totalVideos: 0
   });
+  // Collection selection state
+  const [selectedCollectionId, setSelectedCollectionId] = useState<string | null>(null);
+  const [useAutoCreateCollection, setUseAutoCreateCollection] = useState(true);
+  const [isCreateCollectionModalOpen, setIsCreateCollectionModalOpen] = useState(false);
 
   // Sample data for demonstration
   const sampleChannels = [
@@ -139,6 +146,10 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
       processedVideos: 0,
       totalVideos: 0
     });
+    // Reset collection state
+    setSelectedCollectionId(null);
+    setUseAutoCreateCollection(true);
+    setIsCreateCollectionModalOpen(false);
   };
 
   const handleChannelTypeSelect = (type: SetStateAction<"own" | "public" | null>) => {
@@ -214,6 +225,30 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
 
   const handleLegalAgreement = () => {
     setLegalAgreed(true);
+    setCurrentStep(STEPS.PUBLIC_CHANNEL_COLLECTION);
+  };
+
+  // Handle collection selection
+  const handleCollectionSelect = (collectionId: string | null) => {
+    setSelectedCollectionId(collectionId);
+    setUseAutoCreateCollection(false);
+  };
+
+  // Handle auto-create selection
+  const handleAutoCreateSelect = () => {
+    setSelectedCollectionId(null);
+    setUseAutoCreateCollection(true);
+  };
+
+  // Handle collection created from modal
+  const handleCollectionCreated = (collection: Collection) => {
+    setSelectedCollectionId(collection.id);
+    setUseAutoCreateCollection(false);
+    setIsCreateCollectionModalOpen(false);
+  };
+
+  // Proceed from collection step to config
+  const handleCollectionStepComplete = () => {
     setCurrentStep(STEPS.PUBLIC_CHANNEL_CONFIG);
   };
 
@@ -250,6 +285,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
       logger.debug('Authentication token obtained');
       
       // Create the channel and retrieve video metadata
+      // Pass folderId if a collection was selected, otherwise let backend auto-create
       const response = await fetch('/api/channels', {
         method: 'POST',
         headers: {
@@ -258,6 +294,10 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
         },
         body: JSON.stringify({
           channelDetails: selectedChannel,
+          // Pass the selected collection ID if user chose an existing collection
+          // If useAutoCreateCollection is true (or no selection), folderId will be null
+          // and the backend will auto-create a collection with the channel name
+          folderId: useAutoCreateCollection ? null : selectedCollectionId,
           // Use the current user's ID from the authenticated request
           // The authenticatedFetch should automatically include the user's auth token
           hasAuthenticatedFetch: true
@@ -668,8 +708,8 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
               <Button onClick={() => setCurrentStep(STEPS.PUBLIC_CHANNEL_ID)}>
                 Back
               </Button>
-              <Button 
-                color="blue" 
+              <Button
+                color="blue"
                 disabled={!legalAgreed}
                 onClick={handleLegalAgreement}
               >
@@ -678,7 +718,48 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
             </div>
           </>
         );
-        
+
+      case STEPS.PUBLIC_CHANNEL_COLLECTION:
+        return (
+          <>
+            <DialogTitle>Choose a Collection</DialogTitle>
+            <DialogDescription>
+              Select where to add this YouTube channel. Collections organize your content into knowledge bases.
+            </DialogDescription>
+
+            <CollectionSelector
+              authenticatedFetch={authenticatedFetch}
+              selectedCollectionId={selectedCollectionId}
+              onSelect={handleCollectionSelect}
+              onCreateNew={() => setIsCreateCollectionModalOpen(true)}
+              showAutoCreate={true}
+              autoCreateName={selectedChannel?.name}
+              onAutoCreateSelect={handleAutoCreateSelect}
+            />
+
+            <div className="mt-4 flex justify-between">
+              <Button onClick={() => setCurrentStep(STEPS.PUBLIC_CHANNEL_LEGAL)}>
+                Back
+              </Button>
+              <Button
+                color="blue"
+                onClick={handleCollectionStepComplete}
+              >
+                Continue <ArrowRightIcon className="ml-2 h-4 w-4" />
+              </Button>
+            </div>
+
+            {/* Create Collection Modal */}
+            <CreateCollectionModal
+              isOpen={isCreateCollectionModalOpen}
+              onClose={() => setIsCreateCollectionModalOpen(false)}
+              authenticatedFetch={authenticatedFetch}
+              onCollectionCreated={handleCollectionCreated}
+              suggestedName={selectedChannel?.name}
+            />
+          </>
+        );
+
       case STEPS.PUBLIC_CHANNEL_CONFIG:
         return (
           <>
@@ -751,7 +832,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
             </div>
             
             <div className="mt-4 flex justify-between">
-              <Button onClick={() => setCurrentStep(STEPS.PUBLIC_CHANNEL_LEGAL)}>
+              <Button onClick={() => setCurrentStep(STEPS.PUBLIC_CHANNEL_COLLECTION)}>
                 Back
               </Button>
               <Button color="blue" onClick={startProcessing}>

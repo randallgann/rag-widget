@@ -77,7 +77,7 @@ async function publishProgress(
 async function publishCompletion(
   uploadId: string,
   userId: string,
-  folderId: string,
+  folderId: string | null,
   segments: DocumentSegment[],
   metadata: Record<string, any>
 ): Promise<void> {
@@ -278,7 +278,7 @@ export async function processDocument(request: DocumentProcessingRequest): Promi
     await publishCompletion(
       uploadId,
       userId,
-      upload.folderId || 'default',
+      upload.folderId || null,  // Pass null if no folderId, not 'default' (which is not a valid UUID)
       segments,
       metadata
     );

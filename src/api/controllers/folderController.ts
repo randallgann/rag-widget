@@ -1,8 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../middlewares/errorHandler';
 import Folder from '../../db/models/Folder';
+import Channel from '../../db/models/Channel';
+import Upload from '../../db/models/Upload';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
+import { validateCollectionName, generateUniqueSlug } from '../../utils/slugify';
 
 /**
  * Create a new folder
@@ -40,10 +43,14 @@ export const createFolder = async (req: Request, res: Response, next: NextFuncti
       }
     }
 
+    // Generate unique slug for the folder
+    const slug = await generateUniqueSlug(user.id, name.trim());
+
     // Create folder
     const folder = await Folder.create({
       userId: user.id,
       name: name.trim(),
+      slug,
       parentId: parentId || null,
       contentType: contentType || 'mixed',
     });
@@ -229,6 +236,40 @@ export const updateFolder = async (req: Request, res: Response, next: NextFuncti
 };
 
 /**
+ * Helper function to cleanup Qdrant collections for a folder
+ * @param userId - User ID for the collection name
+ * @param folderSlug - Folder slug for the collection name
+ */
+async function cleanupQdrantCollectionForFolder(userId: string, folderSlug: string): Promise<void> {
+  const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+
+  // Collection name pattern: cc-{userId}-{folderSlug}-{type}
+  const collections = [
+    `cc-${userId}-${folderSlug}-default`,  // Transcript/document embeddings
+    `cc-${userId}-${folderSlug}-memory`    // Chat message memory
+  ];
+
+  for (const collectionName of collections) {
+    try {
+      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
+        method: 'DELETE',
+      });
+
+      if (response.ok) {
+        logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
+      } else if (response.status === 404) {
+        logger.debug(`Qdrant collection not found (already deleted or never created): ${collectionName}`);
+      } else {
+        logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
+      }
+    } catch (collectionError) {
+      logger.error(`Error deleting Qdrant collection ${collectionName}`, collectionError);
+      // Continue with next collection even if one fails
+    }
+  }
+}
+
+/**
  * Delete folder
  * @route DELETE /api/folders/:id
  */
@@ -273,7 +314,18 @@ export const deleteFolder = async (req: Request, res: Response, next: NextFuncti
     // Note: This check would need to be implemented when we have the relationships set up
     // For now, we'll allow deletion and rely on CASCADE DELETE or SET NULL
 
-    // Delete folder
+    // Step 1: Delete associated Qdrant collection(s) if folder has a slug
+    if (folder.slug) {
+      logger.info(`Cleaning up Qdrant collections for folder ${folder.id} (slug: ${folder.slug})`);
+      try {
+        await cleanupQdrantCollectionForFolder(user.id, folder.slug);
+      } catch (error) {
+        logger.error(`Failed to cleanup Qdrant collections for folder ${folder.id}`, error);
+        // Continue with folder deletion even if Qdrant cleanup fails
+      }
+    }
+
+    // Step 2: Delete folder from database
     await folder.destroy();
 
     return res.status(200).json({
@@ -340,6 +392,193 @@ export const getFolderTree = async (req: Request, res: Response, next: NextFunct
     });
   } catch (error) {
     logger.error('Get folder tree error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get user collections with item counts
+ * Collections are root-level folders used as knowledge bases
+ * @route GET /api/collections
+ */
+export const getCollections = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    // Get user from database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Get all root-level folders (collections) for the user
+    const folders = await Folder.findAll({
+      where: {
+        userId: user.id,
+        parentId: null, // Only root-level folders are collections
+      },
+      order: [['name', 'ASC']],
+    });
+
+    // Get item counts for each folder
+    const collectionsWithCounts = await Promise.all(
+      folders.map(async (folder) => {
+        const [channelCount, uploadCount] = await Promise.all([
+          Channel.count({ where: { folderId: folder.id } }),
+          Upload.count({ where: { folderId: folder.id } }),
+        ]);
+
+        return {
+          id: folder.id,
+          name: folder.name,
+          slug: folder.slug,
+          contentType: folder.contentType,
+          channelCount,
+          uploadCount,
+          itemCount: channelCount + uploadCount,
+          createdAt: folder.createdAt,
+          updatedAt: folder.updatedAt,
+        };
+      })
+    );
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        collections: collectionsWithCounts,
+      },
+      message: 'Collections retrieved successfully',
+    });
+  } catch (error) {
+    logger.error('Get collections error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Create a new collection
+ * @route POST /api/collections
+ */
+export const createCollection = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { name } = req.body;
+
+    // Validate collection name
+    const validation = validateCollectionName(name);
+    if (!validation.isValid) {
+      throw new AppError(validation.error || 'Invalid collection name', 400);
+    }
+
+    // Get user from database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Generate unique slug for the collection
+    const slug = await generateUniqueSlug(user.id, name.trim());
+
+    // Create collection (root-level folder)
+    const collection = await Folder.create({
+      userId: user.id,
+      name: name.trim(),
+      slug,
+      parentId: null, // Collections are root-level
+      contentType: 'mixed', // Can contain both YouTube and uploaded content
+    });
+
+    return res.status(201).json({
+      success: true,
+      data: {
+        id: collection.id,
+        name: collection.name,
+        slug: collection.slug,
+        contentType: collection.contentType,
+        channelCount: 0,
+        uploadCount: 0,
+        itemCount: 0,
+        createdAt: collection.createdAt,
+        updatedAt: collection.updatedAt,
+      },
+      message: 'Collection created successfully',
+    });
+  } catch (error) {
+    logger.error('Create collection error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get collection by ID with details
+ * @route GET /api/collections/:id
+ */
+export const getCollectionById = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { id } = req.params;
+
+    // Get user from database
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    // Get the collection with its channels and uploads
+    const collection = await Folder.findOne({
+      where: {
+        id,
+        userId: user.id,
+        parentId: null, // Must be a root-level folder (collection)
+      },
+      include: [
+        {
+          model: Channel,
+          as: 'channels',
+          attributes: ['id', 'name', 'status', 'createdAt'],
+        },
+        {
+          model: Upload,
+          as: 'uploads',
+          attributes: ['id', 'title', 'originalFilename', 'processingStatus', 'createdAt'],
+        },
+      ],
+    });
+
+    if (!collection) {
+      throw new AppError('Collection not found', 404);
+    }
+
+    const channelsData = (collection as any).channels || [];
+    const uploadsData = (collection as any).uploads || [];
+
+    return res.status(200).json({
+      success: true,
+      data: {
+        id: collection.id,
+        name: collection.name,
+        slug: collection.slug,
+        contentType: collection.contentType,
+        channels: channelsData,
+        uploads: uploadsData,
+        channelCount: channelsData.length,
+        uploadCount: uploadsData.length,
+        itemCount: channelsData.length + uploadsData.length,
+        createdAt: collection.createdAt,
+        updatedAt: collection.updatedAt,
+      },
+      message: 'Collection retrieved successfully',
+    });
+  } catch (error) {
+    logger.error('Get collection by ID error:', error);
     next(error);
   }
 };

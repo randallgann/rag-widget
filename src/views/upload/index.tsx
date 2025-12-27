@@ -99,7 +99,8 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
     getFileIcon,
     getFileForJob,
     folders,
-    createFolder
+    createFolder,
+    deleteFolder
   } = useUpload();
   
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | undefined>(undefined);
@@ -275,6 +276,7 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
               selectedFolderId={selectedFolderId}
               onSelectFolder={setSelectedFolderId}
               onCreateFolder={createFolder}
+              onDeleteFolder={deleteFolder}
               className="p-2"
             />
           </div>
@@ -299,6 +301,8 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
               formatFileSize={formatFileSize}
               getFileIcon={getFileIcon}
               getFileForJob={getFileForJob}
+              folders={folders}
+              selectedFolderId={selectedFolderId}
             />
           )}
         </div>

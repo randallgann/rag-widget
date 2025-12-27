@@ -7,6 +7,7 @@ export interface ChannelAttributes {
   name: string;
   description: string;
   userId: string;
+  folderId: string | null;
   config: object;
   status: 'active' | 'inactive' | 'pending';
   kernelStatus: 'pending' | 'creating' | 'created' | 'failed';
@@ -26,7 +27,7 @@ export interface ChannelAttributes {
 
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' |
+  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -37,6 +38,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public name!: string;
   public description!: string;
   public userId!: string;
+  public folderId!: string | null;
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
   public kernelStatus!: 'pending' | 'creating' | 'created' | 'failed';
@@ -55,9 +57,13 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
 
   // Define associations
   static associate(models: any) {
-    Channel.belongsTo(models.User, { 
+    Channel.belongsTo(models.User, {
       foreignKey: 'userId',
       as: 'user'
+    });
+    Channel.belongsTo(models.Folder, {
+      foreignKey: 'folderId',
+      as: 'folder'
     });
     Channel.hasMany(models.Widget, {
       foreignKey: 'channelId',
@@ -97,6 +103,15 @@ Channel.init(
         key: 'id'
       },
       field: 'user_id'
+    },
+    folderId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'folders',
+        key: 'id'
+      },
+      field: 'folder_id'
     },
     config: {
       type: DataTypes.JSONB,

@@ -1,5 +1,6 @@
 import { config } from '../../config/environment';
 import Channel from '../../db/models/Channel';
+import Folder from '../../db/models/Folder';
 import { tokenService } from '../auth/tokenService';
 
 // Create a simple logger
@@ -150,16 +151,27 @@ class KernelService {
   async createKernel(channel: Channel, authToken?: string): Promise<KernelResponse> {
     const url = `${this.apiBaseUrl}/api/kernel/create`;
     logger.debug(`Creating kernel for channel ${channel.id} at: ${url}`);
-    
+
     // Update channel status to creating
     await channel.update({
       kernelStatus: 'creating',
       kernelLastUpdated: new Date()
     });
-    
+
+    // Determine the contextId - use folder slug if available, otherwise channel ID
+    // This ensures the Qdrant collection name matches: cc-{userId}-{contextId}-default
+    let contextId = channel.id;
+    if (channel.folderId) {
+      const folder = await Folder.findByPk(channel.folderId);
+      if (folder && folder.slug) {
+        contextId = folder.slug;
+        logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channel.id}`);
+      }
+    }
+
     // Prepare request payload
     const payload: KernelCreateRequest = {
-      contextId: channel.id,
+      contextId: contextId,
       contextName: channel.name, // Include the channel name for the system description
       userId: channel.userId, // Include the channel's userId
       completionOptions: {
@@ -169,7 +181,7 @@ class KernelService {
       enabledPlugins: ['YouTubePlugin']
     };
 
-    logger.debug(`Creating kernel with userId ${channel.userId}, contextId ${channel.id}, contextName: ${channel.name}`);
+    logger.debug(`Creating kernel with userId ${channel.userId}, contextId ${contextId}, contextName: ${channel.name}`);
     
     try {
       // Get auth token if not provided
@@ -244,8 +256,19 @@ class KernelService {
         return null;
       }
 
+      // Determine the contextId - use folder slug if available, otherwise channel ID
+      // This ensures the Qdrant collection name matches: cc-{userId}-{contextId}-default
+      let contextId = channelId;
+      if (channel.folderId) {
+        const folder = await Folder.findByPk(channel.folderId);
+        if (folder && folder.slug) {
+          contextId = folder.slug;
+          logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channelId}`);
+        }
+      }
+
       const channelName = channel.name ? encodeURIComponent(channel.name) : '';
-      const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${channelId}${channelName ? `&contextName=${channelName}` : ''}`;
+      const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${contextId}${channelName ? `&contextName=${channelName}` : ''}`;
       logger.debug(`Fetching kernel info for channel ${channelId} (${channel.name}) at: ${url}`);
       
       // Get auth token if not provided
@@ -296,16 +319,26 @@ class KernelService {
    * @returns Whether the release was successful
    */
   async releaseKernel(channelId: string, authToken?: string): Promise<boolean> {
-    const url = `${this.apiBaseUrl}/api/kernel/release?contextId=${channelId}`;
-    logger.debug(`Releasing kernel for channel ${channelId} at: ${url}`);
-    
     try {
-      // Look up the channel to get its userId
+      // Look up the channel to get its userId and folderId
       const channel = await Channel.findByPk(channelId);
       if (!channel) {
         logger.error(`Channel not found: ${channelId}`);
         return false;
       }
+
+      // Determine the contextId - use folder slug if available, otherwise channel ID
+      let contextId = channelId;
+      if (channel.folderId) {
+        const folder = await Folder.findByPk(channel.folderId);
+        if (folder && folder.slug) {
+          contextId = folder.slug;
+          logger.debug(`Using folder slug "${folder.slug}" as contextId for releasing channel ${channelId}`);
+        }
+      }
+
+      const url = `${this.apiBaseUrl}/api/kernel/release?contextId=${contextId}`;
+      logger.debug(`Releasing kernel for channel ${channelId} at: ${url}`);
       
       // Get auth token if not provided
       const token = authToken || await this.getAuthToken();
@@ -350,6 +383,27 @@ class KernelService {
   }
   
   /**
+   * Get the Qdrant collection name for a channel
+   * Uses folder slug if available, otherwise falls back to channel ID
+   * @param channel The channel
+   * @returns The collection name prefix (without -default or -memory suffix)
+   */
+  async getCollectionNamePrefix(channel: Channel): Promise<string> {
+    // If channel has a folder/collection, use its slug for the collection name
+    if (channel.folderId) {
+      const folder = await Folder.findByPk(channel.folderId);
+      if (folder && folder.slug) {
+        logger.debug(`Using folder slug "${folder.slug}" for channel ${channel.id} collection name`);
+        return `cc-${channel.userId}-${folder.slug}`;
+      }
+    }
+
+    // Fallback to channel ID for backwards compatibility
+    logger.debug(`No folder slug found, using channel ID for collection name: ${channel.id}`);
+    return `cc-${channel.userId}-${channel.id}`;
+  }
+
+  /**
    * Check and update Qdrant collection status for a channel
    * @param channel The channel to check
    * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
@@ -357,14 +411,17 @@ class KernelService {
   async checkQdrantCollectionStatus(channel: Channel, authToken?: string): Promise<void> {
     try {
       logger.debug(`Checking Qdrant collection status for channel ${channel.id}`);
-      
-      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-default
-      const collectionName = `cc-${channel.userId}-${channel.id}-default`;
-      
+
+      // Get the collection name using folder slug if available
+      const collectionPrefix = await this.getCollectionNamePrefix(channel);
+      const collectionName = `${collectionPrefix}-default`;
+
+      logger.debug(`Checking for Qdrant collection: ${collectionName}`);
+
       // Check if collection exists in Qdrant
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
       const response = await fetch(`${qdrantUrl}/collections/${collectionName}`);
-      
+
       if (response.ok) {
         // Collection exists, update status if not already marked as created
         if (channel.qdrantCollectionStatus !== 'created') {
