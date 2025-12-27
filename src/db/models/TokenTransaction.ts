@@ -78,6 +78,7 @@ TokenTransaction.init(
     stripeChargeId: {
       type: DataTypes.STRING,
       allowNull: true,
+      unique: true,
       field: 'stripe_charge_id'
     },
     createdAt: {

@@ -29,9 +29,9 @@ CREATE TABLE IF NOT EXISTS users (
     is_active BOOLEAN DEFAULT TRUE,
     -- Billing fields
     stripe_customer_id VARCHAR(255),
-    token_balance INTEGER DEFAULT 0,
+    token_balance INTEGER NOT NULL DEFAULT 0 CHECK (token_balance >= 0),
     subscription_status VARCHAR(50) DEFAULT 'trial',
-    trial_tokens_remaining INTEGER DEFAULT 10000,
+    trial_tokens_remaining INTEGER NOT NULL DEFAULT 10000 CHECK (trial_tokens_remaining >= 0),
     trial_expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '7 days'),
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -253,7 +253,7 @@ CREATE TABLE IF NOT EXISTS token_transactions (
     tokens INTEGER NOT NULL,
     description TEXT,
     chat_session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
-    stripe_charge_id VARCHAR(255),
+    stripe_charge_id VARCHAR(255) UNIQUE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
