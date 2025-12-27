@@ -112,8 +112,12 @@ User.init(
     },
     tokenBalance: {
       type: DataTypes.INTEGER,
+      allowNull: false,
       defaultValue: 0,
-      field: 'token_balance'
+      field: 'token_balance',
+      validate: {
+        min: 0
+      }
     },
     subscriptionStatus: {
       type: DataTypes.STRING,
@@ -122,8 +126,12 @@ User.init(
     },
     trialTokensRemaining: {
       type: DataTypes.INTEGER,
+      allowNull: false,
       defaultValue: 10000,
-      field: 'trial_tokens_remaining'
+      field: 'trial_tokens_remaining',
+      validate: {
+        min: 0
+      }
     },
     trialExpiresAt: {
       type: DataTypes.DATE,
