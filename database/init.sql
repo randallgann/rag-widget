@@ -37,12 +37,28 @@ CREATE TABLE IF NOT EXISTS users (
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
+-- Folders table for organizing both YouTube and uploaded content (also called "Collections" in UI)
+-- Note: Must be created before channels table due to foreign key reference
+CREATE TABLE IF NOT EXISTS folders (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    slug VARCHAR(255), -- URL-safe version of name for Qdrant collection naming
+    parent_id UUID REFERENCES folders(id) ON DELETE CASCADE,
+    content_type content_type_enum DEFAULT 'mixed',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- Unique constraint: user can't have duplicate slugs
+    CONSTRAINT folders_user_slug_unique UNIQUE (user_id, slug)
+);
+
 -- Channels table
 CREATE TABLE IF NOT EXISTS channels (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(255) NOT NULL,
     description TEXT,
     user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    folder_id UUID REFERENCES folders(id) ON DELETE SET NULL, -- Links channel to a collection/folder
     config JSONB DEFAULT '{}',
     status status_enum DEFAULT 'active',
     kernel_status VARCHAR(20) DEFAULT 'pending' CHECK (kernel_status IN ('pending', 'creating', 'created', 'failed')),
@@ -67,17 +83,6 @@ CREATE TABLE IF NOT EXISTS widgets (
     channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
     config JSONB DEFAULT '{}',
     status status_enum DEFAULT 'active',
-    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
-);
-
--- Folders table for organizing both YouTube and uploaded content
-CREATE TABLE IF NOT EXISTS folders (
-    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    name VARCHAR(255) NOT NULL,
-    parent_id UUID REFERENCES folders(id) ON DELETE CASCADE,
-    content_type content_type_enum DEFAULT 'mixed',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -305,6 +310,10 @@ CREATE INDEX IF NOT EXISTS idx_videos_folder_id ON videos(folder_id);
 CREATE INDEX IF NOT EXISTS idx_videos_tags ON videos USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_widgets_channel_id ON widgets(channel_id);
 CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
+CREATE INDEX IF NOT EXISTS idx_channels_folder_id ON channels(folder_id);
+
+-- Indexes for folders table (slug for Qdrant collection lookups)
+CREATE INDEX IF NOT EXISTS idx_folders_slug ON folders(slug);
 
 -- Indexes for uploads table
 CREATE INDEX IF NOT EXISTS idx_uploads_user_id ON uploads(user_id);

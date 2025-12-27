@@ -24,7 +24,7 @@ import {
   ExclamationCircleIcon,
   ClockIcon
 } from '@heroicons/react/24/outline';
-import { UploadJob, UploadFile } from '../contexts/UploadContext';
+import { UploadJob, UploadFile, Folder } from '../contexts/UploadContext';
 import clsx from 'clsx';
 
 interface UploadProgressProps {
@@ -37,6 +37,8 @@ interface UploadProgressProps {
   formatFileSize: (bytes: number) => string;
   getFileIcon: (filename: string) => string;
   getFileForJob: (jobId: string) => File | undefined;
+  folders?: Folder[];
+  selectedFolderId?: string;
 }
 
 interface UploadMetadata {
@@ -45,6 +47,7 @@ interface UploadMetadata {
   language: string;
   modelType: 'fast' | 'accurate';
   speakerDiarization: boolean;
+  folderId?: string;
 }
 
 export const UploadProgress: React.FC<UploadProgressProps> = ({
@@ -56,7 +59,9 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
   onUpdateJob,
   formatFileSize,
   getFileIcon,
-  getFileForJob
+  getFileForJob,
+  folders = [],
+  selectedFolderId
 }) => {
   const [expandedJobs, setExpandedJobs] = useState<Set<string>>(new Set());
   const [metadataDialogJob, setMetadataDialogJob] = useState<string | null>(null);
@@ -210,12 +215,13 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
       description: jobMetadata.description,
       language: jobMetadata.language || 'en',
       modelType: jobMetadata.modelType || 'fast',
-      speakerDiarization: jobMetadata.speakerDiarization || false
+      speakerDiarization: jobMetadata.speakerDiarization || false,
+      folderId: jobMetadata.folderId || selectedFolderId
     };
 
     await onStartUpload(jobId, uploadFile);
     setMetadataDialogJob(null);
-  }, [uploadJobs, metadata, onStartUpload, getFileForJob]);
+  }, [uploadJobs, metadata, onStartUpload, getFileForJob, selectedFolderId]);
 
   if (uploadJobs.length === 0) {
     return null;
@@ -488,6 +494,30 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                   <option value="fast">Fast (Lower cost, faster processing)</option>
                   <option value="accurate">Accurate (Higher quality, slower)</option>
                 </Select>
+              </Field>
+
+              <Field>
+                <Label>Collection</Label>
+                <Select
+                  value={metadata[metadataDialogJob]?.folderId || selectedFolderId || ''}
+                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setMetadata(prev => ({
+                    ...prev,
+                    [metadataDialogJob]: {
+                      ...prev[metadataDialogJob],
+                      folderId: e.target.value || undefined
+                    }
+                  }))}
+                >
+                  <option value="">No collection (default)</option>
+                  {folders.map(folder => (
+                    <option key={folder.id} value={folder.id}>
+                      {folder.name}
+                    </option>
+                  ))}
+                </Select>
+                <Text className="text-xs text-gray-500 mt-1">
+                  Choose a collection to organize this document
+                </Text>
               </Field>
             </div>
           </DialogBody>

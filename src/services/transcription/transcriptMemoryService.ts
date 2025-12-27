@@ -5,6 +5,7 @@ import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Channel from '../../db/models/Channel';
 import Upload from '../../db/models/Upload';
+import Folder from '../../db/models/Folder';
 import { config } from '../../config/environment';
 
 /**
@@ -298,11 +299,31 @@ export class TranscriptMemoryService extends EventEmitter {
         await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
         return;
       }
-      
+
+      // Determine the collection identifier for Qdrant naming
+      // Use folder slug if available, otherwise fallback to channel ID
+      let collectionIdentifier = video.channelId;
+      logger.info(`[COLLECTION_DEBUG] Channel ${channel.id} has folderId: ${channel.folderId || 'NULL'}`);
+      if (channel.folderId) {
+        const folder = await Folder.findByPk(channel.folderId);
+        logger.info(`[COLLECTION_DEBUG] Folder lookup result: ${folder ? `found (slug: ${folder.slug || 'NULL'})` : 'NOT FOUND'}`);
+        if (folder && folder.slug) {
+          collectionIdentifier = folder.slug;
+          logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" for video ${video_id}`);
+        } else {
+          logger.info(`[COLLECTION_DEBUG] No folder slug available, using channel ID: ${video.channelId}`);
+        }
+      } else {
+        logger.info(`[COLLECTION_DEBUG] No folderId on channel, using channel ID: ${video.channelId}`);
+      }
+      logger.info(`[COLLECTION_DEBUG] Final collectionIdentifier: ${collectionIdentifier}`);
+
       // Prepare import request for chat-copilot
+      // Note: channelId is used by chat-copilot to construct the Qdrant collection name
+      // We pass the folder slug (if available) instead of the channel ID for user-friendly naming
       const importRequest: ChatCopilotImportRequest = {
         userId: channel.userId,
-        channelId: video.channelId,
+        channelId: collectionIdentifier,
         videoId: video_id,
         videoTitle: transcriptData.video_title || video.title,
         videoUrl: transcriptData.video_url || completionData.video_url,
@@ -380,10 +401,36 @@ export class TranscriptMemoryService extends EventEmitter {
       // Update upload status to indicate memory import is starting
       await this.updateUploadStatus(upload_id, 'processing', 90, 'memory_import');
 
+      // Determine the collection identifier for Qdrant naming
+      // channel_id in document messages is actually the folderId
+      // Use folder slug if available, otherwise fallback to 'default'
+      let collectionIdentifier = 'default';
+      logger.info(`[COLLECTION_DEBUG] Document ${upload_id} has channel_id (folderId): ${channel_id || 'NULL'}`);
+
+      // Only look up folder if channel_id is a valid UUID (not null, not 'default')
+      const isValidUuid = channel_id && channel_id !== 'default' &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(channel_id);
+
+      if (isValidUuid) {
+        const folder = await Folder.findByPk(channel_id);
+        logger.info(`[COLLECTION_DEBUG] Folder lookup result: ${folder ? `found (slug: ${folder.slug || 'NULL'})` : 'NOT FOUND'}`);
+        if (folder && folder.slug) {
+          collectionIdentifier = folder.slug;
+          logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" for document ${upload_id}`);
+        } else {
+          logger.info(`[COLLECTION_DEBUG] No folder slug available, using 'default'`);
+        }
+      } else {
+        logger.info(`[COLLECTION_DEBUG] No valid folderId, using 'default'`);
+      }
+      logger.info(`[COLLECTION_DEBUG] Final collectionIdentifier: ${collectionIdentifier}`);
+
       // Prepare import request for chat-copilot
+      // Note: channelId is used by chat-copilot to construct the Qdrant collection name
+      // We pass the folder slug (if available) for user-friendly naming
       const importRequest: ChatCopilotImportRequest = {
         userId: user_id,
-        channelId: channel_id || 'default',
+        channelId: collectionIdentifier,
         videoId: upload_id,  // Using uploadId as the content identifier
         videoTitle: metadata.title || upload.title,
         videoUrl: `document://${upload_id}/${metadata.filename}`,  // Document URI scheme

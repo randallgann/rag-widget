@@ -7,6 +7,9 @@ import {
   updateFolder,
   deleteFolder,
   getFolderTree,
+  getCollections,
+  createCollection,
+  getCollectionById,
 } from '../controllers/folderController';
 
 const router = Router();
@@ -33,6 +36,31 @@ router.get('/', validateAuth0Token, requireAuth, getUserFolders);
  * @access  Private
  */
 router.get('/tree', validateAuth0Token, requireAuth, getFolderTree);
+
+// Collection routes (collections are root-level folders used as knowledge bases)
+// These routes must come BEFORE the /:id routes to avoid /collections being treated as an ID
+
+/**
+ * @route   GET /api/folders/collections
+ * @desc    Get user's collections with item counts
+ * @access  Private
+ */
+router.get('/collections', validateAuth0Token, requireAuth, getCollections);
+
+/**
+ * @route   POST /api/folders/collections
+ * @desc    Create a new collection
+ * @access  Private
+ * @body    name
+ */
+router.post('/collections', validateAuth0Token, requireAuth, createCollection);
+
+/**
+ * @route   GET /api/folders/collections/:id
+ * @desc    Get collection by ID with details
+ * @access  Private
+ */
+router.get('/collections/:id', validateAuth0Token, requireAuth, getCollectionById);
 
 /**
  * @route   GET /api/folders/:id

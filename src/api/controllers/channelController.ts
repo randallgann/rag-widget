@@ -6,9 +6,11 @@ import { AppError } from '../middlewares/errorHandler';
 import { userService } from '../../services/userService';
 import Channel from '../../db/models/Channel';
 import Video from '../../db/models/Video';
+import Folder from '../../db/models/Folder';
 import { logger } from '../../config/logger';
 import { ChannelService } from '../../services/youtube/channelService';
 import { Op, Sequelize } from 'sequelize';
+import { generateUniqueSlug } from '../../utils/slugify';
 
 /**
  * Validates a YouTube channel by URL, ID, or handle
@@ -176,41 +178,41 @@ export const getAllChannels = async (req: Request, res: Response, next: NextFunc
  */
 export const createChannel = async (req: Request, res: Response) => {
   try {
-    const { channelDetails } = req.body;
-    
+    const { channelDetails, folderId } = req.body;
+
     if (!channelDetails) {
       return res.status(400).json({
         status: 'error',
         message: 'Channel details are required'
       });
     }
-    
+
     // Get Auth0 ID from the authenticated request
     const auth0Id = req.user?.userId;
-    
+
     if (!auth0Id) {
       return res.status(401).json({
         status: 'error',
         message: 'Authentication required'
       });
     }
-    
+
     // Import userService to get the internal UUID
     const { userService } = await import('../../services/userService');
-    
+
     // Get the user by Auth0 ID to retrieve their internal UUID
     const user = await userService.getUserByAuth0Id(auth0Id);
-    
+
     if (!user) {
       return res.status(404).json({
         status: 'error',
         message: 'User not found'
       });
     }
-    
+
     // Now we have the internal UUID that matches our database schema
     const userId = user.id;
-    
+
     // Get API key from server config
     const apiKey = config.youtube.apiKey;
     if (!apiKey) {
@@ -219,19 +221,60 @@ export const createChannel = async (req: Request, res: Response) => {
         message: 'YouTube API key is not configured on the server'
       });
     }
-    
+
+    // Determine or create the collection (folder) for this channel
+    let collectionId = folderId;
+    let collectionCreated = false;
+
+    if (folderId) {
+      // Validate that the provided folderId belongs to the user
+      const existingFolder = await Folder.findOne({
+        where: {
+          id: folderId,
+          userId: userId,
+          parentId: null, // Must be a root-level folder (collection)
+        },
+      });
+
+      if (!existingFolder) {
+        return res.status(404).json({
+          status: 'error',
+          message: 'Collection not found or does not belong to user'
+        });
+      }
+    } else {
+      // Auto-create a collection using the YouTube channel name
+      // Skip validation since YouTube channel names can contain special characters
+      const collectionName = channelDetails.name;
+      const slug = await generateUniqueSlug(userId, collectionName, true);
+
+      const newCollection = await Folder.create({
+        userId: userId,
+        name: collectionName,
+        slug,
+        parentId: null, // Collections are root-level folders
+        contentType: 'youtube', // Since this is a YouTube channel
+      });
+
+      collectionId = newCollection.id;
+      collectionCreated = true;
+
+      logger.info(`Auto-created collection "${collectionName}" (${collectionId}) for YouTube channel`);
+    }
+
     // Import service dynamically to avoid circular dependencies
     const { ChannelService } = await import('../../services/youtube/channelService');
     const channelService = new ChannelService();
-    
+
     // Create the channel and fetch video metadata
     const channel = await channelService.createChannelWithMetadata(
       channelDetails,
       userId,
       apiKey,
+      collectionId,
     );
-    
-    // Include kernel status in the response
+
+    // Include kernel status and collection info in the response
     return res.status(201).json({
       status: 'success',
       data: {
@@ -242,12 +285,16 @@ export const createChannel = async (req: Request, res: Response) => {
           status: channel.status,
           kernelStatus: channel.kernelStatus,
           qdrantCollectionStatus: channel.qdrantCollectionStatus,
+          folderId: channel.folderId,
           config: channel.config,
           createdAt: channel.createdAt,
           updatedAt: channel.updatedAt
-        }
+        },
+        collectionCreated,
       },
-      message: 'Channel created successfully with video metadata'
+      message: collectionCreated
+        ? `Channel created successfully with new collection "${channelDetails.name}"`
+        : 'Channel created successfully with video metadata'
     });
   } catch (error) {
     console.error('Error creating channel:', error);

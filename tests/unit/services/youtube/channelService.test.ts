@@ -2,13 +2,20 @@ import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals
 import { ChannelService } from '../../../../src/services/youtube/channelService';
 import Channel from '../../../../src/db/models/Channel';
 import Video from '../../../../src/db/models/Video';
-import { fetchChannelVideos, fetchVideoDetails } from '../../../../src/services/youtube/videoFetcher';
+import {
+  fetchChannelVideos,
+  fetchVideoDetails,
+  fetchPlaylistVideos,
+  extractVideoIdsFromPlaylistItems,
+  getUploadsPlaylistId
+} from '../../../../src/services/youtube/videoFetcher';
 import { mocked } from 'jest-mock';
-import { 
-  YouTubeSearchListResponse, 
-  YouTubeVideoListResponse, 
+import {
+  YouTubeSearchListResponse,
+  YouTubeVideoListResponse,
   YouTubeSearchItem,
-  YouTubeVideo
+  YouTubeVideo,
+  YouTubePlaylistItemsResponse
 } from '../../../../src/services/youtube/types';
 
 // Mock dependencies
@@ -23,6 +30,9 @@ import { extractVideoIdsFromSearchResults } from '../../../../src/services/youtu
 const mockedFetchChannelVideos = mocked(fetchChannelVideos);
 const mockedFetchVideoDetails = mocked(fetchVideoDetails);
 const mockedExtractVideoIds = mocked(extractVideoIdsFromSearchResults);
+const mockedFetchPlaylistVideos = mocked(fetchPlaylistVideos);
+const mockedExtractVideoIdsFromPlaylistItems = mocked(extractVideoIdsFromPlaylistItems);
+const mockedGetUploadsPlaylistId = mocked(getUploadsPlaylistId);
 const mockedChannelCreate = mocked(Channel.create);
 const mockedVideoBulkCreate = mocked(Video.bulkCreate);
 
@@ -31,7 +41,7 @@ describe('ChannelService', () => {
   const userId = 'test-user-id';
   const apiKey = 'test-api-key';
   const channelDetails = {
-    id: 'channel-youtube-id',
+    id: 'UCtest-UCtest-channel-youtube-id',  // Start with UC for playlist ID conversion
     name: 'Test Channel',
     description: 'Channel description',
     thumbnailUrl: 'https://example.com/thumbnail.jpg',
@@ -58,7 +68,7 @@ describe('ChannelService', () => {
         },
         snippet: {
           publishedAt: '2023-01-01T00:00:00Z',
-          channelId: 'channel-youtube-id',
+          channelId: 'UCtest-channel-youtube-id',
           title: 'Video 1',
           description: 'Description 1',
           thumbnails: {
@@ -92,7 +102,7 @@ describe('ChannelService', () => {
         },
         snippet: {
           publishedAt: '2023-01-02T00:00:00Z',
-          channelId: 'channel-youtube-id',
+          channelId: 'UCtest-channel-youtube-id',
           title: 'Video 2',
           description: 'Description 2', 
           thumbnails: {
@@ -120,6 +130,72 @@ describe('ChannelService', () => {
     ]
   };
 
+  // Mock playlist items response (used by fetchPlaylistVideos)
+  const mockPlaylistResponse: YouTubePlaylistItemsResponse = {
+    kind: "youtube#playlistItemListResponse",
+    etag: "playlist_etag_value",
+    pageInfo: {
+      totalResults: 2,
+      resultsPerPage: 50
+    },
+    items: [
+      {
+        kind: "youtube#playlistItem",
+        etag: "playlist_item_etag_1",
+        id: "playlist-item-id-1",
+        snippet: {
+          publishedAt: '2023-01-01T00:00:00Z',
+          channelId: 'UCtest-UCtest-channel-youtube-id',
+          title: 'Video 1',
+          description: 'Description 1',
+          thumbnails: {
+            default: { url: 'https://example.com/thumb1.jpg', width: 120, height: 90 },
+            medium: { url: 'https://example.com/thumb1_medium.jpg', width: 320, height: 180 },
+            high: { url: 'https://example.com/thumb1_high.jpg', width: 480, height: 360 }
+          },
+          channelTitle: 'Test Channel',
+          playlistId: 'UUtest-UCtest-channel-youtube-id',
+          position: 0,
+          resourceId: {
+            kind: "youtube#video",
+            videoId: 'video1'
+          }
+        },
+        contentDetails: {
+          videoId: 'video1',
+          videoPublishedAt: '2023-01-01T00:00:00Z'
+        }
+      },
+      {
+        kind: "youtube#playlistItem",
+        etag: "playlist_item_etag_2",
+        id: "playlist-item-id-2",
+        snippet: {
+          publishedAt: '2023-01-02T00:00:00Z',
+          channelId: 'UCtest-UCtest-channel-youtube-id',
+          title: 'Video 2',
+          description: 'Description 2',
+          thumbnails: {
+            default: { url: 'https://example.com/thumb2.jpg', width: 120, height: 90 },
+            medium: { url: 'https://example.com/thumb2_medium.jpg', width: 320, height: 180 },
+            high: { url: 'https://example.com/thumb2_high.jpg', width: 480, height: 360 }
+          },
+          channelTitle: 'Test Channel',
+          playlistId: 'UUtest-UCtest-channel-youtube-id',
+          position: 1,
+          resourceId: {
+            kind: "youtube#video",
+            videoId: 'video2'
+          }
+        },
+        contentDetails: {
+          videoId: 'video2',
+          videoPublishedAt: '2023-01-02T00:00:00Z'
+        }
+      }
+    ]
+  };
+
   const mockVideoDetailsResponse: YouTubeVideoListResponse = {
     kind: "youtube#videoListResponse",
     etag: "etag_value",
@@ -132,7 +208,7 @@ describe('ChannelService', () => {
         id: 'video1',
         snippet: {
           publishedAt: '2023-01-01T00:00:00Z',
-          channelId: 'channel-youtube-id',
+          channelId: 'UCtest-channel-youtube-id',
           title: 'Video 1 Full',
           description: 'Full description 1',
           thumbnails: {
@@ -180,7 +256,7 @@ describe('ChannelService', () => {
         id: 'video2',
         snippet: {
           publishedAt: '2023-01-02T00:00:00Z',
-          channelId: 'channel-youtube-id',
+          channelId: 'UCtest-channel-youtube-id',
           title: 'Video 2 Full',
           description: 'Full description 2',
           thumbnails: {
@@ -232,11 +308,27 @@ describe('ChannelService', () => {
     // Reset mocks
     jest.resetAllMocks();
 
-    // Mock implementation of fetchChannelVideos
+    // Mock getUploadsPlaylistId to return the proper playlist ID
+    mockedGetUploadsPlaylistId.mockImplementation((channelId: string) => {
+      // The real implementation replaces UC with UU
+      return channelId.replace(/^UC/, 'UU');
+    });
+
+    // Mock implementation of fetchChannelVideos (legacy - kept for backwards compat)
     mockedFetchChannelVideos.mockResolvedValue(mockSearchResponse);
     mockedFetchVideoDetails.mockResolvedValue(mockVideoDetailsResponse);
-    
-    // Mock implementation of extractVideoIdsFromSearchResults
+
+    // Mock implementation of fetchPlaylistVideos (used by fetchAllVideoIdsForChannel)
+    mockedFetchPlaylistVideos.mockResolvedValue(mockPlaylistResponse);
+
+    // Mock implementation of extractVideoIdsFromPlaylistItems
+    mockedExtractVideoIdsFromPlaylistItems.mockImplementation((playlistResponse) => {
+      return playlistResponse.items
+        .filter(item => item.contentDetails && item.contentDetails.videoId)
+        .map(item => item.contentDetails.videoId);
+    });
+
+    // Mock implementation of extractVideoIdsFromSearchResults (legacy)
     mockedExtractVideoIds.mockImplementation((searchResults) => {
       return searchResults.items
         .filter(item => item.id && item.id.videoId)
@@ -255,6 +347,14 @@ describe('ChannelService', () => {
       { id: 'db-video-id-2', youtubeId: 'video2' } as unknown as Video
     ]);
 
+    // Mock Video.findAll to return empty array (no existing videos)
+    const mockedVideoFindAll = mocked(Video.findAll);
+    mockedVideoFindAll.mockResolvedValue([]);
+
+    // Mock Video.count to return 0 (no existing videos)
+    const mockedVideoCount = mocked(Video.count);
+    mockedVideoCount.mockResolvedValue(0);
+
     // Instantiate the service
     channelService = new ChannelService();
   });
@@ -268,6 +368,7 @@ describe('ChannelService', () => {
         name: channelDetails.name,
         description: channelDetails.description,
         userId: userId,
+        folderId: null,
         config: expect.objectContaining({
           youtubeChannelId: channelDetails.id,
           thumbnailUrl: channelDetails.thumbnailUrl,
@@ -275,16 +376,18 @@ describe('ChannelService', () => {
           totalProcessed: 0,
           videoCount: channelDetails.videoCount,
         }),
-        status: 'active',   
+        status: 'active',
       });
     });
 
     it('should fetch videos from YouTube API', async () => {
       await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
 
-      // Verify fetchChannelVideos was called
-      expect(fetchChannelVideos).toHaveBeenCalledWith(
-        channelDetails.id,
+      // Verify fetchPlaylistVideos was called (implementation uses PlaylistItems API)
+      // The uploads playlist ID is derived from channel ID: UC -> UU
+      const uploadsPlaylistId = channelDetails.id.replace(/^UC/, 'UU');
+      expect(fetchPlaylistVideos).toHaveBeenCalledWith(
+        uploadsPlaylistId,
         apiKey,
         50, // Default maxResults
         undefined // No page token for first page
@@ -345,14 +448,20 @@ describe('ChannelService', () => {
             likeCount: 200,
             processingProgress: 0
           })
-        ])
+        ]),
+        expect.objectContaining({
+          updateOnDuplicate: expect.arrayContaining([
+            'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
+            'viewCount', 'likeCount', 'publishedAt', 'status', 'processingStatus'
+          ])
+        })
       );
     });
 
     it('should handle empty video results', async () => {
-      // Mock empty video results
-      const emptyResponse: YouTubeSearchListResponse = {
-        kind: "youtube#searchListResponse",
+      // Mock empty playlist results
+      const emptyPlaylistResponse: YouTubePlaylistItemsResponse = {
+        kind: "youtube#playlistItemListResponse",
         etag: "empty_etag",
         pageInfo: {
           totalResults: 0,
@@ -360,17 +469,17 @@ describe('ChannelService', () => {
         },
         items: []
       };
-      
-      mockedFetchChannelVideos.mockResolvedValue(emptyResponse);
-      
+
+      mockedFetchPlaylistVideos.mockResolvedValue(emptyPlaylistResponse);
+
       // Make sure the extract function returns an empty array for empty results
-      mockedExtractVideoIds.mockReturnValue([]);
+      mockedExtractVideoIdsFromPlaylistItems.mockReturnValue([]);
 
       await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
 
-      // Verify extractVideoIdsFromSearchResults was called once
-      expect(extractVideoIdsFromSearchResults).toHaveBeenCalledTimes(1);
-      expect(extractVideoIdsFromSearchResults).toHaveBeenCalledWith(emptyResponse);
+      // Verify extractVideoIdsFromPlaylistItems was called once
+      expect(extractVideoIdsFromPlaylistItems).toHaveBeenCalledTimes(1);
+      expect(extractVideoIdsFromPlaylistItems).toHaveBeenCalledWith(emptyPlaylistResponse);
 
       // Verify fetchVideoDetails was not called
       expect(fetchVideoDetails).not.toHaveBeenCalled();
@@ -381,66 +490,59 @@ describe('ChannelService', () => {
     });
 
     it('should handle pagination for channels with many videos', async () => {
-      // Mock pagination in search results
-      const firstPageResults: YouTubeSearchListResponse = {
-        ...mockSearchResponse,
+      // Mock pagination in playlist results
+      const firstPagePlaylistResults: YouTubePlaylistItemsResponse = {
+        ...mockPlaylistResponse,
         nextPageToken: 'next-page-token'
       };
-      
-      const secondPageResults: YouTubeSearchListResponse = {
-        kind: "youtube#searchListResponse",
-        etag: "etag_value_page2",
+
+      const secondPagePlaylistResults: YouTubePlaylistItemsResponse = {
+        kind: "youtube#playlistItemListResponse",
+        etag: "playlist_etag_page2",
         pageInfo: {
-          totalResults: 1,
-          resultsPerPage: 1
+          totalResults: 3,
+          resultsPerPage: 50
         },
         items: [
           {
-            kind: "youtube#searchResult",
-            etag: "etag_search_3",
-            id: {
-              kind: "youtube#video",
-              videoId: 'video3'
-            },
+            kind: "youtube#playlistItem",
+            etag: "playlist_item_etag_3",
+            id: "playlist-item-id-3",
             snippet: {
               publishedAt: '2023-01-03T00:00:00Z',
-              channelId: 'channel-youtube-id',
+              channelId: 'UCtest-UCtest-channel-youtube-id',
               title: 'Video 3',
               description: 'Description 3',
               thumbnails: {
-                default: {
-                  url: 'https://example.com/thumb3.jpg',
-                  width: 120,
-                  height: 90
-                },
-                medium: {
-                  url: 'https://example.com/thumb3_medium.jpg',
-                  width: 320,
-                  height: 180
-                },
-                high: {
-                  url: 'https://example.com/thumb3_high.jpg',
-                  width: 480,
-                  height: 360
-                }
+                default: { url: 'https://example.com/thumb3.jpg', width: 120, height: 90 },
+                medium: { url: 'https://example.com/thumb3_medium.jpg', width: 320, height: 180 },
+                high: { url: 'https://example.com/thumb3_high.jpg', width: 480, height: 360 }
               },
               channelTitle: 'Test Channel',
-              liveBroadcastContent: 'none',
-              publishTime: '2023-01-03T00:00:00Z'
+              playlistId: 'UUtest-UCtest-channel-youtube-id',
+              position: 2,
+              resourceId: {
+                kind: "youtube#video",
+                videoId: 'video3'
+              }
+            },
+            contentDetails: {
+              videoId: 'video3',
+              videoPublishedAt: '2023-01-03T00:00:00Z'
             }
           }
         ]
       };
 
       // Update mock implementations for this test case
-      mockedFetchChannelVideos
-        .mockResolvedValueOnce(firstPageResults)
-        .mockResolvedValueOnce(secondPageResults);
-      
+      mockedFetchPlaylistVideos
+        .mockResolvedValueOnce(firstPagePlaylistResults)
+        .mockResolvedValueOnce(secondPagePlaylistResults);
+
       // Make sure the extract function is called with the correct results
-      mockedExtractVideoIds
-        .mockImplementationOnce((results) => ['video1', 'video2']) // First page result
-        .mockImplementationOnce((results) => ['video3']);          // Second page result
+      mockedExtractVideoIdsFromPlaylistItems
+        .mockImplementationOnce(() => ['video1', 'video2']) // First page result
+        .mockImplementationOnce(() => ['video3']);          // Second page result
 
       // Add third video to the mock video details response
       const extendedVideoDetailsResponse = {
@@ -451,25 +553,13 @@ describe('ChannelService', () => {
             id: 'video3',
             snippet: {
               publishedAt: '2023-01-03T00:00:00Z',
-              channelId: 'channel-youtube-id',
+              channelId: 'UCtest-channel-youtube-id',
               title: 'Video 3 Full',
               description: 'Full description 3',
               thumbnails: {
-                default: {
-                  url: 'https://example.com/thumb3.jpg',
-                  width: 120,
-                  height: 90
-                },
-                medium: {
-                  url: 'https://example.com/thumb3_medium.jpg',
-                  width: 320,
-                  height: 180
-                },
-                high: {
-                  url: 'https://example.com/thumb3_high.jpg',
-                  width: 480,
-                  height: 360
-                }
+                default: { url: 'https://example.com/thumb3.jpg', width: 120, height: 90 },
+                medium: { url: 'https://example.com/thumb3_medium.jpg', width: 320, height: 180 },
+                high: { url: 'https://example.com/thumb3_high.jpg', width: 480, height: 360 }
               },
               channelTitle: 'Test Channel',
               categoryId: '22',
@@ -496,23 +586,24 @@ describe('ChannelService', () => {
           }
         ]
       };
-      
+
       mockedFetchVideoDetails.mockResolvedValue(extendedVideoDetailsResponse);
 
       await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
 
-      // Verify fetchChannelVideos was called twice, second time with page token
-      expect(fetchChannelVideos).toHaveBeenCalledTimes(2);
-      expect(fetchChannelVideos).toHaveBeenNthCalledWith(
+      // Verify fetchPlaylistVideos was called twice, second time with page token
+      const uploadsPlaylistId = channelDetails.id.replace(/^UC/, 'UU');
+      expect(fetchPlaylistVideos).toHaveBeenCalledTimes(2);
+      expect(fetchPlaylistVideos).toHaveBeenNthCalledWith(
         2,
-        channelDetails.id,
+        uploadsPlaylistId,
         apiKey,
         50,
         'next-page-token'
       );
 
-      // Verify extractVideoIdsFromSearchResults was called for both pages
-      expect(extractVideoIdsFromSearchResults).toHaveBeenCalledTimes(2);
+      // Verify extractVideoIdsFromPlaylistItems was called for both pages
+      expect(extractVideoIdsFromPlaylistItems).toHaveBeenCalledTimes(2);
 
       // Verify fetchVideoDetails was called with all video IDs
       expect(fetchVideoDetails).toHaveBeenCalledWith(

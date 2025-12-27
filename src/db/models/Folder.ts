@@ -6,19 +6,21 @@ export interface FolderAttributes {
   id: string;
   userId: string;
   name: string;
+  slug: string | null;
   parentId?: string | null;
   contentType: 'youtube' | 'upload' | 'mixed';
   createdAt: Date;
   updatedAt: Date;
 }
 
-export interface FolderCreationAttributes extends Optional<FolderAttributes, 
-  'id' | 'createdAt' | 'updatedAt' | 'parentId' | 'contentType'> {}
+export interface FolderCreationAttributes extends Optional<FolderAttributes,
+  'id' | 'createdAt' | 'updatedAt' | 'parentId' | 'contentType' | 'slug'> {}
 
 class Folder extends Model<FolderAttributes, FolderCreationAttributes> implements FolderAttributes {
   public id!: string;
   public userId!: string;
   public name!: string;
+  public slug!: string | null;
   public parentId!: string | null;
   public contentType!: 'youtube' | 'upload' | 'mixed';
   public createdAt!: Date;
@@ -26,23 +28,27 @@ class Folder extends Model<FolderAttributes, FolderCreationAttributes> implement
 
   // Define associations
   static associate(models: any) {
-    Folder.belongsTo(models.User, { 
+    Folder.belongsTo(models.User, {
       foreignKey: 'userId',
       as: 'user'
     });
-    Folder.belongsTo(models.Folder, { 
+    Folder.belongsTo(models.Folder, {
       foreignKey: 'parentId',
       as: 'parent'
     });
-    Folder.hasMany(models.Folder, { 
+    Folder.hasMany(models.Folder, {
       foreignKey: 'parentId',
       as: 'children'
     });
-    Folder.hasMany(models.Video, { 
+    Folder.hasMany(models.Channel, {
+      foreignKey: 'folderId',
+      as: 'channels'
+    });
+    Folder.hasMany(models.Video, {
       foreignKey: 'folderId',
       as: 'videos'
     });
-    Folder.hasMany(models.Upload, { 
+    Folder.hasMany(models.Upload, {
       foreignKey: 'folderId',
       as: 'uploads'
     });
@@ -68,6 +74,21 @@ Folder.init(
     name: {
       type: DataTypes.STRING(255),
       allowNull: false,
+    },
+    slug: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      validate: {
+        // Only allow alphanumeric characters, hyphens, and underscores
+        is: {
+          args: /^[a-z0-9_-]*$/i,
+          msg: 'Slug can only contain letters, numbers, hyphens, and underscores'
+        },
+        len: {
+          args: [0, 255],
+          msg: 'Slug must be 255 characters or less'
+        }
+      }
     },
     parentId: {
       type: DataTypes.UUID,

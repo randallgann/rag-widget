@@ -1,6 +1,8 @@
 import Channel from '../../db/models/Channel';
 import Video, { VideoCreationAttributes } from '../../db/models/Video';
 import Widget from '../../db/models/Widget';
+import Folder from '../../db/models/Folder';
+import Upload from '../../db/models/Upload';
 import {
   fetchChannelVideos,
   fetchVideoDetails,
@@ -36,16 +38,18 @@ export interface YouTubeChannelDetails {
 export class ChannelService {
   /**
    * Creates a channel and retrieves all its video metadata
-   * 
+   *
    * @param channelDetails - Details of the YouTube channel
    * @param userId - User ID of the channel owner
    * @param apiKey - YouTube API key
+   * @param folderId - Optional collection/folder ID to associate with the channel
    * @returns Created channel with metadata
    */
   async createChannelWithMetadata(
     channelDetails: YouTubeChannelDetails,
     userId: string,
-    apiKey: string
+    apiKey: string,
+    folderId?: string
   ) {
     try {
       logger.info(`[DEBUG] ========== CREATE CHANNEL WITH METADATA ==========`);
@@ -53,12 +57,14 @@ export class ChannelService {
       logger.info(`[DEBUG] YouTube Channel ID: ${channelDetails.id}`);
       logger.info(`[DEBUG] YouTube reported videoCount: ${channelDetails.videoCount}`);
       logger.info(`[DEBUG] User ID: ${userId}`);
+      logger.info(`[DEBUG] Folder/Collection ID: ${folderId || 'none'}`);
 
       // Create the channel in the database
       const channel = await Channel.create({
         name: channelDetails.name,
         description: channelDetails.description,
         userId: userId,
+        folderId: folderId || null,
         config: {
           youtubeChannelId: channelDetails.id,
           thumbnailUrl: channelDetails.thumbnailUrl,
@@ -513,8 +519,11 @@ export class ChannelService {
         throw new Error('Channel not found or unauthorized');
       }
 
+      // Store folderId before deleting channel (for cleanup later)
+      const folderId = channel.folderId;
+
       // Step 2: Clean up external resources before database deletion
-      
+
       // 2a. Clean up kernel resources if they exist
       if (channel.kernelStatus === 'created') {
         try {
@@ -526,24 +535,67 @@ export class ChannelService {
         }
       }
 
-      // 2b. Clean up Qdrant collection if it exists
-      if (channel.qdrantCollectionStatus === 'created') {
-        try {
-          logger.info(`Cleaning up Qdrant collection for channel ${channelId}`);
-          await this.cleanupQdrantCollection(channelId);
-        } catch (error) {
-          logger.error(`Failed to cleanup Qdrant collection for channel ${channelId}`, error);
-          // Continue with deletion even if Qdrant cleanup fails
-        }
+      // 2b. Always attempt to clean up Qdrant collection
+      // (the cleanup method handles cases where collection doesn't exist)
+      try {
+        logger.info(`Cleaning up Qdrant collection for channel ${channelId}`);
+        await this.cleanupQdrantCollection(channelId);
+      } catch (error) {
+        logger.error(`Failed to cleanup Qdrant collection for channel ${channelId}`, error);
+        // Continue with deletion even if Qdrant cleanup fails
       }
 
       // Step 3: Delete channel from database (cascade will handle videos and widgets)
       await channel.destroy();
 
+      // Step 4: Clean up orphaned folder if no other channels or uploads reference it
+      if (folderId) {
+        await this.cleanupOrphanedFolder(folderId);
+      }
+
       logger.info(`Successfully deleted channel ${channelId}`);
     } catch (error) {
       logger.error(`Failed to delete channel ${channelId}`, error);
       throw error;
+    }
+  }
+
+  /**
+   * Clean up a folder if it's no longer referenced by any channels or uploads
+   *
+   * @param folderId - ID of the folder to check and potentially delete
+   */
+  private async cleanupOrphanedFolder(folderId: string): Promise<void> {
+    try {
+      // Check if any other channels reference this folder
+      const channelCount = await Channel.count({
+        where: { folderId }
+      });
+
+      if (channelCount > 0) {
+        logger.info(`Folder ${folderId} still has ${channelCount} channel(s), not deleting`);
+        return;
+      }
+
+      // Check if any uploads reference this folder
+      const uploadCount = await Upload.count({
+        where: { folderId }
+      });
+
+      if (uploadCount > 0) {
+        logger.info(`Folder ${folderId} still has ${uploadCount} upload(s), not deleting`);
+        return;
+      }
+
+      // No references, safe to delete the folder
+      const folder = await Folder.findByPk(folderId);
+      if (folder) {
+        await folder.destroy();
+        logger.info(`Deleted orphaned folder ${folderId} (${folder.name})`);
+      }
+    } catch (error) {
+      logger.error(`Failed to cleanup orphaned folder ${folderId}`, error);
+      // Don't throw - folder cleanup is not critical
     }
   }
 
@@ -682,28 +734,44 @@ export class ChannelService {
 
   /**
    * Helper function to cleanup Qdrant collections
-   * 
+   *
    * @param channelId - ID of the channel
    */
   private async cleanupQdrantCollection(channelId: string): Promise<void> {
     try {
-      // Look up the channel to get its userId for the collection name
+      // Look up the channel to get its userId and folderId for the collection name
       const channel = await Channel.findByPk(channelId);
       if (!channel) {
         logger.error(`Channel not found for Qdrant cleanup: ${channelId}`);
         return;
       }
 
-      // Chat-copilot uses the naming pattern: cc-{userId}-{channelId}-{type}
-      const baseCollectionName = `cc-${channel.userId}-${channelId}`;
+      // Determine the collection name prefix based on folder slug or channel ID
+      let baseCollectionName: string;
+
+      if (channel.folderId) {
+        // Try to get the folder slug for the collection name
+        const folder = await Folder.findByPk(channel.folderId);
+        if (folder && folder.slug) {
+          baseCollectionName = `cc-${channel.userId}-${folder.slug}`;
+          logger.info(`Using folder slug "${folder.slug}" for Qdrant cleanup`);
+        } else {
+          // Fallback to channel ID
+          baseCollectionName = `cc-${channel.userId}-${channelId}`;
+        }
+      } else {
+        // Legacy pattern: cc-{userId}-{channelId}-{type}
+        baseCollectionName = `cc-${channel.userId}-${channelId}`;
+      }
+
       const collections = [
         `${baseCollectionName}-default`,  // Transcript embeddings
         `${baseCollectionName}-memory`    // Chat message memory
       ];
-      
+
       // Delete directly from Qdrant instead of relying on chat-copilot API
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
-      
+
       for (const collectionName of collections) {
         try {
           const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
