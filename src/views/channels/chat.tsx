@@ -8,6 +8,7 @@ import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
 import { ActualTokenUsage, FunctionTokenBreakdown } from '../../types/tokenUsage';
+import { useTokenTracking } from './hooks/useTokenTracking';
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
 import { systemDescriptionService } from '../../services/systemDescriptionService';
@@ -120,19 +121,16 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Token and payment state
   const [paymentModalOpen, setPaymentModalOpen] = useState(false);
   const [tokenError, setTokenError] = useState<string | null>(null);
-  const [estimatedTokens, setEstimatedTokens] = useState<number>(0);
-  
+
   // Ref to avoid stale closure in cleanup
   const currentSessionRef = useRef<ChatSession | null>(null);
 
-  // Ref to track last estimated tokens for reconciliation
-  const lastEstimatedTokensRef = useRef<number>(0);
   const lastMessageIdRef = useRef<string | null>(null);
   
   // Use SignalR context instead of managing connection directly
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
 
-  // Create a simple logger
+  // Create a simple logger (defined before useTokenTracking so it can be passed)
   const logger = {
     debug: (message: string, data?: any) => {
       // Always log debug - webpack production mode sets NODE_ENV at build time
@@ -142,7 +140,18 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       console.error(`[CHAT ERROR] ${message}`, data || '');
     }
   };
-  
+
+  // Token tracking hook - extracts all token-related logic
+  const {
+    estimatedTokens,
+    setEstimatedTokens,
+    lastEstimatedTokensRef,
+    capturedTokenUsageRef,
+    reportTokenUsage,
+    extractTokenUsage,
+    estimateTokenConsumption
+  } = useTokenTracking({ authenticatedFetch, logger });
+
   // Get an authentication token for the chat-copilot webapi
   const getAuthToken = async (): Promise<string> => {
     try {
@@ -448,9 +457,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Ref to track which messages have already been persisted to prevent duplicates
   const persistedMessagesRef = useRef<Set<string>>(new Set());
 
-  // Ref to store captured token usage per message (since message object gets mutated during streaming)
-  const capturedTokenUsageRef = useRef<Record<string, any>>({});
-  
+  // Note: capturedTokenUsageRef is now provided by useTokenTracking hook
+
   // Function to scroll to the bottom of the chat
   const scrollToBottom = useCallback(() => {
     if (messagesEndRef.current) {
@@ -533,7 +541,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         capturedTokenUsageRef.current[message.id] = message.tokenUsage;
 
         // Report immediately since tokenUsage indicates the response is complete
-        reportTokenUsageImmediately(message.id, message.chatId, message.tokenUsage);
+        handleReportTokenUsageImmediately(message.id, message.chatId, message.tokenUsage);
       } else if (message?.id && message?.variables && Array.isArray(message.variables)) {
         const tokenVar = message.variables.find((v: any) => v.key === 'tokenUsage');
         if (tokenVar) {
@@ -545,7 +553,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             capturedTokenUsageRef.current[message.id] = parsedTokenUsage;
 
             // Report immediately
-            reportTokenUsageImmediately(message.id, message.chatId, parsedTokenUsage);
+            handleReportTokenUsageImmediately(message.id, message.chatId, parsedTokenUsage);
           } catch (e) {
             logger.error('Failed to parse tokenUsage from variables:', e);
           }
@@ -737,8 +745,11 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     await handleLogoutUtil(authenticatedFetch);
   };
 
-  // Helper to process and report tokenUsage immediately when captured from SignalR
-  const reportTokenUsageImmediately = async (
+  // Note: reportTokenUsage, extractTokenUsage, and estimateTokenConsumption
+  // are provided by useTokenTracking hook
+
+  // Wrapper for reportTokenUsageImmediately that handles session lookup
+  const handleReportTokenUsageImmediately = async (
     messageId: string,
     chatId: string,
     rawTokenUsage: any
@@ -749,7 +760,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     logger.debug('Raw tokenUsage:', rawTokenUsage);
 
     try {
-      // Process the raw tokenUsage into our expected format
       const tokenUsage = extractTokenUsage({ tokenUsage: rawTokenUsage });
       logger.debug('Processed tokenUsage:', tokenUsage);
 
@@ -772,138 +782,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     logger.debug('=== END IMMEDIATE TOKEN USAGE REPORTING ===');
   };
 
-  // Report actual token usage to the backend for reconciliation
-  const reportTokenUsage = async (
-    messageId: string,
-    chatSessionId: string,
-    tokenUsage: ActualTokenUsage
-  ): Promise<void> => {
-    try {
-      logger.debug('Reporting token usage to backend:', { messageId, chatSessionId, tokenUsage });
-
-      const response = await authenticatedFetch('/api/chat/usage', {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          messageId,
-          chatSessionId,
-          tokenUsage
-        }),
-      });
-
-      if (!response.ok) {
-        const errorData = await response.json();
-        logger.error('Failed to report token usage:', errorData);
-        return;
-      }
-
-      const result = await response.json();
-      logger.debug('Token usage reconciliation result:', result);
-
-      // If there was an adjustment, log it for debugging
-      if (result.data?.adjustmentApplied) {
-        logger.debug(`Token adjustment applied: ${result.data.adjustmentDirection} ${result.data.adjustmentAmount} tokens`);
-        logger.debug(`New balance: ${result.data.newBalance?.tokenBalance} paid, ${result.data.newBalance?.trialTokensRemaining} trial`);
-      }
-    } catch (error) {
-      logger.error('Error reporting token usage:', error);
-      // Don't throw - this is non-critical and shouldn't break the chat flow
-    }
-  };
-
-  // Extract token usage from SignalR message
-  const extractTokenUsage = (message: any): ActualTokenUsage | null => {
-    logger.debug('extractTokenUsage called with message:', message);
-    try {
-      // The tokenUsage can be in different locations depending on the SignalR message format
-      let tokenUsageData = null;
-
-      // Option 1: Direct tokenUsage property on the message
-      logger.debug('Checking Option 1: message.tokenUsage =', message?.tokenUsage);
-      if (message.tokenUsage) {
-        logger.debug('Found tokenUsage directly on message');
-        tokenUsageData = message.tokenUsage;
-      }
-      // Option 2: In the variables array (chat-copilot format)
-      else if (message.variables && Array.isArray(message.variables)) {
-        logger.debug('Checking Option 2: variables array, length =', message.variables.length);
-        logger.debug('Variables contents:', JSON.stringify(message.variables));
-        const tokenVar = message.variables.find(
-          (v: any) => v.key === 'tokenUsage'
-        );
-        logger.debug('Token variable search result:', tokenVar);
-        if (tokenVar) {
-          try {
-            logger.debug('Found tokenUsage in variables, value type:', typeof tokenVar.value);
-            logger.debug('Token variable value:', tokenVar.value);
-            tokenUsageData = typeof tokenVar.value === 'string'
-              ? JSON.parse(tokenVar.value)
-              : tokenVar.value;
-            logger.debug('Parsed tokenUsageData:', tokenUsageData);
-          } catch (e) {
-            logger.error('Failed to parse token usage from variables:', e);
-            return null;
-          }
-        } else {
-          logger.debug('No tokenUsage key found in variables array');
-        }
-      } else {
-        logger.debug('No tokenUsage property and no variables array found');
-      }
-
-      if (!tokenUsageData) {
-        logger.debug('tokenUsageData is null after all checks');
-        return null;
-      }
-
-      logger.debug('tokenUsageData before normalization:', tokenUsageData);
-      const tokenUsage = tokenUsageData;
-
-      // If it's already in our expected format
-      if (typeof tokenUsage.totalTokens === 'number') {
-        return tokenUsage as ActualTokenUsage;
-      }
-
-      // If it's a dictionary of function -> token count (chat-copilot format)
-      if (typeof tokenUsage === 'object') {
-        // Sum up all token counts from the function breakdown
-        let totalTokens = 0;
-        const functionBreakdown: Record<string, number> = {};
-
-        for (const [funcName, tokens] of Object.entries(tokenUsage)) {
-          if (typeof tokens === 'number') {
-            totalTokens += tokens;
-            functionBreakdown[funcName] = tokens;
-          }
-        }
-
-        if (totalTokens > 0) {
-          return {
-            totalTokens,
-            functionBreakdown,
-            model: message.model || undefined,
-            timestamp: new Date().toISOString()
-          };
-        }
-      }
-
-      return null;
-    } catch (error) {
-      logger.error('Error extracting token usage:', error);
-      return null;
-    }
-  };
-
-  // Estimate token consumption for a message
-  const estimateTokenConsumption = (message: string): number => {
-    // Simple estimation: ~4 characters per token, with minimum of 100 tokens for any message
-    const baseTokens = Math.max(100, Math.ceil(message.length / 4));
-    // Add some overhead for system messages and response generation
-    return Math.ceil(baseTokens * 1.5);
-  };
-  
   // Update token estimate when input changes
   useEffect(() => {
     if (inputValue.trim()) {
@@ -911,7 +789,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     } else {
       setEstimatedTokens(0);
     }
-  }, [inputValue]);
+  }, [inputValue, estimateTokenConsumption, setEstimatedTokens]);
 
   // Function to send a message using the HTTP API
   const handleSendMessage = async () => {
