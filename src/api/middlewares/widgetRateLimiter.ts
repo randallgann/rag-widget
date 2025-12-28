@@ -136,13 +136,13 @@ export const createWidgetRateLimiter = (): RateLimitRequestHandler => {
  * Pre-configured rate limiter instance for widget endpoints
  * Note: This should be created after Redis is initialized
  */
-let widgetRateLimiter: RateLimitRequestHandler | null = null;
+let cachedWidgetRateLimiter: RateLimitRequestHandler | null = null;
 
 export const getWidgetRateLimiter = (): RateLimitRequestHandler => {
-  if (!widgetRateLimiter) {
-    widgetRateLimiter = createWidgetRateLimiter();
+  if (!cachedWidgetRateLimiter) {
+    cachedWidgetRateLimiter = createWidgetRateLimiter();
   }
-  return widgetRateLimiter;
+  return cachedWidgetRateLimiter;
 };
 
 /**
@@ -187,3 +187,8 @@ export const closeRateLimiterConnection = async (): Promise<void> => {
     }
   }
 };
+
+/**
+ * Export the rate limiter middleware for direct use
+ */
+export const widgetRateLimiter = getWidgetRateLimiter();

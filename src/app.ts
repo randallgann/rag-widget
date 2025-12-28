@@ -83,6 +83,7 @@ import uploadRoutes from './api/routes/uploadRoutes';
 import folderRoutes from './api/routes/folderRoutes';
 import libraryRoutes from './api/routes/libraryRoutes';
 import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
+import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 
 
 const app: Application = express();
@@ -250,6 +251,9 @@ app.use('/api/folders', folderRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
+
+// Public Widget API (no Auth0 - uses API key authentication)
+app.use('/api/v1/widget', publicWidgetRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
