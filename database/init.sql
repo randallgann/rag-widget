@@ -358,6 +358,13 @@ CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users(subscription_s
 CREATE INDEX IF NOT EXISTS idx_token_transactions_user_id ON token_transactions(user_id);
 CREATE INDEX IF NOT EXISTS idx_token_transactions_type ON token_transactions(transaction_type);
 CREATE INDEX IF NOT EXISTS idx_token_transactions_created_at ON token_transactions(created_at);
+-- Compound index for token reconciliation queries (user_id, chat_session_id, transaction_type, created_at)
+-- Optimizes the common pattern: find most recent consumption transaction for a user/session
+CREATE INDEX IF NOT EXISTS idx_token_transactions_reconciliation
+  ON token_transactions(user_id, chat_session_id, transaction_type, created_at DESC);
+-- Secondary compound index for session-based lookups
+CREATE INDEX IF NOT EXISTS idx_token_transactions_session_lookup
+  ON token_transactions(chat_session_id, transaction_type, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_payment_intents_user_id ON payment_intents(user_id);
 CREATE INDEX IF NOT EXISTS idx_payment_intents_stripe_id ON payment_intents(stripe_payment_intent_id);
 CREATE INDEX IF NOT EXISTS idx_payment_intents_status ON payment_intents(status);
