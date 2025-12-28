@@ -35,3 +35,7 @@ data:
   # Model configuration
   DEFAULT_MODEL_TYPE: "fast"  # Use faster model for dev
   USE_WAV_FORMAT: "true"
+
+  # Redis configuration for rate limiting
+  REDIS_HOST: "redis"
+  REDIS_PORT: "6379"
