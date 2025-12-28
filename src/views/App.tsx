@@ -776,6 +776,20 @@ const App: React.FC = () => {
               );
             }} />
 
+            {/* Widgets Management */}
+            <ProtectedRoute exact path="/widgets" component={(props: any) => {
+              const WidgetsPage = React.lazy(() => import('./widgets'));
+              return (
+                <React.Suspense fallback={<div>Loading widgets page...</div>}>
+                  <WidgetsPage
+                    {...props}
+                    authenticatedFetch={authenticatedFetch}
+                    user={authState.user}
+                  />
+                </React.Suspense>
+              );
+            }} />
+
             {/* Catch all route - useful for debugging */}
             <Route path="*" render={props => {
               logger.warn(`Accessed unknown route: ${props.location.pathname}`);
