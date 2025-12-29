@@ -1321,7 +1321,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       {/* System Description Settings */}
       <div className="mb-6">
         <SystemDescriptionSettings
-          contextId={channelId!}
+          contextId={channel?.folder?.slug || channelId!}
           authenticatedFetch={authenticatedFetch}
           onUpdate={setHasCustomSystemDescription}
           userId={user?.id}
@@ -1332,7 +1332,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       {/* AI Model Selection */}
       <div className="mb-6">
         <ModelSelector
-          contextId={channelId!}
+          contextId={channel?.folder?.slug || channelId!}
           authenticatedFetch={authenticatedFetch}
           userId={user?.id}
           userName={user?.email}
