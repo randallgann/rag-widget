@@ -341,6 +341,7 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
         'userId',
         'config',
         'status',
+        'folderId', // Include folderId for context/collection naming
         'kernelStatus',
         'kernelError',
         'kernelCreatedAt',
@@ -352,6 +353,15 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
         'retryCount',
         'createdAt',
         'updatedAt'
+      ],
+      // Include folder association to get slug for Qdrant collection naming
+      include: [
+        {
+          model: Folder,
+          as: 'folder',
+          attributes: ['id', 'name', 'slug'],
+          required: false
+        }
       ]
       // NOTE: Videos are no longer included here to fix pagination bug with large channels.
       // Use GET /api/channels/:channelId/videos for paginated video access.
