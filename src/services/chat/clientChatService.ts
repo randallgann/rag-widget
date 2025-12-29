@@ -34,15 +34,24 @@ class ClientChatService {
 
   /**
    * Get or create a chat session with persistence
+   * @param channelId The ID of the channel
+   * @param authToken Authentication token
+   * @param userId The user ID
+   * @param userName The user name
+   * @param authenticatedFetch Function to make authenticated API calls
+   * @param contextSlug Optional slug to use as contextId (for Qdrant collection naming)
+   * @param contextName Optional human-readable name for the context
    */
   async getOrCreateChatSession(
-    channelId: string, 
-    authToken: string, 
-    userId?: string, 
+    channelId: string,
+    authToken: string,
+    userId?: string,
     userName?: string,
-    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>,
+    contextSlug?: string,
+    contextName?: string
   ): Promise<ChatSession> {
-    logger.debug(`Getting or creating chat session for channel: ${channelId}, user: ${userId}`);
+    logger.debug(`Getting or creating chat session for channel: ${channelId}, contextSlug: ${contextSlug}, contextName: ${contextName}, user: ${userId}`);
     
     if (!userId) {
       throw new Error('User ID is required for persistent chat sessions');
@@ -50,7 +59,7 @@ class ClientChatService {
 
     if (!authenticatedFetch) {
       // Fallback to original chat service
-      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName, contextSlug, contextName);
     }
 
     try {
@@ -67,12 +76,13 @@ class ClientChatService {
         if (persistentSession.externalSessionId) {
           try {
             const sessions = await chatService.getChatSessionsByChannel(
-              channelId, 
-              authToken, 
-              0, 
-              -1, 
-              userId, 
-              userName
+              channelId,
+              authToken,
+              0,
+              -1,
+              userId,
+              userName,
+              contextSlug
             );
 
             // Find the session with matching external ID
@@ -97,7 +107,9 @@ class ClientChatService {
           channelId,
           authToken,
           userId,
-          userName
+          userName,
+          contextSlug,
+          contextName
         );
 
         // Update our persistent session with the external ID
@@ -121,12 +133,12 @@ class ClientChatService {
       } else {
         // Fallback to original chat service if API fails
         logger.warn('Failed to get session from API, falling back to original service');
-        return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+        return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName, contextSlug, contextName);
       }
     } catch (error) {
       logger.error('Error in getOrCreateChatSession:', error);
       // Fallback to original chat service
-      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName);
+      return await chatService.getOrCreateChatSession(channelId, authToken, userId, userName, contextSlug, contextName);
     }
   }
 
@@ -199,18 +211,28 @@ class ClientChatService {
 
   /**
    * Send a chat message with persistence
+   * @param chatId The chat session ID
+   * @param message The message content
+   * @param channelId The channel ID
+   * @param authToken Authentication token
+   * @param messageType The type of message
+   * @param userId The user ID
+   * @param userName The user name
+   * @param authenticatedFetch Function to make authenticated API calls
+   * @param contextSlug Optional slug to use as contextId (for Qdrant collection naming)
    */
   async sendChatMessage(
-    chatId: string, 
-    message: string, 
-    channelId: string, 
-    authToken: string, 
+    chatId: string,
+    message: string,
+    channelId: string,
+    authToken: string,
     messageType: string = "message",
     userId?: string,
     userName?: string,
-    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>,
+    contextSlug?: string
   ): Promise<any> {
-    logger.debug(`Sending message to chat ${chatId}`);
+    logger.debug(`Sending message to chat ${chatId} (contextSlug: ${contextSlug})`);
 
     try {
       // Store user message in persistence if available
@@ -254,7 +276,8 @@ class ClientChatService {
         authToken,
         messageType,
         userId,
-        userName
+        userName,
+        contextSlug
       );
 
       logger.info(`Sent message to external chat service for session ${chatId}`);
@@ -268,17 +291,26 @@ class ClientChatService {
 
   /**
    * Get chat sessions for a channel with persistence
+   * @param channelId The channel ID
+   * @param authToken Authentication token
+   * @param skip Number of sessions to skip
+   * @param count Number of sessions to return
+   * @param userId The user ID
+   * @param userName The user name
+   * @param authenticatedFetch Function to make authenticated API calls
+   * @param contextSlug Optional slug to use as contextId (for filtering sessions)
    */
   async getChatSessionsByChannel(
-    channelId: string, 
-    authToken: string, 
-    skip: number = 0, 
+    channelId: string,
+    authToken: string,
+    skip: number = 0,
     count: number = -1,
     userId?: string,
     userName?: string,
-    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>
+    authenticatedFetch?: (url: string, options?: RequestInit) => Promise<Response>,
+    contextSlug?: string
   ): Promise<ChatSession[]> {
-    logger.debug(`Getting chat sessions for channel ${channelId}`);
+    logger.debug(`Getting chat sessions for channel ${channelId} (contextSlug: ${contextSlug})`);
 
     try {
       // If we have authenticated fetch and user ID, try to get from our API first
@@ -317,7 +349,8 @@ class ClientChatService {
         skip,
         count,
         userId,
-        userName
+        userName,
+        contextSlug
       );
     } catch (error) {
       logger.error('Error getting chat sessions by channel:', error);

@@ -41,20 +41,27 @@ class ChatService {
    * @param authToken Authentication token for the API
    * @param userId The ID of the user creating the session
    * @param userName The name of the user creating the session
+   * @param contextSlug Optional slug to use as contextId (for Qdrant collection naming)
+   * @param contextName Optional human-readable name for the context (e.g., YouTube channel name)
    * @returns The created chat session
    */
   async createChatSession(
-    channelId: string, 
-    authToken: string, 
-    userId?: string, 
-    userName?: string
+    channelId: string,
+    authToken: string,
+    userId?: string,
+    userName?: string,
+    contextSlug?: string,
+    contextName?: string
   ): Promise<ChatSession> {
     const url = `${this.apiBaseUrl}/chats`;
-    console.debug(`Creating chat session for channel ${channelId} at: ${url}`);
-    
+    // Use contextSlug if provided (for consistent Qdrant collection naming), otherwise fall back to channelId
+    const effectiveContextId = contextSlug || channelId;
+    const effectiveTitle = contextName ? `Channel Chat - ${contextName}` : `Channel Chat - ${channelId}`;
+    console.debug(`Creating chat session for channel ${channelId} (contextId: ${effectiveContextId}) at: ${url}`);
+
     const payload = {
-      title: `Channel Chat - ${channelId}`,
-      contextId: channelId // Use channel ID as context ID
+      title: effectiveTitle,
+      contextId: effectiveContextId // Use folder slug for consistent collection naming
     };
     
     console.debug('Request payload:', payload);
@@ -122,17 +129,21 @@ class ChatService {
    * @param count Maximum number of sessions to return (default: -1 for all sessions)
    * @param userId The ID of the user retrieving the sessions
    * @param userName The name of the user retrieving the sessions
+   * @param contextSlug Optional slug to use as contextId (for filtering sessions)
    * @returns Array of chat sessions for the channel
    */
   async getChatSessionsByChannel(
-    channelId: string, 
-    authToken: string, 
-    skip: number = 0, 
+    channelId: string,
+    authToken: string,
+    skip: number = 0,
     count: number = -1,
     userId?: string,
-    userName?: string
+    userName?: string,
+    contextSlug?: string
   ): Promise<ChatSession[]> {
-    const url = `${this.apiBaseUrl}/chats/context/${channelId}?skip=${skip}&count=${count}`;
+    // Use contextSlug if provided (for consistent lookups), otherwise fall back to channelId
+    const effectiveContextId = contextSlug || channelId;
+    const url = `${this.apiBaseUrl}/chats/context/${effectiveContextId}?skip=${skip}&count=${count}`;
     console.debug(`Fetching chat sessions from: ${url}`);
     
     try {
@@ -262,23 +273,27 @@ class ChatService {
    * @param messageType The type of message being sent (defaults to "message")
    * @param userId The ID of the user sending the message
    * @param userName The name of the user sending the message
+   * @param contextSlug Optional slug to use as contextId (for consistent Qdrant collection naming)
    * @returns The result of sending the message
    */
   async sendChatMessage(
-    chatId: string, 
-    message: string, 
-    channelId: string, 
-    authToken: string, 
+    chatId: string,
+    message: string,
+    channelId: string,
+    authToken: string,
     messageType: string = "message",
     userId?: string,
-    userName?: string
+    userName?: string,
+    contextSlug?: string
   ): Promise<any> {
     const url = `${this.apiBaseUrl}/chats/${chatId}/messages`;
-    console.debug(`Sending message to chat session ${chatId} at: ${url}`);
-    
+    // Use contextSlug if provided (for consistent Qdrant collection naming), otherwise fall back to channelId
+    const effectiveContextId = contextSlug || channelId;
+    console.debug(`Sending message to chat session ${chatId} (contextId: ${effectiveContextId}) at: ${url}`);
+
     const payload = {
       input: message,
-      contextId: channelId, // Use channel ID as context ID
+      contextId: effectiveContextId, // Use folder slug for consistent collection naming
       variables: [
         {
           key: "messageType",
@@ -339,20 +354,24 @@ class ChatService {
    * Create or get an existing chat session for a channel
    * This is a convenience function that either gets the most recent chat session
    * for a channel or creates a new one if none exists
-   * 
+   *
    * @param channelId The ID of the channel to get/create a chat session for
    * @param authToken Authentication token for the API
    * @param userId The ID of the user creating/accessing the session
    * @param userName The name of the user creating/accessing the session
+   * @param contextSlug Optional slug to use as contextId (for Qdrant collection naming)
+   * @param contextName Optional human-readable name for the context
    * @returns The chat session to use
    */
   async getOrCreateChatSession(
-    channelId: string, 
-    authToken: string, 
-    userId?: string, 
-    userName?: string
+    channelId: string,
+    authToken: string,
+    userId?: string,
+    userName?: string,
+    contextSlug?: string,
+    contextName?: string
   ): Promise<ChatSession> {
-    logger.debug(`Getting or creating chat session for channel: ${channelId}`);
+    logger.debug(`Getting or creating chat session for channel: ${channelId}, contextSlug: ${contextSlug}`);
     
     // Validate channelId
     if (!channelId || channelId.trim() === '') {
@@ -369,9 +388,9 @@ class ChatService {
     }
     
     try {
-      // Try to get existing chat sessions for the channel
-      const sessions = await this.getChatSessionsByChannel(channelId, authToken, 0, -1, userId, userName);
-      console.debug(`Found ${sessions?.length || 0} existing sessions for channel ${channelId}`);
+      // Try to get existing chat sessions for the channel (using contextSlug for lookup if available)
+      const sessions = await this.getChatSessionsByChannel(channelId, authToken, 0, -1, userId, userName, contextSlug);
+      console.debug(`Found ${sessions?.length || 0} existing sessions for channel ${channelId} (contextSlug: ${contextSlug})`);
       
       // If there are existing sessions, return the most recent one
       if (sessions && sessions.length > 0) {
@@ -399,7 +418,7 @@ class ChatService {
     
     // Create a new chat session if none exists or if we couldn't retrieve them
     try {
-      const newSession = await this.createChatSession(channelId, authToken, userId, userName);
+      const newSession = await this.createChatSession(channelId, authToken, userId, userName, contextSlug, contextName);
       
       // Validate the new session
       if (!newSession || !newSession.id) {

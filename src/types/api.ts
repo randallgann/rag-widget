@@ -53,6 +53,12 @@ export interface ChannelResponse {
     [key: string]: any;
   };
   status: 'active' | 'inactive' | 'pending' | 'processing';
+  folderId?: string | null;
+  folder?: {
+    id: string;
+    name: string;
+    slug: string;
+  } | null;
   videoStats?: VideoStats;
   createdAt: string;
   updatedAt: string;

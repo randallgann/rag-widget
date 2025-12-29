@@ -136,6 +136,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       // Always log debug - webpack production mode sets NODE_ENV at build time
       console.log(`[CHAT DEBUG] ${message}`, data || '');
     },
+    warn: (message: string, data?: any) => {
+      console.warn(`[CHAT WARN] ${message}`, data || '');
+    },
     error: (message: string, data?: any) => {
       console.error(`[CHAT ERROR] ${message}`, data || '');
     }
@@ -175,29 +178,62 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     try {
       setLoadingChat(true);
       logger.debug(`Initializing chat session for channel ${channelId}`);
-      
+
+      // Fetch channel data to get folder slug for consistent Qdrant collection naming
+      let channelData: ChannelResponse | null = null;
+      let contextSlug: string | undefined;
+      let contextName: string | undefined;
+
+      try {
+        const channelResponse = await authenticatedFetch(`/api/channels/${channelId}`);
+        if (channelResponse.ok) {
+          const channelResult = await channelResponse.json();
+          channelData = channelResult.data?.channel;
+          if (channelData) {
+            // Use folder slug if available for consistent collection naming
+            contextSlug = channelData.folder?.slug || undefined;
+            contextName = channelData.name;
+            setChannel(channelData);
+            logger.debug('Channel data fetched:', {
+              channelId: channelData.id,
+              channelName: channelData.name,
+              folderId: channelData.folderId,
+              folderSlug: contextSlug
+            });
+          }
+        } else {
+          logger.warn('Failed to fetch channel data, continuing without folder slug');
+        }
+      } catch (err) {
+        logger.warn('Error fetching channel data, continuing without folder slug:', err);
+      }
+
       // Get chat configuration and set the API URL
       const config = await configService.getChatConfig();
       clientChatService.setApiUrl(config.chatApiUrl);
       logger.debug(`Chat API URL configured: ${config.chatApiUrl}`);
-      
+
       // Get authentication token
       const accessToken = await getAuthToken();
       logger.debug('Authentication token obtained');
-      
+
       // Get or create chat session for this channel
       logger.debug(`Getting or creating chat session for channel ${channelId}`);
       logger.debug('User information for chat session:', {
         userId: user?.id,
         userName: user?.name,
-        hasUser: !!user
+        hasUser: !!user,
+        contextSlug,
+        contextName
       });
       const session = await clientChatService.getOrCreateChatSession(
-        channelId, 
+        channelId!,
         accessToken,
         user?.id, // Pass user ID if available
         user?.name, // Pass user name if available
-        authenticatedFetch // Pass authenticated fetch for API calls
+        authenticatedFetch, // Pass authenticated fetch for API calls
+        contextSlug, // Pass folder slug for consistent Qdrant collection naming
+        contextName // Pass channel name for context
       );
       setChatSession(session);
       logger.debug('Chat session initialized:', session);
@@ -313,10 +349,13 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     try {
       const config = await configService.getChatConfig();
       systemDescriptionService.setApiUrl(config.chatApiUrl);
-      
+
+      // Use folder slug as contextId if available (consistent with chat session context)
+      const contextId = channel?.folder?.slug || channelId!;
+
       const accessToken = await getAuthToken();
-      const response = await systemDescriptionService.getSystemDescription(channelId!, accessToken);
-      
+      const response = await systemDescriptionService.getSystemDescription(contextId, accessToken);
+
       setHasCustomSystemDescription(response.hasCustomSystemDescription || false);
     } catch (error) {
       logger.error('Failed to check system description:', error);
@@ -347,12 +386,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     }
   }, [user, initialUser, authenticatedFetch]); // Include authenticatedFetch since fetchUserProfile uses it
 
-  // Check system description when channel loads
+  // Check system description when channel loads (depends on channel for folder slug)
   useEffect(() => {
-    if (channelId) {
+    if (channelId && channel) {
       checkSystemDescription();
     }
-  }, [channelId]);
+  }, [channelId, channel]);
 
   // Reset state when channelId changes
   useEffect(() => {
@@ -901,12 +940,13 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       await clientChatService.sendChatMessage(
         chatSession.id,
         messageContent, // Use saved content
-        channelId, // Use channel ID as context
+        channelId!, // Use channel ID as context
         accessToken,
         'message', // Default message type
         user?.id, // Pass user ID if available
         user?.name, // Pass user name if available
-        authenticatedFetch // Pass authenticated fetch for API calls
+        authenticatedFetch, // Pass authenticated fetch for API calls
+        channel?.folder?.slug // Pass folder slug for consistent Qdrant collection naming
       );
       
       logger.debug('Message sent successfully via HTTP API', messageId);
