@@ -99,7 +99,7 @@ export const getAllChannels = async (req: Request, res: Response, next: NextFunc
     // Get video stats for all channels in a single efficient aggregation query
     const channelIds = channels.map(c => c.id);
 
-    let videoStatsMap: Record<string, Record<string, number>> = {};
+    const videoStatsMap: Record<string, Record<string, number>> = {};
 
     if (channelIds.length > 0) {
       const statsResults = await Video.findAll({

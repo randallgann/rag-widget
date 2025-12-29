@@ -462,7 +462,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
         const updated = [...prev];
 
         // Map the status to our job status
-        let uploadStatus = job.uploadStatus;
+        const uploadStatus = job.uploadStatus;
         let jobProcessingStatus = job.processingStatus;
 
         if (processingStatus === 'completed' || type === 'document_imported') {

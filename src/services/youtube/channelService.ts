@@ -115,8 +115,8 @@ export class ChannelService {
             youtubeId: id,
             channelId: channel.id,
             title: 'Video details pending',
-            status: 'active' as 'active',
-            processingStatus: 'pending' as 'pending'
+            status: 'active' as const,
+            processingStatus: 'pending' as const
           } as unknown as VideoCreationAttributes));
           
           try {
@@ -211,8 +211,8 @@ export class ChannelService {
             channelId: channel.id,
             description: item.snippet.description,
             thumbnailUrl: item.snippet.thumbnails?.default?.url || '',
-            status: 'active' as 'active',
-            processingStatus: 'pending' as 'pending',
+            status: 'active' as const,
+            processingStatus: 'pending' as const,
             selectedForProcessing: false,
             publishedAt: new Date(item.snippet.publishedAt),
             duration: item.contentDetails.duration,
@@ -234,8 +234,8 @@ export class ChannelService {
             youtubeId: item.id,
             title: item.snippet?.title || 'Unknown title',
             channelId: channel.id,
-            status: 'active' as 'active',
-            processingStatus: 'pending' as 'pending'
+            status: 'active' as const,
+            processingStatus: 'pending' as const
           } as unknown as VideoCreationAttributes;
         }
       });
