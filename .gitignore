@@ -70,3 +70,4 @@ kubernetes/gcp-secrets.yml
 kubernetes/gcp-secrets-with-key.yml
 tls.crt
 tls-secret.yaml
+.worktrees
