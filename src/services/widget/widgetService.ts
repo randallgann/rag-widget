@@ -34,6 +34,8 @@ interface WidgetSession {
   id: string;
   widgetId: string;
   apiKeyId: string;
+  chatId: string;          // Chat-copilot session ID
+  contextId: string;       // Resolved context ID (folder slug or channel ID)
   expiresAt: Date;
   createdAt: Date;
 }
@@ -76,6 +78,20 @@ class WidgetService {
   }
 
   /**
+   * Get the context ID for a channel (folder slug or channel ID)
+   */
+  private async getContextId(channel: Channel): Promise<string> {
+    if (channel.folderId) {
+      const folder = await Folder.findByPk(channel.folderId);
+      if (folder && folder.slug) {
+        logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channel.id}`);
+        return folder.slug;
+      }
+    }
+    return channel.id;
+  }
+
+  /**
    * Get authentication token for chat-copilot API
    */
   private async getAuthToken(): Promise<string> {
@@ -91,24 +107,86 @@ class WidgetService {
   }
 
   /**
+   * Create a chat-copilot session for the widget
+   */
+  private async createChatCopilotSession(
+    channel: Channel,
+    widget: Widget
+  ): Promise<{ chatId: string; contextId: string }> {
+    // 1. Resolve contextId from folder slug
+    const contextId = await this.getContextId(channel);
+
+    // 2. Get auth token
+    const token = await this.getAuthToken();
+
+    // 3. Build headers
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-User-Id': channel.userId,
+      'X-User-Name': 'Widget User'
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    // 4. Create chat session
+    const url = `${this.apiBaseUrl}/chats`;
+    const payload = {
+      title: `Widget Chat - ${channel.name || widget.name}`,
+      contextId
+    };
+
+    logger.debug(`Creating chat-copilot session at ${url}`, { contextId, channelId: channel.id });
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      logger.error(`Failed to create chat-copilot session: ${response.status}`, { errorText });
+      throw new Error(`Failed to create chat session: ${response.status} - ${errorText}`);
+    }
+
+    const data = await response.json();
+
+    if (!data.chatSession?.id) {
+      logger.error('Invalid chat session response format:', data);
+      throw new Error('Invalid chat session response format');
+    }
+
+    logger.debug(`Created chat-copilot session ${data.chatSession.id} for channel ${channel.id}`);
+
+    return {
+      chatId: data.chatSession.id,
+      contextId
+    };
+  }
+
+  /**
    * Execute a query against the widget's knowledge base
+   * Requires a valid session with chatId
    */
   async executeQuery(options: QueryOptions): Promise<QueryResult> {
-    const { widget, channel, question, context, sessionId, streaming, onChunk } = options;
+    const { widget, channel, question, sessionId, streaming, onChunk } = options;
+
+    // Session is required for queries
+    if (!sessionId) {
+      throw new Error('Valid session required for query. Create a session first via POST /sessions');
+    }
+
+    // Get session to retrieve chatId and contextId
+    const session = sessionStore.get(sessionId);
+    if (!session) {
+      throw new Error('Session not found or expired');
+    }
+
+    const { chatId, contextId } = session;
 
     try {
-      // Get collection name for this channel
-      const collectionName = await this.getCollectionName(channel);
-
-      // Get the context ID (folder slug or channel ID)
-      let contextId = channel.id;
-      if (channel.folderId) {
-        const folder = await Folder.findByPk(channel.folderId);
-        if (folder && folder.slug) {
-          contextId = folder.slug;
-        }
-      }
-
       // Build the system prompt
       const systemPrompt = widget.config?.systemPrompt ||
         `You are a helpful assistant answering questions about ${channel.name || 'this content'}. ` +
@@ -129,19 +207,20 @@ class WidgetService {
         headers['Authorization'] = `Bearer ${token}`;
       }
 
-      // For now, use the chat completion endpoint
-      // This will be replaced with proper RAG pipeline integration
-      const url = `${this.apiBaseUrl}/api/chat/messages`;
+      // Use correct endpoint with chatId
+      const url = `${this.apiBaseUrl}/chats/${chatId}/messages`;
 
+      // Correct payload format with messageType variable
       const payload = {
+        input: question,
         contextId,
-        message: question,
         variables: [
+          { key: 'messageType', value: 'Message' },
           { key: 'systemPrompt', value: systemPrompt }
         ]
       };
 
-      logger.debug(`Sending widget query to ${url}`, { contextId, question: question.substring(0, 50) });
+      logger.debug(`Sending widget query to ${url}`, { chatId, contextId, question: question.substring(0, 50) });
 
       if (streaming && onChunk) {
         // Handle streaming response
@@ -209,7 +288,7 @@ class WidgetService {
         const data = await response.json();
 
         return {
-          answer: data.message || data.content || '',
+          answer: data.value || data.message || data.content || '',
           sources: data.sources || [],
           usage: {
             promptTokens: data.usage?.promptTokens || 0,
@@ -229,6 +308,9 @@ class WidgetService {
   async createSession(options: CreateSessionOptions): Promise<WidgetSession> {
     const { widget, channel, apiKeyId } = options;
 
+    // Create chat-copilot session FIRST
+    const { chatId, contextId } = await this.createChatCopilotSession(channel, widget);
+
     const sessionId = crypto.randomUUID();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SESSION_TIMEOUT);
@@ -237,6 +319,8 @@ class WidgetService {
       id: sessionId,
       widgetId: widget.id,
       apiKeyId,
+      chatId,        // Store chat-copilot session ID
+      contextId,     // Store resolved context ID
       expiresAt,
       createdAt: now
     };
@@ -247,7 +331,7 @@ class WidgetService {
     // Clean up expired sessions periodically
     this.cleanupExpiredSessions();
 
-    logger.debug(`Created widget session ${sessionId} for widget ${widget.id}`);
+    logger.debug(`Created widget session ${sessionId} with chat-copilot session ${chatId}`);
 
     return session;
   }

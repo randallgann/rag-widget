@@ -49,7 +49,8 @@ export const getWidgetConfig = async (
 };
 
 /**
- * Process a one-shot query against the widget's knowledge base
+ * Process a query against the widget's knowledge base
+ * Requires a valid session ID
  * Returns a complete response (no streaming)
  */
 export const queryWidget = async (
@@ -59,7 +60,7 @@ export const queryWidget = async (
 ): Promise<void> => {
   try {
     const { widgetId } = req.params;
-    const { question, context } = req.body;
+    const { question, sessionId } = req.body;
 
     // Verify the widget ID matches the API key's associated widget
     if (req.widget?.id !== widgetId) {
@@ -74,9 +75,20 @@ export const queryWidget = async (
       throw new AppError('Question exceeds maximum length of 2000 characters', 400);
     }
 
+    // Session is now required for queries
+    if (!sessionId) {
+      throw new AppError('Session ID is required. Create a session first via POST /sessions', 400);
+    }
+
     const widget = req.widget!;
     const channel = req.channel!;
     const apiKey = req.apiKey!;
+
+    // Validate session belongs to this widget
+    const isValidSession = await widgetService.validateSession(sessionId, widget.id);
+    if (!isValidSession) {
+      throw new AppError('Session not found or expired', 404);
+    }
 
     // Track the start time for response metrics
     const startTime = Date.now();
@@ -91,7 +103,7 @@ export const queryWidget = async (
       widget,
       channel,
       question,
-      context,
+      sessionId,
       streaming: false
     });
 
@@ -154,6 +166,7 @@ export const createWidgetSession = async (
       status: 'success',
       data: {
         sessionId: session.id,
+        chatId: session.chatId,
         expiresAt: session.expiresAt
       }
     });
