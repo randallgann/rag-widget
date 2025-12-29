@@ -2,10 +2,10 @@ import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../middlewares/errorHandler';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
-import User from '../../db/models/User';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
 import { tokenVerificationService } from '../../services/chat/tokenVerificationService';
 import { ReportTokenUsageRequest, validateTokenUsage } from '../../types/tokenUsage';
+// Note: User model import removed - use req.resolvedUser from userResolver middleware
 
 // Create a simple logger
 const logger = {
@@ -27,14 +27,8 @@ const logger = {
  */
 export const createChatMessage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
     const { 
       chatSessionId, 
       authorRole, 
@@ -106,14 +100,8 @@ export const createChatMessage = async (req: Request, res: Response, next: NextF
  */
 export const getChatMessages = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
     const { sessionId } = req.params;
     const { limit = 50, offset = 0, since } = req.query;
 
@@ -170,14 +158,8 @@ export const getChatMessages = async (req: Request, res: Response, next: NextFun
  */
 export const bulkCreateChatMessages = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
     const { sessionId } = req.params;
     const { messages } = req.body;
 
@@ -243,14 +225,8 @@ export const bulkCreateChatMessages = async (req: Request, res: Response, next: 
  */
 export const updateChatMessage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
     const { messageId } = req.params;
     const { content, externalMessageId, tokenUsage, citations, metadata } = req.body;
 
@@ -299,14 +275,8 @@ export const updateChatMessage = async (req: Request, res: Response, next: NextF
  */
 export const deleteChatMessage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
     const { messageId } = req.params;
 
     // Find message and verify ownership through session
@@ -345,14 +315,8 @@ export const deleteChatMessage = async (req: Request, res: Response, next: NextF
  */
 export const reportTokenUsage = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    const auth0Id = req.user!.userId;
-
-    // Get the actual user UUID from auth0_id
-    const user = await User.findOne({ where: { auth0Id } });
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    const userId = user.id;
+    // User resolved by userResolver middleware
+    const userId = req.resolvedUser!.id;
 
     const { messageId, chatSessionId, tokenUsage } = req.body as ReportTokenUsageRequest;
 

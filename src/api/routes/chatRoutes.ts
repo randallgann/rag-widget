@@ -16,12 +16,14 @@ import {
   reportTokenUsage
 } from '../controllers/chatMessageController';
 import { validateAuth0Token } from '../middlewares/auth';
+import { resolveUserFromAuth0 } from '../middlewares/userResolver';
 import { tokenUsageLimiter } from '../middlewares/rateLimiter';
 
 const router = express.Router();
 
-// Apply auth middleware to all routes
+// Apply auth and user resolver middleware to all routes
 router.use(validateAuth0Token);
+router.use(resolveUserFromAuth0);
 
 // Chat Session Routes
 router.post('/sessions', createChatSession);

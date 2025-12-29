@@ -2,12 +2,7 @@ import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals
 import { Request, Response, NextFunction } from 'express';
 
 // Mock all dependencies BEFORE importing the controller
-jest.mock('../../../../src/db/models/User', () => ({
-  __esModule: true,
-  default: {
-    findOne: jest.fn(),
-  },
-}));
+// Note: User.findOne is no longer used by reportTokenUsage - user is resolved by middleware
 
 jest.mock('../../../../src/db/models/ChatMessage', () => ({
   __esModule: true,
@@ -38,19 +33,24 @@ jest.mock('../../../../src/services/chat/tokenVerificationService', () => ({
 
 // Now import after mocks are set up
 import { reportTokenUsage } from '../../../../src/api/controllers/chatMessageController';
-import User from '../../../../src/db/models/User';
 import ChatMessage from '../../../../src/db/models/ChatMessage';
 import { tokenTrackingService } from '../../../../src/services/billing/tokenTrackingService';
 import { tokenVerificationService } from '../../../../src/services/chat/tokenVerificationService';
 
 type MockFn = jest.Mock<any>;
 
+// Mock user object that simulates what userResolver middleware provides
+interface MockUser {
+  id: string;
+  auth0Id: string;
+}
+
 describe('chatMessageController', () => {
   let req: any;
   let res: any;
   let next: NextFunction;
 
-  const mockUser = {
+  const mockUser: MockUser = {
     id: 'user-uuid-123',
     auth0Id: 'auth0|123',
   };
@@ -70,6 +70,8 @@ describe('chatMessageController', () => {
 
     req = {
       user: { userId: 'auth0|123', email: 'test@example.com' },
+      // resolvedUser is set by userResolver middleware in production
+      resolvedUser: mockUser,
       body: {},
     };
 
@@ -81,7 +83,6 @@ describe('chatMessageController', () => {
     next = jest.fn();
 
     // Default mock implementations
-    (User.findOne as MockFn).mockResolvedValue(mockUser);
     (ChatMessage.findOne as MockFn).mockResolvedValue(mockChatMessage);
     (tokenVerificationService.verifyTokenUsage as MockFn).mockResolvedValue({
       verified: true,
@@ -276,24 +277,8 @@ describe('chatMessageController', () => {
     });
 
     describe('user and message validation', () => {
-      it('should reject if user not found', async () => {
-        (User.findOne as MockFn).mockResolvedValue(null);
-
-        req.body = {
-          messageId: 'message-123',
-          chatSessionId: 'session-123',
-          tokenUsage: { totalTokens: 100 },
-        };
-
-        await reportTokenUsage(req as Request, res as Response, next);
-
-        expect(next).toHaveBeenCalledWith(
-          expect.objectContaining({
-            message: 'User not found',
-            statusCode: 404,
-          })
-        );
-      });
+      // Note: User not found case is now handled by userResolver middleware
+      // and tested in userResolver.test.ts
 
       it('should reject if message not found', async () => {
         (ChatMessage.findOne as MockFn).mockResolvedValue(null);
