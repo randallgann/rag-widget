@@ -1,0 +1,376 @@
+import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals';
+
+// Mock dependencies BEFORE importing the service
+jest.mock('../../../../src/config/logger', () => ({
+  logger: {
+    debug: jest.fn(),
+    error: jest.fn(),
+    info: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/config/environment', () => ({
+  config: {
+    kernelApi: {
+      baseUrl: 'http://test-api:3080',
+      authType: 'bearer',
+    },
+  },
+}));
+
+jest.mock('../../../../src/db/models/Widget', () => ({
+  __esModule: true,
+  default: {},
+}));
+
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {},
+}));
+
+jest.mock('../../../../src/db/models/Folder', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/services/auth/tokenService', () => ({
+  tokenService: {
+    getToken: jest.fn(),
+  },
+}));
+
+// Mock global fetch
+const mockFetch = jest.fn() as jest.Mock<typeof fetch>;
+global.fetch = mockFetch;
+
+// Now import after mocks
+import { widgetService } from '../../../../src/services/widget/widgetService';
+import Folder from '../../../../src/db/models/Folder';
+import { tokenService } from '../../../../src/services/auth/tokenService';
+
+type MockFn = jest.Mock<any>;
+
+describe('WidgetService', () => {
+  const mockWidget = {
+    id: 'widget-123',
+    name: 'Test Widget',
+    config: {
+      systemPrompt: 'You are a helpful assistant.',
+    },
+  };
+
+  const mockChannel = {
+    id: 'channel-456',
+    name: 'Test Channel',
+    userId: 'user-789',
+    folderId: 'folder-abc',
+  };
+
+  const mockFolder = {
+    id: 'folder-abc',
+    slug: 'test-folder-slug',
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    (tokenService.getToken as MockFn).mockResolvedValue('test-auth-token');
+    (Folder.findByPk as MockFn).mockResolvedValue(mockFolder);
+  });
+
+  afterEach(() => {
+    jest.clearAllMocks();
+  });
+
+  describe('createSession', () => {
+    it('should create chat-copilot session and return widget session with chatId', async () => {
+      const mockChatResponse = {
+        chatSession: {
+          id: 'chat-session-id-123',
+          title: 'Widget Chat - Test Channel',
+        },
+      };
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => mockChatResponse,
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      // Verify session structure
+      expect(session).toMatchObject({
+        widgetId: 'widget-123',
+        apiKeyId: 'api-key-123',
+        chatId: 'chat-session-id-123',
+        contextId: 'test-folder-slug',
+      });
+      expect(session.id).toBeDefined();
+      expect(session.expiresAt).toBeDefined();
+
+      // Verify fetch was called with correct parameters
+      expect(mockFetch).toHaveBeenCalledWith(
+        'http://test-api:3080/chats',
+        expect.objectContaining({
+          method: 'POST',
+          headers: expect.objectContaining({
+            'Content-Type': 'application/json',
+            'Authorization': 'Bearer test-auth-token',
+            'X-User-Id': 'user-789',
+          }),
+        })
+      );
+
+      // Verify request body
+      const fetchCall = mockFetch.mock.calls[0];
+      const body = JSON.parse((fetchCall[1] as RequestInit).body as string);
+      expect(body).toEqual({
+        title: 'Widget Chat - Test Channel',
+        contextId: 'test-folder-slug',
+      });
+    });
+
+    it('should use channel.id as contextId when no folder exists', async () => {
+      const channelWithoutFolder = { ...mockChannel, folderId: null };
+      (Folder.findByPk as MockFn).mockResolvedValue(null);
+
+      const mockChatResponse = {
+        chatSession: {
+          id: 'chat-session-id-456',
+        },
+      };
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => mockChatResponse,
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: channelWithoutFolder as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      expect(session.contextId).toBe('channel-456');
+    });
+
+    it('should throw error when chat-copilot session creation fails', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 500,
+        text: async () => 'Internal Server Error',
+      } as Response);
+
+      await expect(
+        widgetService.createSession({
+          widget: mockWidget as any,
+          channel: mockChannel as any,
+          apiKeyId: 'api-key-123',
+        })
+      ).rejects.toThrow('Failed to create chat session: 500');
+    });
+
+    it('should throw error when response format is invalid', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ invalidData: true }),
+      } as Response);
+
+      await expect(
+        widgetService.createSession({
+          widget: mockWidget as any,
+          channel: mockChannel as any,
+          apiKeyId: 'api-key-123',
+        })
+      ).rejects.toThrow('Invalid chat session response format');
+    });
+  });
+
+  describe('executeQuery', () => {
+    it('should throw error when sessionId is not provided', async () => {
+      await expect(
+        widgetService.executeQuery({
+          widget: mockWidget as any,
+          channel: mockChannel as any,
+          question: 'What is AI?',
+        })
+      ).rejects.toThrow('Valid session required for query');
+    });
+
+    it('should throw error when session is not found', async () => {
+      await expect(
+        widgetService.executeQuery({
+          widget: mockWidget as any,
+          channel: mockChannel as any,
+          question: 'What is AI?',
+          sessionId: 'non-existent-session',
+        })
+      ).rejects.toThrow('Session not found or expired');
+    });
+
+    it('should use correct endpoint and payload format', async () => {
+      // Mock session creation response
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          chatSession: { id: 'chat-session-id-123' },
+        }),
+      } as Response);
+
+      // Create a session
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      // Mock the message response
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          value: 'AI is artificial intelligence.',
+          sources: [],
+        }),
+      } as Response);
+
+      const result = await widgetService.executeQuery({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        question: 'What is AI?',
+        sessionId: session.id,
+        streaming: false,
+      });
+
+      expect(result.answer).toBe('AI is artificial intelligence.');
+
+      // Verify fetch was called with correct endpoint
+      const lastFetchCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1];
+      expect(lastFetchCall[0]).toBe(`http://test-api:3080/chats/${session.chatId}/messages`);
+
+      // Verify request body format
+      const body = JSON.parse((lastFetchCall[1] as RequestInit).body as string);
+      expect(body).toEqual({
+        input: 'What is AI?',
+        contextId: 'test-folder-slug',
+        variables: [
+          { key: 'messageType', value: 'Message' },
+          { key: 'systemPrompt', value: 'You are a helpful assistant.' },
+        ],
+      });
+    });
+
+    it('should include messageType variable in payload', async () => {
+      // Mock session creation response
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          chatSession: { id: 'chat-session-id-456' },
+        }),
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ value: 'Response' }),
+      } as Response);
+
+      await widgetService.executeQuery({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        question: 'Test question',
+        sessionId: session.id,
+        streaming: false,
+      });
+
+      const lastFetchCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1];
+      const body = JSON.parse((lastFetchCall[1] as RequestInit).body as string);
+
+      expect(body.variables).toContainEqual({ key: 'messageType', value: 'Message' });
+    });
+
+    it('should throw error on API failure', async () => {
+      // Mock session creation response
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          chatSession: { id: 'chat-session-id-789' },
+        }),
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      mockFetch.mockResolvedValueOnce({
+        ok: false,
+        status: 404,
+        text: async () => 'Chat not found',
+      } as Response);
+
+      await expect(
+        widgetService.executeQuery({
+          widget: mockWidget as any,
+          channel: mockChannel as any,
+          question: 'What is AI?',
+          sessionId: session.id,
+          streaming: false,
+        })
+      ).rejects.toThrow('Chat API error: 404');
+    });
+  });
+
+  describe('validateSession', () => {
+    it('should return true for valid session', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          chatSession: { id: 'chat-session-validate-1' },
+        }),
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      const isValid = await widgetService.validateSession(session.id, 'widget-123');
+      expect(isValid).toBe(true);
+    });
+
+    it('should return false for non-existent session', async () => {
+      const isValid = await widgetService.validateSession('non-existent', 'widget-123');
+      expect(isValid).toBe(false);
+    });
+
+    it('should return false for wrong widget ID', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          chatSession: { id: 'chat-session-validate-2' },
+        }),
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      const isValid = await widgetService.validateSession(session.id, 'wrong-widget-id');
+      expect(isValid).toBe(false);
+    });
+  });
+});
