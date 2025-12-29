@@ -1,0 +1,292 @@
+import { Request, Response, NextFunction } from 'express';
+import { AppError } from '../middlewares/errorHandler';
+import { logger } from '../../config/logger';
+import Widget from '../../db/models/Widget';
+import Channel from '../../db/models/Channel';
+import { widgetService } from '../../services/widget/widgetService';
+import { usageTracker } from '../../services/widget/usageTracker';
+
+/**
+ * Get widget configuration for embedding
+ */
+export const getWidgetConfig = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const { widgetId } = req.params;
+
+    // Verify the widget ID matches the API key's associated widget
+    if (req.widget?.id !== widgetId) {
+      throw new AppError('Widget ID does not match API key', 403);
+    }
+
+    const widget = req.widget!;
+    const channel = req.channel!;
+
+    // Build safe public configuration (no sensitive data)
+    const config = {
+      widgetId: widget.id,
+      name: widget.name,
+      greeting: widget.config?.greeting || 'Hello! How can I help you today?',
+      placeholder: widget.config?.placeholder || 'Ask a question...',
+      primaryColor: widget.branding?.primaryColor || '#007bff',
+      position: widget.branding?.position || 'bottom-right',
+      showPoweredBy: widget.showPoweredBy !== false,
+      systemPrompt: widget.config?.systemPrompt, // May be undefined
+      channelName: channel.name,
+      allowedMessageLength: 2000,
+      maxMessagesPerSession: 50
+    };
+
+    res.json({
+      status: 'success',
+      data: config
+    });
+  } catch (error) {
+    logger.error('Error getting widget config:', error);
+    next(error);
+  }
+};
+
+/**
+ * Process a one-shot query against the widget's knowledge base
+ * Returns a complete response (no streaming)
+ */
+export const queryWidget = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const { widgetId } = req.params;
+    const { question, context } = req.body;
+
+    // Verify the widget ID matches the API key's associated widget
+    if (req.widget?.id !== widgetId) {
+      throw new AppError('Widget ID does not match API key', 403);
+    }
+
+    if (!question || typeof question !== 'string') {
+      throw new AppError('Question is required', 400);
+    }
+
+    if (question.length > 2000) {
+      throw new AppError('Question exceeds maximum length of 2000 characters', 400);
+    }
+
+    const widget = req.widget!;
+    const channel = req.channel!;
+    const apiKey = req.apiKey!;
+
+    // Track the start time for response metrics
+    const startTime = Date.now();
+
+    // Get the origin domain for tracking
+    const originDomain = req.headers.origin
+      ? new URL(req.headers.origin as string).hostname
+      : 'unknown';
+
+    // Execute the query through the widget service
+    const result = await widgetService.executeQuery({
+      widget,
+      channel,
+      question,
+      context,
+      streaming: false
+    });
+
+    // Track usage
+    await usageTracker.recordUsage({
+      apiKeyId: apiKey.id,
+      widgetId: widget.id,
+      queryHash: usageTracker.hashQuery(question),
+      promptTokens: result.usage?.promptTokens || 0,
+      completionTokens: result.usage?.completionTokens || 0,
+      responseTimeMs: Date.now() - startTime,
+      originDomain
+    });
+
+    res.json({
+      status: 'success',
+      data: {
+        answer: result.answer,
+        sources: result.sources,
+        usage: {
+          promptTokens: result.usage?.promptTokens,
+          completionTokens: result.usage?.completionTokens
+        }
+      }
+    });
+  } catch (error) {
+    logger.error('Error processing widget query:', error);
+    next(error);
+  }
+};
+
+/**
+ * Create a new chat session for the widget
+ */
+export const createWidgetSession = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const { widgetId } = req.params;
+
+    // Verify the widget ID matches the API key's associated widget
+    if (req.widget?.id !== widgetId) {
+      throw new AppError('Widget ID does not match API key', 403);
+    }
+
+    const widget = req.widget!;
+    const channel = req.channel!;
+    const apiKey = req.apiKey!;
+
+    // Create a session through the widget service
+    const session = await widgetService.createSession({
+      widget,
+      channel,
+      apiKeyId: apiKey.id
+    });
+
+    res.status(201).json({
+      status: 'success',
+      data: {
+        sessionId: session.id,
+        expiresAt: session.expiresAt
+      }
+    });
+  } catch (error) {
+    logger.error('Error creating widget session:', error);
+    next(error);
+  }
+};
+
+/**
+ * Send a message in an existing widget session with SSE streaming response
+ */
+export const sendWidgetMessage = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const { widgetId, sessionId } = req.params;
+    const { message } = req.body;
+
+    // Verify the widget ID matches the API key's associated widget
+    if (req.widget?.id !== widgetId) {
+      throw new AppError('Widget ID does not match API key', 403);
+    }
+
+    if (!message || typeof message !== 'string') {
+      throw new AppError('Message is required', 400);
+    }
+
+    if (message.length > 2000) {
+      throw new AppError('Message exceeds maximum length of 2000 characters', 400);
+    }
+
+    const widget = req.widget!;
+    const channel = req.channel!;
+    const apiKey = req.apiKey!;
+
+    // Verify session exists and belongs to this widget
+    const sessionValid = await widgetService.validateSession(sessionId, widget.id);
+    if (!sessionValid) {
+      throw new AppError('Session not found or expired', 404);
+    }
+
+    // Track the start time for response metrics
+    const startTime = Date.now();
+
+    // Get the origin domain for tracking
+    const originDomain = req.headers.origin
+      ? new URL(req.headers.origin as string).hostname
+      : 'unknown';
+
+    // Check if client accepts SSE
+    const acceptsSSE = req.headers.accept?.includes('text/event-stream');
+
+    if (acceptsSSE) {
+      // Set up SSE headers
+      res.setHeader('Content-Type', 'text/event-stream');
+      res.setHeader('Cache-Control', 'no-cache');
+      res.setHeader('Connection', 'keep-alive');
+      res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
+
+      // Stream the response
+      const result = await widgetService.executeQuery({
+        widget,
+        channel,
+        question: message,
+        sessionId,
+        streaming: true,
+        onChunk: (chunk: string) => {
+          res.write(`data: ${JSON.stringify({ type: 'chunk', content: chunk })}\n\n`);
+        }
+      });
+
+      // Send final message with sources and usage
+      res.write(`data: ${JSON.stringify({
+        type: 'done',
+        sources: result.sources,
+        usage: {
+          promptTokens: result.usage?.promptTokens,
+          completionTokens: result.usage?.completionTokens
+        }
+      })}\n\n`);
+
+      res.end();
+
+      // Track usage after response is complete
+      await usageTracker.recordUsage({
+        apiKeyId: apiKey.id,
+        widgetId: widget.id,
+        queryHash: usageTracker.hashQuery(message),
+        promptTokens: result.usage?.promptTokens || 0,
+        completionTokens: result.usage?.completionTokens || 0,
+        responseTimeMs: Date.now() - startTime,
+        originDomain
+      });
+    } else {
+      // Non-streaming response
+      const result = await widgetService.executeQuery({
+        widget,
+        channel,
+        question: message,
+        sessionId,
+        streaming: false
+      });
+
+      // Track usage
+      await usageTracker.recordUsage({
+        apiKeyId: apiKey.id,
+        widgetId: widget.id,
+        queryHash: usageTracker.hashQuery(message),
+        promptTokens: result.usage?.promptTokens || 0,
+        completionTokens: result.usage?.completionTokens || 0,
+        responseTimeMs: Date.now() - startTime,
+        originDomain
+      });
+
+      res.json({
+        status: 'success',
+        data: {
+          answer: result.answer,
+          sources: result.sources,
+          usage: {
+            promptTokens: result.usage?.promptTokens,
+            completionTokens: result.usage?.completionTokens
+          }
+        }
+      });
+    }
+  } catch (error) {
+    logger.error('Error sending widget message:', error);
+    next(error);
+  }
+};

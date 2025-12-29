@@ -82,9 +82,43 @@ CREATE TABLE IF NOT EXISTS widgets (
     name VARCHAR(255) NOT NULL,
     channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
     config JSONB DEFAULT '{}',
+    branding JSONB DEFAULT '{"primaryColor": "#3B82F6", "position": "bottom-right"}',
+    show_powered_by BOOLEAN DEFAULT TRUE,
     status status_enum DEFAULT 'active',
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- API Keys table for public widget access
+CREATE TABLE IF NOT EXISTS api_keys (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    widget_id UUID NOT NULL REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    key_hash VARCHAR(500) NOT NULL,
+    key_prefix VARCHAR(50) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    allowed_domains TEXT[] DEFAULT '{}',
+    rate_limit_per_minute INTEGER DEFAULT 100,
+    token_limit_daily INTEGER DEFAULT 10000,
+    is_active BOOLEAN DEFAULT TRUE,
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Usage logs table for tracking API usage
+CREATE TABLE IF NOT EXISTS usage_logs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    api_key_id UUID NOT NULL REFERENCES api_keys(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    widget_id UUID NOT NULL REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    query_hash VARCHAR(64),
+    prompt_tokens INTEGER DEFAULT 0,
+    completion_tokens INTEGER DEFAULT 0,
+    response_time_ms INTEGER,
+    end_user_ip_hash VARCHAR(64),
+    origin_domain VARCHAR(255),
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
 -- Videos table (enhanced with folder support)
@@ -309,6 +343,19 @@ CREATE INDEX IF NOT EXISTS idx_videos_channel_id ON videos(channel_id);
 CREATE INDEX IF NOT EXISTS idx_videos_folder_id ON videos(folder_id);
 CREATE INDEX IF NOT EXISTS idx_videos_tags ON videos USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_widgets_channel_id ON widgets(channel_id);
+
+-- Indexes for api_keys table
+CREATE INDEX IF NOT EXISTS idx_api_keys_widget_id ON api_keys(widget_id);
+CREATE INDEX IF NOT EXISTS idx_api_keys_user_id ON api_keys(user_id);
+CREATE INDEX IF NOT EXISTS idx_api_keys_is_active ON api_keys(is_active);
+CREATE INDEX IF NOT EXISTS idx_api_keys_key_prefix ON api_keys(key_prefix);
+
+-- Indexes for usage_logs table
+CREATE INDEX IF NOT EXISTS idx_usage_logs_api_key_id ON usage_logs(api_key_id);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_widget_id ON usage_logs(widget_id);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_created_at ON usage_logs(created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_logs_origin_domain ON usage_logs(origin_domain);
+
 CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
 CREATE INDEX IF NOT EXISTS idx_channels_folder_id ON channels(folder_id);
 

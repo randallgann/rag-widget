@@ -1,34 +1,56 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
-import Channel from './Channel';
 
-interface WidgetAttributes {
+export interface WidgetBranding {
+  primaryColor?: string;
+  logo?: string;
+  position?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+}
+
+export interface WidgetConfig {
+  greeting?: string;
+  systemPrompt?: string;
+  placeholder?: string;
+  theme?: 'light' | 'dark' | 'auto';
+}
+
+export interface WidgetAttributes {
   id: string;
   name: string;
   channelId: string;
-  config: object;
+  config: WidgetConfig;
+  branding: WidgetBranding;
+  showPoweredBy: boolean;
   status: 'active' | 'inactive' | 'pending';
   createdAt: Date;
   updatedAt: Date;
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface WidgetCreationAttributes extends Optional<WidgetAttributes, 'id' | 'createdAt' | 'updatedAt' | 'config'> {}
+interface WidgetCreationAttributes extends Optional<WidgetAttributes,
+  'id' | 'createdAt' | 'updatedAt' | 'config' | 'branding' | 'showPoweredBy'
+> {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
   public id!: string;
   public name!: string;
   public channelId!: string;
-  public config!: object;
+  public config!: WidgetConfig;
+  public branding!: WidgetBranding;
+  public showPoweredBy!: boolean;
   public status!: 'active' | 'inactive' | 'pending';
   public createdAt!: Date;
   public updatedAt!: Date;
 
   // Define associations
   static associate(models: any) {
-    Widget.belongsTo(models.Channel, { 
+    Widget.belongsTo(models.Channel, {
       foreignKey: 'channelId',
       as: 'channel'
+    });
+    Widget.hasMany(models.ApiKey, {
+      foreignKey: 'widgetId',
+      as: 'apiKeys'
     });
   }
 }
@@ -56,6 +78,18 @@ Widget.init(
     config: {
       type: DataTypes.JSONB,
       defaultValue: {},
+    },
+    branding: {
+      type: DataTypes.JSONB,
+      defaultValue: {
+        primaryColor: '#3B82F6',
+        position: 'bottom-right'
+      },
+    },
+    showPoweredBy: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: true,
+      field: 'show_powered_by'
     },
     status: {
       type: DataTypes.ENUM('active', 'inactive', 'pending'),

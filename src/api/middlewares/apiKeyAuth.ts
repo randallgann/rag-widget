@@ -1,0 +1,182 @@
+import { Request, Response, NextFunction } from 'express';
+import { AppError } from './errorHandler';
+import { logger } from '../../config/logger';
+import ApiKey from '../../db/models/ApiKey';
+import Widget from '../../db/models/Widget';
+import Channel from '../../db/models/Channel';
+
+// Extend Express Request to include widget context
+declare global {
+  namespace Express {
+    interface Request {
+      apiKey?: ApiKey;
+      widget?: Widget;
+      channel?: Channel;
+      widgetUserId?: string;
+    }
+  }
+}
+
+/**
+ * Middleware to validate API keys for public widget endpoints
+ * Expects: X-API-Key header
+ * Sets: req.apiKey, req.widget, req.channel on success
+ */
+export const apiKeyAuth = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    const apiKeyHeader = req.headers['x-api-key'];
+
+    if (!apiKeyHeader || typeof apiKeyHeader !== 'string') {
+      throw new AppError('API key required in X-API-Key header', 401);
+    }
+
+    // Validate key format
+    if (!apiKeyHeader.startsWith('rw_live_')) {
+      throw new AppError('Invalid API key format', 401);
+    }
+
+    // Find all active API keys and verify against the provided key
+    // We need to check against all keys since we can't look up by the key directly
+    // (it's hashed with bcrypt, not a deterministic hash)
+    const activeKeys = await ApiKey.findAll({
+      where: { isActive: true }
+    });
+
+    let matchedKey: ApiKey | null = null;
+
+    for (const key of activeKeys) {
+      const isMatch = await ApiKey.verifyKey(apiKeyHeader, key.keyHash);
+      if (isMatch) {
+        matchedKey = key;
+        break;
+      }
+    }
+
+    if (!matchedKey) {
+      logger.warn('Invalid API key attempted', {
+        keyPrefix: apiKeyHeader.substring(0, 16) + '...'
+      });
+      throw new AppError('Invalid API key', 401);
+    }
+
+    // Check if key is valid (active, not expired)
+    if (!matchedKey.isValid()) {
+      logger.warn('Expired or inactive API key used', {
+        keyId: matchedKey.id,
+        isActive: matchedKey.isActive,
+        expiresAt: matchedKey.expiresAt
+      });
+      throw new AppError('API key is expired or inactive', 401);
+    }
+
+    // Get the associated widget
+    const widget = await Widget.findByPk(matchedKey.widgetId);
+    if (!widget || widget.status !== 'active') {
+      logger.warn('API key references invalid or inactive widget', {
+        keyId: matchedKey.id,
+        widgetId: matchedKey.widgetId
+      });
+      throw new AppError('Widget not found or inactive', 404);
+    }
+
+    // Get the associated channel
+    const channel = await Channel.findByPk(widget.channelId);
+    if (!channel || channel.status !== 'active') {
+      logger.warn('Widget references invalid or inactive channel', {
+        widgetId: widget.id,
+        channelId: widget.channelId
+      });
+      throw new AppError('Channel not found or inactive', 404);
+    }
+
+    // Update last used timestamp (non-blocking)
+    matchedKey.recordUsage().catch(err => {
+      logger.error('Failed to record API key usage', { error: err });
+    });
+
+    // Attach to request
+    req.apiKey = matchedKey;
+    req.widget = widget;
+    req.channel = channel;
+    req.widgetUserId = channel.userId;
+
+    logger.debug('API key authenticated successfully', {
+      keyId: matchedKey.id,
+      widgetId: widget.id,
+      channelId: channel.id
+    });
+
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Middleware to validate Origin header against allowed domains
+ * Must be used after apiKeyAuth middleware
+ */
+export const validateOrigin = async (
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> => {
+  try {
+    if (!req.apiKey) {
+      throw new AppError('API key authentication required before origin validation', 500);
+    }
+
+    const origin = req.headers.origin || req.headers.referer;
+
+    // Allow requests without origin in development or when no domain restrictions
+    if (!origin) {
+      // In production, we should be stricter
+      if (process.env.NODE_ENV === 'production' &&
+          req.apiKey.allowedDomains.length > 0) {
+        logger.warn('Request without origin header in production', {
+          keyId: req.apiKey.id
+        });
+        throw new AppError('Origin header required', 403);
+      }
+      return next();
+    }
+
+    // Extract domain from origin/referer
+    let domain: string;
+    try {
+      const url = new URL(origin);
+      domain = url.hostname;
+    } catch (_error) {
+      logger.warn('Invalid origin header format', { origin });
+      throw new AppError('Invalid origin header', 400);
+    }
+
+    // Check if domain is allowed
+    if (!req.apiKey.isDomainAllowed(domain)) {
+      logger.warn('Domain not authorized for API key', {
+        keyId: req.apiKey.id,
+        domain,
+        allowedDomains: req.apiKey.allowedDomains
+      });
+      throw new AppError('Domain not authorized for this API key', 403);
+    }
+
+    logger.debug('Origin validated successfully', {
+      keyId: req.apiKey.id,
+      domain
+    });
+
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * Combined middleware for API key authentication and origin validation
+ */
+export const authenticateWidget = [apiKeyAuth, validateOrigin];

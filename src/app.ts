@@ -65,6 +65,7 @@ import PaymentIntent from './db/models/PaymentIntent';
 import Upload from './db/models/Upload';
 import Folder from './db/models/Folder';
 import Transcript from './db/models/Transcript';
+import ApiKey from './db/models/ApiKey';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -81,6 +82,8 @@ import configRoutes from './api/routes/configRoutes';
 import uploadRoutes from './api/routes/uploadRoutes';
 import folderRoutes from './api/routes/folderRoutes';
 import libraryRoutes from './api/routes/libraryRoutes';
+import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
+import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 
 
 const app: Application = express();
@@ -246,11 +249,16 @@ app.use('/api/config', configRoutes);
 app.use('/api/uploads', uploadRoutes);
 app.use('/api/folders', folderRoutes);
 app.use('/api/library', libraryRoutes);
+app.use('/api/api-keys', apiKeyRoutes);
+app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
+
+// Public Widget API (no Auth0 - uses API key authentication)
+app.use('/api/v1/widget', publicWidgetRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 
@@ -269,7 +277,7 @@ app.get('*', (req: Request, res: Response, next: NextFunction) => {
 app.use(errorHandler);
 
 // Initialize model associations
-const models = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript };
+const models = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
