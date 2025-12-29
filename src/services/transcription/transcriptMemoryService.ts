@@ -57,7 +57,7 @@ interface DocumentCompletionMessage {
 /**
  * Union type for completion messages
  */
-type CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage;
+type _CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage;
 
 /**
  * Interface for transcript JSON structure from GCS
@@ -540,7 +540,7 @@ export class TranscriptMemoryService extends EventEmitter {
   private async downloadTranscriptFromGCS(gcsPath: string): Promise<TranscriptData | null> {
     try {
       // Parse GCS path: gs://bucket/path/to/file.json
-      const pathMatch = gcsPath.match(/^gs:\/\/([^\/]+)\/(.+)$/);
+      const pathMatch = gcsPath.match(/^gs:\/\/([^/]+)\/(.+)$/);
       if (!pathMatch) {
         throw new Error(`Invalid GCS path format: ${gcsPath}`);
       }

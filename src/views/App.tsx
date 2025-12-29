@@ -451,7 +451,7 @@ const App: React.FC = () => {
       fetchAppConfig();
 
       // Check authentication status on component mount
-      const { isAuthenticated, needsTokenRefresh } = await checkAuth();
+      const { isAuthenticated: _isAuthenticated, needsTokenRefresh } = await checkAuth();
 
       // If authenticated but no access token, refresh the token
       if (needsTokenRefresh) {

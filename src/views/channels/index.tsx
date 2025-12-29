@@ -24,7 +24,6 @@ import { Badge } from '@/components/badge';
 import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '@/components/table';
 import {
   ArrowRightStartOnRectangleIcon,
-  ChevronDownIcon,
   ChevronUpIcon,
   Cog8ToothIcon,
   LightBulbIcon,
@@ -32,11 +31,9 @@ import {
   ShieldCheckIcon,
   UserCircleIcon,
   VideoCameraIcon,
-  ArrowRightIcon,
   DocumentTextIcon,
   CodeBracketIcon,
   TrashIcon,
-  PencilIcon,
   ArrowPathIcon
 } from '@heroicons/react/16/solid';
 import {
@@ -52,12 +49,12 @@ interface ChannelsPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {

@@ -2,7 +2,7 @@ import { chatService } from './chatService';
 import { chatPersistenceService } from './chatPersistenceService';
 import { ChatSession, ChatMessage } from './types';
 import ChatSessionModel from '../../db/models/ChatSession';
-import ChatMessageModel from '../../db/models/ChatMessage';
+// ChatMessageModel imported for type reference only
 
 // Create a simple logger
 const logger = {

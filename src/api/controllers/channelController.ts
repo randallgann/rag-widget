@@ -1,7 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { validateYouTubeChannel } from '../../services/youtube/fetcher';
 import { config } from '../../config/environment';
-import { VideoResponse } from '../../types/api';
 import { AppError } from '../middlewares/errorHandler';
 import { userService } from '../../services/userService';
 import Channel from '../../db/models/Channel';

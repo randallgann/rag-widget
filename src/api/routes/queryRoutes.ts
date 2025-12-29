@@ -10,7 +10,7 @@ const router = Router();
  */
 router.post('/', (req, res) => {
   // This endpoint is public but should be rate-limited and requires a valid widget ID
-  const { question, widgetId, sessionId } = req.body;
+  const { question, widgetId, sessionId: _sessionId } = req.body;
   
   if (!question || !widgetId) {
     return res.status(400).json({
@@ -42,7 +42,7 @@ router.post('/', (req, res) => {
  * @access  Private
  */
 router.get('/history/:widgetId', validateAuth0Token, requireAuth, (req, res) => {
-  const { widgetId } = req.params;
+  const { widgetId: _widgetId } = req.params;
   
   res.status(200).json({
     status: 'success',
@@ -59,7 +59,7 @@ router.get('/history/:widgetId', validateAuth0Token, requireAuth, (req, res) => 
  * @access  Private
  */
 router.get('/stats/:widgetId', validateAuth0Token, requireAuth, (req, res) => {
-  const { widgetId } = req.params;
+  const { widgetId: _widgetId } = req.params;
   
   res.status(200).json({
     status: 'success',

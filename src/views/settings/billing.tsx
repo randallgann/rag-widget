@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { Link } from 'react-router-dom';
+// Link component not currently used
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { 
@@ -16,7 +16,7 @@ import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, Dr
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
-import { Button } from '../../components/button';
+// Button import removed - using DropdownButton from dropdown instead
 import { TokenBalance } from '../../components/token-balance';
 import { PaymentModal } from '../../components/payment-modal';
 import { TransactionHistory } from '../../components/transaction-history';
@@ -26,7 +26,6 @@ import { UserProfileResponse } from '../../types/api';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
-  ChevronDownIcon,
   Cog8ToothIcon,
   ShieldCheckIcon,
   UserCircleIcon,
@@ -47,12 +46,12 @@ interface BillingSettingsProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {

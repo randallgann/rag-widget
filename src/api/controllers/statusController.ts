@@ -1,4 +1,3 @@
-import { Request, Response } from 'express';
 import WebSocket from 'ws';
 import { Server } from 'http';
 import { logger } from '../../config/logger';

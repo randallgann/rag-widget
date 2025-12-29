@@ -7,7 +7,6 @@ import SubscriptionPlan from '../../db/models/SubscriptionPlan';
 import PaymentIntent from '../../db/models/PaymentIntent';
 import TokenTransaction from '../../db/models/TokenTransaction';
 import User from '../../db/models/User';
-import { validateAuth0Token } from '../middlewares/auth';
 
 /**
  * Create a payment intent for token purchase

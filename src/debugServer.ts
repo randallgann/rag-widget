@@ -17,7 +17,7 @@ authRouter.get('/login', (req: Request, res: Response) => {
   console.log('Login endpoint accessed');
   
   // This is where you can set breakpoints
-  const codeVerifier = crypto.randomBytes(32).toString('hex');
+  const _codeVerifier = crypto.randomBytes(32).toString('hex');
   const state = crypto.randomBytes(16).toString('hex');
   
   // Generate a mock auth URL

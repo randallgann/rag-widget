@@ -1,6 +1,5 @@
 import React from 'react';
 import { Badge } from './badge';
-import { Text } from './text';
 import { useVideoProcessing } from '../contexts/VideoProcessingContext';
 
 interface VideoProcessingStatusProps {
@@ -33,11 +32,11 @@ export const VideoProcessingStatus: React.FC<VideoProcessingStatusProps> = ({
   // Add debug logging with useEffect to track status changes
   React.useEffect(() => {
     // Get the current status from context or initial props
-    const status = processingVideos[videoId] ? 
+    const _status = processingVideos[videoId] ?
       processingVideos[videoId].processingStatus : initialStatus;
-    
+
     // Get the current progress from context or initial props
-    const progress = processingVideos[videoId] ? 
+    const _progress = processingVideos[videoId] ?
       processingVideos[videoId].processingProgress : initialProgress;
 
     // console.log(`[DEBUG][${videoId}] Status: ${status}, Progress: ${progress}`);

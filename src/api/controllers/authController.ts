@@ -205,7 +205,7 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
     
     // Create or update user in our database
     try {
-      const user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
+      const _user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
       logger.info(`User created/updated in database: ${userEmail}`);
 
     } catch (dbError) {
@@ -540,7 +540,7 @@ export const getUserProfile = async (req: Request, res: Response, next: NextFunc
  * Validate token from cookies or Auth header
  * Keep existing controller method for backward compatibility
  */
-export const handleTokenValidation = async (req: Request, res: Response, next: NextFunction) => {
+export const handleTokenValidation = async (req: Request, res: Response, _next: NextFunction) => {
   try {
     let token = '';
     
@@ -605,7 +605,7 @@ export const checkAuth = async (req: Request, res: Response) => {
       logger.debug(`Found refresh token: ${tokenPreview}, length: ${refreshToken.length}`);
       
       // Check if the session has stateToken (additional evidence of authentication)
-      const hasStateToken = !!req.session?.stateToken;
+      const _hasStateToken = !!req.session?.stateToken;
       
       // Basic validation - in production you'd verify the token with Auth0
       tokenValid = refreshToken.length > 20;

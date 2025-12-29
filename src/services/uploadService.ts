@@ -13,7 +13,7 @@ const storage = new Storage();
 const pubsub = new PubSub();
 
 const UPLOAD_BUCKET = process.env.GCS_UPLOAD_BUCKET || 'rag-widget-uploads';
-const AUDIO_CHUNKS_BUCKET = process.env.GCS_AUDIO_CHUNKS_BUCKET || 'rag-widget-audio-chunks';
+const _AUDIO_CHUNKS_BUCKET = process.env.GCS_AUDIO_CHUNKS_BUCKET || 'rag-widget-audio-chunks';
 const UPLOAD_PROCESSING_TOPIC = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-processing-requests';
 
 // Supported file formats
@@ -25,7 +25,7 @@ const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMAT
 // File size limits
 const MAX_MEDIA_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
 const MAX_DOCUMENT_FILE_SIZE = 100 * 1024 * 1024; // 100MB for documents
-const MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
+const _MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
 
 /**
  * Check if a file extension is a document type

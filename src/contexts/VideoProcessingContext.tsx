@@ -61,7 +61,7 @@ interface DebugInfo {
 }
 
 // Add a test function to simulate receiving a status message
-const simulateStatusUpdate = (
+const _simulateStatusUpdate = (
   videoId: string, 
   status: 'pending' | 'processing' | 'completed' | 'failed',
   progress: number,
@@ -81,7 +81,7 @@ const simulateStatusUpdate = (
   console.log('Simulating WebSocket message:', message);
   
   // Create a fake message event
-  const event = new MessageEvent('message', {
+  const _event = new MessageEvent('message', {
     data: JSON.stringify(message)
   });
   
@@ -95,7 +95,7 @@ const simulateStatusUpdate = (
   // Dispatch the event to the active WebSocket if any
   if (window.__VIDEO_PROCESSING_DEBUG__) {
     window.__VIDEO_PROCESSING_DEBUG__.simulateMessage = (videoId: string, status: string) => {
-      simulateStatusUpdate(videoId, status as any, status === 'completed' ? 100 : status === 'failed' ? 50 : 75);
+      _simulateStatusUpdate(videoId, status as any, status === 'completed' ? 100 : status === 'failed' ? 50 : 75);
     };
   }
   
@@ -468,7 +468,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
       (newSocket as any).socketId = socketId;
       
       // Connection opened
-      newSocket.addEventListener('open', (event) => {
+      newSocket.addEventListener('open', (_event) => {
         console.log(`WebSocket connection established (ID: ${socketId})`);
         setIsReconnecting(false);
         
@@ -630,7 +630,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
       });
       
       // Connection closed or error
-      newSocket.addEventListener('close', (event) => {
+      newSocket.addEventListener('close', (_event) => {
         console.log(`WebSocket connection closed (ID: ${socketId})`);
         
         // Update debug info for closed connection

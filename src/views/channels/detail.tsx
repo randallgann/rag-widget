@@ -32,11 +32,9 @@ import {
   ChevronUpIcon,
   Cog8ToothIcon,
   LightBulbIcon,
-  PlusIcon,
   ShieldCheckIcon,
   UserCircleIcon,
   VideoCameraIcon,
-  ArrowRightIcon,
   DocumentTextIcon,
   CodeBracketIcon,
   TrashIcon,
@@ -60,12 +58,12 @@ interface ChannelDetailPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {
@@ -189,7 +187,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   const [sortDirection, setSortDirection] = useState<'asc' | 'desc'>('desc');
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
-  const [hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
+  const [_hasCustomSystemDescription, setHasCustomSystemDescription] = useState(false);
   // Server-side pagination state
   const [pagination, setPagination] = useState<PaginationState>({
     page: 1,
@@ -363,7 +361,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       
       // Log details about what would have been selected vs what we actually selected
       const selectedInDb = videos.filter(v => v.selectedForProcessing).length;
-      const processingVideosCount = videos.filter(v => v.processingStatus === 'processing').length;
+      const _processingVideosCount = videos.filter(v => v.processingStatus === 'processing').length;
       const nonProcessingSelected = videos.filter(v => 
         v.selectedForProcessing && v.processingStatus !== 'processing'
       ).length;
@@ -1118,7 +1116,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   // With server-side pagination, videos are already filtered/sorted by the API
   // We just use them directly - no client-side filtering needed
   const paginatedVideos = videos;
-  const totalPages = pagination.totalPages;
+  const _totalPages = pagination.totalPages;
 
   // Get list of selectable videos (non-processing and non-completed) for the current page
   const selectableVideosOnPage = paginatedVideos.filter(video => {

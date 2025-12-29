@@ -1,13 +1,11 @@
 import Channel from '../../db/models/Channel';
 import Video, { VideoCreationAttributes } from '../../db/models/Video';
-import Widget from '../../db/models/Widget';
+// Widget model not currently used
 import Folder from '../../db/models/Folder';
 import Upload from '../../db/models/Upload';
 import {
-  fetchChannelVideos,
   fetchVideoDetails,
   fetchNewVideoIds,
-  extractVideoIdsFromSearchResults,
   fetchPlaylistVideos,
   getUploadsPlaylistId,
   extractVideoIdsFromPlaylistItems
@@ -16,7 +14,7 @@ import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
 import { kernelService } from '../kernel/kernelService';
 import { config } from '../../config/environment';
-import { Op } from 'sequelize';
+// Op operator not currently used
 import { AppError } from '../../api/middlewares/errorHandler';
 
 /**

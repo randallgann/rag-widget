@@ -1,4 +1,5 @@
 import session from 'express-session';
+// eslint-disable-next-line @typescript-eslint/no-var-requires
 const connectSessionSequelize = require('connect-session-sequelize');
 import sequelize from './db';
 import { logger } from './logger';

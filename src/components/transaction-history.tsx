@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import clsx from 'clsx';
 import { Badge } from './badge';
 import { Button } from './button';
@@ -37,7 +37,7 @@ interface TransactionHistoryProps {
 export function TransactionHistory({
   data = null,
   className,
-  pageSize = 10,
+  pageSize: _pageSize = 10,
   showFilters = true,
   compact = false,
   loading = false,

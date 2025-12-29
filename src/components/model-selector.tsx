@@ -2,7 +2,6 @@ import React, { useState, useEffect } from 'react';
 import { modelsService } from '../services/modelsService';
 import { configService } from '../services/configService';
 import { AvailableModel } from '../types/api';
-import { Button } from './button';
 import { Heading } from './heading';
 import { Text } from './text';
 import { Badge } from './badge';

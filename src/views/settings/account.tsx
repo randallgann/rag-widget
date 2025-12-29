@@ -20,7 +20,6 @@ import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import {
   ArrowRightStartOnRectangleIcon,
-  ChevronDownIcon,
   ChevronUpIcon,
   Cog8ToothIcon,
   LightBulbIcon,
@@ -51,12 +50,12 @@ interface MyAccountPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {

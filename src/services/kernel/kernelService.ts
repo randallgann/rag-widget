@@ -408,7 +408,7 @@ class KernelService {
    * @param channel The channel to check
    * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
    */
-  async checkQdrantCollectionStatus(channel: Channel, authToken?: string): Promise<void> {
+  async checkQdrantCollectionStatus(channel: Channel, _authToken?: string): Promise<void> {
     try {
       logger.debug(`Checking Qdrant collection status for channel ${channel.id}`);
 

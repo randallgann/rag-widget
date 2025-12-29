@@ -38,9 +38,9 @@ function isDocumentExtension(ext: string): boolean {
 }
 
 /**
- * Get the maximum file size based on file type
+ * Get the maximum file size based on file type (reserved for future dynamic size limits)
  */
-function getMaxFileSize(ext: string): number {
+function _getMaxFileSize(ext: string): number {
   return isDocumentExtension(ext) ? MAX_DOCUMENT_SIZE : MAX_MEDIA_SIZE;
 }
 

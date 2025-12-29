@@ -4,8 +4,6 @@ import { Text } from './text';
 import { Heading } from './heading';
 import {
   CloudArrowUpIcon,
-  ExclamationTriangleIcon,
-  CheckCircleIcon,
   DocumentIcon,
   DocumentTextIcon,
   MusicalNoteIcon,
@@ -22,7 +20,7 @@ interface UploadZoneProps {
   className?: string;
 }
 
-interface FileValidationResult {
+interface _FileValidationResult {
   valid: boolean;
   error?: string;
   warnings?: string[];
@@ -41,13 +39,13 @@ const MAX_DOCUMENT_SIZE = 100 * 1024 * 1024; // 100MB for documents
 export const UploadZone: React.FC<UploadZoneProps> = ({
   onFilesSelected,
   acceptedFormats = ALL_FORMATS,
-  maxFileSize = MAX_MEDIA_SIZE,
+  maxFileSize: _maxFileSize = MAX_MEDIA_SIZE,
   maxFiles = 10,
   disabled = false,
   className
 }) => {
   const [dragOver, setDragOver] = useState(false);
-  const [dragCount, setDragCount] = useState(0);
+  const [_dragCount, setDragCount] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   // Check if extension is a document type
@@ -106,8 +104,8 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
     return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + ' ' + sizes[i];
   }, []);
 
-  // Get file icon based on extension
-  const getFileTypeIcon = useCallback((filename: string) => {
+  // Get file icon based on extension (reserved for future use)
+  const _getFileTypeIcon = useCallback((filename: string) => {
     const ext = filename.toLowerCase().match(/\.[^.]*$/)?.[0];
 
     if (AUDIO_FORMATS.includes(ext || '')) {

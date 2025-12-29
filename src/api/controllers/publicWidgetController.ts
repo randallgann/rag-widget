@@ -1,8 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../middlewares/errorHandler';
 import { logger } from '../../config/logger';
-import Widget from '../../db/models/Widget';
-import Channel from '../../db/models/Channel';
 import { widgetService } from '../../services/widget/widgetService';
 import { usageTracker } from '../../services/widget/usageTracker';
 

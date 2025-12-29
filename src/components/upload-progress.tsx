@@ -25,7 +25,6 @@ import {
   ClockIcon
 } from '@heroicons/react/24/outline';
 import { UploadJob, UploadFile, Folder } from '../contexts/UploadContext';
-import clsx from 'clsx';
 
 interface UploadProgressProps {
   uploadJobs: UploadJob[];
@@ -56,9 +55,9 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
   onCancelUpload,
   onRetryUpload,
   onRemoveJob,
-  onUpdateJob,
+  onUpdateJob: _onUpdateJob,
   formatFileSize,
-  getFileIcon,
+  getFileIcon: _getFileIcon,
   getFileForJob,
   folders = [],
   selectedFolderId
@@ -250,7 +249,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
         {uploadJobs.map((job) => {
           const isExpanded = expandedJobs.has(job.id);
           const overallProgress = calculateOverallProgress(job);
-          const jobMeta = metadata[job.id] || {
+          const _jobMeta = metadata[job.id] || {
             title: job.filename,
             description: '',
             language: 'en',

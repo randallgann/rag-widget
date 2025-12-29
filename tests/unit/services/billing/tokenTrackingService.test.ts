@@ -1,5 +1,6 @@
 import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals';
-import { ActualTokenUsage, RECONCILIATION_THRESHOLDS } from '../../../../src/types/tokenUsage';
+import { ActualTokenUsage } from '../../../../src/types/tokenUsage';
+// RECONCILIATION_THRESHOLDS type imported for future tests
 
 // Mock sequelize and all models BEFORE importing the service
 jest.mock('../../../../src/config/db', () => ({

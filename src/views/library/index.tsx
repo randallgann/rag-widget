@@ -42,12 +42,12 @@ interface LibraryPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {

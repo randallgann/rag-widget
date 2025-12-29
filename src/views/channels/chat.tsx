@@ -2,12 +2,12 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChatSession, ChatMessage, ConnectionStatus } from '../../services/chat/types';
+import { ChatSession } from '../../services/chat/types';
 import { clientChatService } from '../../services/chat/clientChatService';
 import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
 import { UserProfileResponse, ChannelResponse } from '../../types/api';
-import { ActualTokenUsage, FunctionTokenBreakdown } from '../../types/tokenUsage';
+// Token types imported in useTokenTracking hook
 import { useTokenTracking } from './hooks/useTokenTracking';
 import { SidebarLayout } from '../../components/sidebar-layout';
 import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
@@ -26,14 +26,13 @@ import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../component
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
-import { Text } from '../../components/text';
+// Text component not currently used
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
 import { TokenBalance } from '../../components/token-balance';
 import { PaymentModal } from '../../components/payment-modal';
 import {
   ArrowRightStartOnRectangleIcon,
-  ChevronDownIcon,
   ChevronUpIcon,
   Cog8ToothIcon,
   LightBulbIcon,
@@ -57,12 +56,12 @@ interface ChannelChatProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {
@@ -125,7 +124,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Ref to avoid stale closure in cleanup
   const currentSessionRef = useRef<ChatSession | null>(null);
 
-  const lastMessageIdRef = useRef<string | null>(null);
+  const _lastMessageIdRef = useRef<string | null>(null);
   
   // Use SignalR context instead of managing connection directly
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();

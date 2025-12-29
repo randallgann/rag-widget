@@ -70,6 +70,7 @@ export const SignalRProvider: React.FC<SignalRProviderProps> = ({
 
   
   // Forward declarations of functions to avoid circular dependencies
+  // eslint-disable-next-line prefer-const
   let rejoinGroups: (connection: HubConnection) => Promise<void>;
   //let initializeConnection: () => Promise<void>;
   
@@ -225,6 +226,7 @@ export const SignalRProvider: React.FC<SignalRProviderProps> = ({
   }, []);
   
   // Define the rejoinGroups function (previously forward-declared)
+  // eslint-disable-next-line prefer-const
   rejoinGroups = async (connection: HubConnection) => {
     // Skip if no groups to rejoin
     if (groupSubscriptions.current.size === 0) return;

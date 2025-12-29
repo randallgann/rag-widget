@@ -4,7 +4,7 @@ import Upload from '../../db/models/Upload';
 import { extractPdfText } from './extractors/pdfExtractor';
 import { extractDocxText } from './extractors/docxExtractor';
 import { extractTextFile } from './extractors/textExtractor';
-import { chunkText, getChunkStats, TextChunk } from './chunker';
+import { chunkText, getChunkStats } from './chunker';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
 
@@ -103,7 +103,7 @@ async function publishCompletion(
  */
 function parseGcsPath(gcsUri: string): { bucket: string; path: string } {
   // Handle both gs:// URIs and direct paths
-  const gsMatch = gcsUri.match(/^gs:\/\/([^\/]+)\/(.+)$/);
+  const gsMatch = gcsUri.match(/^gs:\/\/([^/]+)\/(.+)$/);
   if (gsMatch) {
     return { bucket: gsMatch[1], path: gsMatch[2] };
   }

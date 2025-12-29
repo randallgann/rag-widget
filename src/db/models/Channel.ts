@@ -1,6 +1,5 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
-import User from './User';
 
 export interface ChannelAttributes {
   id: string;

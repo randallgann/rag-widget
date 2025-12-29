@@ -4,15 +4,14 @@ import { UserProfileResponse, DashboardStatsResponse, ChannelResponse, WidgetRes
 import { SidebarLayout } from '@/components/sidebar-layout';
 import { ChannelOnboardingModal } from '@/views/channelOnboarding';
 import { handleLogout as handleLogoutUtil } from '@/utils/urlUtils';
-import { 
-  Sidebar, 
-  SidebarHeader, 
-  SidebarBody, 
-  SidebarFooter, 
-  SidebarItem, 
+import {
+  Sidebar,
+  SidebarHeader,
+  SidebarBody,
+  SidebarFooter,
+  SidebarItem,
   SidebarLabel,
   SidebarSection,
-  SidebarHeading,
   SidebarSpacer
 } from '@/components/sidebar';
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '@/components/navbar';
@@ -45,22 +44,20 @@ import {
   HomeIcon,
   QuestionMarkCircleIcon,
   SparklesIcon,
-  Square2StackIcon,
   TicketIcon,
-} from '@heroicons/react/20/solid'
-import User from '@/db/models/User';
+} from '@heroicons/react/20/solid';
 
 interface DashboardProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {
@@ -475,7 +472,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
     }
   };
 
-  const updateUserPreferences = async (preferences: any): Promise<void> => {
+  const _updateUserPreferences = async (preferences: any): Promise<void> => {
     const response = await authenticatedFetch('/api/auth/profile', {
       method: 'PUT',
       headers: {

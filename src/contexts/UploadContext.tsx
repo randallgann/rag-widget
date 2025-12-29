@@ -215,7 +215,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   }, []);
 
   // Add files to upload queue
-  const addFiles = useCallback((files: File[], metadata?: Partial<UploadFile>) => {
+  const addFiles = useCallback((files: File[], _metadata?: Partial<UploadFile>) => {
     const newJobs: UploadJob[] = files.map(file => {
       const validation = validateFile(file);
       const jobId = `upload_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
@@ -462,7 +462,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
         const updated = [...prev];
 
         // Map the status to our job status
-        const uploadStatus = job.uploadStatus;
+        const _uploadStatus = job.uploadStatus;
         let jobProcessingStatus = job.processingStatus;
 
         if (processingStatus === 'completed' || type === 'document_imported') {

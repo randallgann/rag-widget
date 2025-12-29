@@ -1,4 +1,4 @@
-import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals';
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 import { ChannelService } from '../../../../src/services/youtube/channelService';
 import Channel from '../../../../src/db/models/Channel';
 import Video from '../../../../src/db/models/Video';
@@ -13,8 +13,6 @@ import { mocked } from 'jest-mock';
 import {
   YouTubeSearchListResponse,
   YouTubeVideoListResponse,
-  YouTubeSearchItem,
-  YouTubeVideo,
   YouTubePlaylistItemsResponse
 } from '../../../../src/services/youtube/types';
 
@@ -406,7 +404,7 @@ describe('ChannelService', () => {
 
     it('should store all video metadata in the database', async () => {
       // Call the method and store the result to check it
-      const result = await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
+      const _result = await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
 
       // Get the channel ID from the mock Channel.create response
       //const dbChannelId = mockedChannelCreate.mock.results[0].value.id;

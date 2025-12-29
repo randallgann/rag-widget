@@ -16,7 +16,7 @@ import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, Dr
 import { Avatar } from '@/components/avatar';
 import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
-import { Button } from '@/components/button';
+// Button not currently used but kept for consistency with other pages
 import { UploadZone } from '@/components/upload-zone';
 import { UploadProgress } from '@/components/upload-progress';
 import { FolderTree } from '@/components/folder-tree';
@@ -47,12 +47,12 @@ interface UploadPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-function AccountDropdownMenu({ 
-  anchor, 
-  userName,
-  onLogout 
-}: { 
-  anchor: 'top start' | 'bottom end'; 
+function AccountDropdownMenu({
+  anchor,
+  userName: _userName,
+  onLogout
+}: {
+  anchor: 'top start' | 'bottom end';
   userName?: string;
   onLogout?: () => void;
 }) {

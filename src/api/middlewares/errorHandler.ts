@@ -18,7 +18,7 @@ export const errorHandler = (
   err: Error | AppError,
   req: Request,
   res: Response,
-  next: NextFunction
+  _next: NextFunction // Required for Express to recognize as error handler
 ) => {
   const statusCode = 'statusCode' in err ? err.statusCode : 500;
   const isOperational = 'isOperational' in err ? err.isOperational : false;

@@ -31,7 +31,7 @@ function splitIntoSentences(text: string): string[] {
   // This handles: periods, exclamation marks, question marks
   // Keeps abbreviations like "Dr.", "Mr.", "Inc." etc. together
   const sentences: string[] = [];
-  const currentSentence = '';
+  const _currentSentence = '';
 
   // Simple sentence boundary detection
   const parts = text.split(/(?<=[.!?])\s+/);

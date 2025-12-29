@@ -167,7 +167,7 @@ class Auth0Service {
       // We can trigger a silent re-authentication or notify the user
       
       // Get the existing user session
-      const userSession = await getSessionForUser(userId);
+      const _userSession = await getSessionForUser(userId);
       
       // Mark session for re-authentication
       await updateUserSession(userId, {

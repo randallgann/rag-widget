@@ -1,7 +1,8 @@
 import { Request, Response } from 'express';
 import { validateChannel } from '@/api/controllers/channelController';
 import * as youtubeService from '@/services/youtube/fetcher';
-import * as environment from '@/config/environment';
+// environment module imported for mocking
+import * as _environment from '@/config/environment';
 
 // Mock the YouTube service
 jest.mock('@/services/youtube/fetcher');
@@ -148,6 +149,7 @@ describe('Channel Controller Unit Tests', () => {
       
       // Re-import the controller to use the new mock
       jest.resetModules();
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
       const { validateChannel: testValidateChannel } = require('@/api/controllers/channelController');
       
       req.body = { channelIdentifier: '@TestChannel' };

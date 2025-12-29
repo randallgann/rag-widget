@@ -1,13 +1,12 @@
 import { Request, Response, NextFunction } from 'express';
-import jwt from 'jsonwebtoken';
 import jwksClient from 'jwks-rsa';
 import { config } from '../../config/environment';
 import { AppError } from './errorHandler';
-import { logger } from '../../config/logger';
 import { auth0Service } from '../../services/auth/auth0Service';
 
 // Extend Express Request type to include user property
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       user?: {
@@ -27,8 +26,8 @@ const jwksClientInstance = jwksClient({
   jwksRequestsPerMinute: 5
 });
 
-// Function to get signing key used to verify JWTs
-const getSigningKey = (kid: string): Promise<string> => {
+// Function to get signing key used to verify JWTs (reserved for future use)
+const _getSigningKey = (kid: string): Promise<string> => {
   return new Promise((resolve, reject) => {
     jwksClientInstance.getSigningKey(kid, (err, key) => {
       if (err) {

@@ -7,6 +7,7 @@ import Channel from '../../db/models/Channel';
 
 // Extend Express Request to include widget context
 declare global {
+  // eslint-disable-next-line @typescript-eslint/no-namespace
   namespace Express {
     interface Request {
       apiKey?: ApiKey;

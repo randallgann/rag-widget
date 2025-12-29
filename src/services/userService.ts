@@ -1,6 +1,6 @@
 import User from '../db/models/User';
 import { logger } from '../config/logger';
-import sequelize from 'sequelize';
+// sequelize imported for type reference only
 
 /**
  * Service for managing users

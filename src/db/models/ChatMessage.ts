@@ -1,6 +1,5 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
-import ChatSession from './ChatSession';
 
 export interface ChatMessageAttributes {
   id: string;

@@ -5,13 +5,9 @@ import {
   extractVideoIdsFromSearchResults
 } from '../../../../src/services/youtube/videoFetcher';
 import { config } from '../../../../src/config/environment';
-import { YouTubeSearchListResponse, YouTubeVideoListResponse } from '../../../../src/services/youtube/types';
+import { YouTubeSearchListResponse } from '../../../../src/services/youtube/types';
 
-// Import the actual node-fetch type
-import fetch, { RequestInfo, RequestInit, Response } from 'node-fetch';
-
-// Create a type for a function compatible with the fetch API signature
-type FetchLike = (url: RequestInfo, init?: RequestInit) => Promise<Response>;
+// node-fetch types not currently needed (mock testing code commented out)
 
 // Mock fetch implementation for testing
 //const mockFetch = jest.fn() as jest.MockedFunction<FetchLike>;

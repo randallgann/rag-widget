@@ -15,7 +15,7 @@ import {
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
 import { Avatar } from '../../components/avatar';
-import { Heading, Subheading } from '../../components/heading';
+import { Heading } from '../../components/heading';
 import { Text, Strong } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
@@ -104,7 +104,7 @@ interface WidgetsPageProps {
 
 function AccountDropdownMenu({
   anchor,
-  userName,
+  userName: _userName,
   onLogout
 }: {
   anchor: 'top start' | 'bottom end';

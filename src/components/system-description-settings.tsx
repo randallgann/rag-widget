@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { systemDescriptionService, SystemDescriptionResponse } from '../services/systemDescriptionService';
+import { systemDescriptionService } from '../services/systemDescriptionService';
 import { configService } from '../services/configService';
 import { Button } from './button';
 import { Heading } from './heading';

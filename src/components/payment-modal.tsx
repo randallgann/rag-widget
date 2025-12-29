@@ -1,8 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Dialog, DialogPanel, DialogTitle } from '@headlessui/react';
-import { loadStripe, Stripe, StripeElements } from '@stripe/stripe-js';
+import { loadStripe, Stripe } from '@stripe/stripe-js';
 import { Elements, PaymentElement, useStripe, useElements } from '@stripe/react-stripe-js';
-import clsx from 'clsx';
 import { Button } from './button';
 import { Badge } from './badge';
 import { TokenBalance } from './token-balance';
@@ -57,9 +56,9 @@ export function PaymentModal({
   isOpen,
   onClose,
   onSuccess,
-  suggestedTokens = 50000,
+  suggestedTokens: _suggestedTokens = 50000,
   currentBalance = 0,
-  trialTokens = 0
+  trialTokens: _trialTokens = 0
 }: PaymentModalProps) {
   const [selectedPlan, setSelectedPlan] = useState<PricingPlan | null>(null);
   const [clientSecret, setClientSecret] = useState<string>('');

@@ -12,7 +12,6 @@ import {
   DocumentIcon,
   CalendarIcon,
   ClockIcon,
-  PlayIcon,
   ShareIcon,
   TrashIcon,
   EyeIcon,
@@ -186,10 +185,11 @@ export const ContentLibrary: React.FC<ContentLibraryProps> = ({
         return a.title.localeCompare(b.title) * order;
       case 'status':
         return a.status.localeCompare(b.status) * order;
-      case 'duration':
+      case 'duration': {
         const aDuration = a.duration ? parseDuration(a.duration) : 0;
         const bDuration = b.duration ? parseDuration(b.duration) : 0;
         return (aDuration - bDuration) * order;
+      }
       case 'date':
       default:
         return (new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime()) * order;

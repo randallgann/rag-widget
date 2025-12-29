@@ -1,5 +1,5 @@
 import React, { SetStateAction, useState } from 'react';
-import { Dialog, DialogBody, DialogDescription, DialogActions, DialogTitle } from '@/components/dialog';
+import { Dialog, DialogBody, DialogDescription, DialogTitle } from '@/components/dialog';
 import { Button } from '@/components/button';
 import { Text } from '@/components/text';
 import { Heading } from '@/components/heading';
@@ -8,8 +8,7 @@ import {
   VideoCameraIcon,
   GlobeAltIcon,
   ShieldCheckIcon,
-  CheckIcon,
-  XMarkIcon
+  CheckIcon
 } from '@heroicons/react/16/solid';
 import { PlusIcon } from '@heroicons/react/20/solid';
 import { CollectionSelector, Collection } from '@/components/collection-selector';
@@ -82,7 +81,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
   onChannelCreated
  }) => {
   const [currentStep, setCurrentStep] = useState(STEPS.CHANNEL_TYPE);
-  const [channelType, setChannelType] = useState<'own' | 'public' | null>(null);
+  const [_channelType, setChannelType] = useState<'own' | 'public' | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [legalAgreed, setLegalAgreed] = useState(false);
   const [channelInput, setChannelInput] = useState('');
@@ -1003,7 +1002,7 @@ const AddChannelButton = () => {
       <ChannelOnboardingModal 
         isOpen={isModalOpen}
         onClose={() => setIsModalOpen(false)} 
-        authenticatedFetch={function (url: string, options?: RequestInit): Promise<Response> {
+        authenticatedFetch={function (_url: string, _options?: RequestInit): Promise<Response> {
           throw new Error('Function not implemented.');
         } }      />
     </div>

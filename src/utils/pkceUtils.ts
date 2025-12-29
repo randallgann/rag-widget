@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { Jwt, JwtPayload } from 'jsonwebtoken';
+import { JwtPayload } from 'jsonwebtoken';
 
 /**
  * Generates a random code verifier for PKCE flow

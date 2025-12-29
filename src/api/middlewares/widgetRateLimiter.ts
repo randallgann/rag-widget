@@ -1,7 +1,6 @@
 import rateLimit, { RateLimitRequestHandler } from 'express-rate-limit';
 import { Request, Response } from 'express';
 import { logger } from '../../config/logger';
-import ApiKey from '../../db/models/ApiKey';
 
 // Check if Redis is configured
 const REDIS_URL = process.env.REDIS_URL || process.env.REDIS_HOST;
@@ -90,7 +89,7 @@ const rateLimitHandler = (req: Request, res: Response): void => {
 /**
  * Skip rate limiting for certain conditions
  */
-const shouldSkip = (req: Request): boolean => {
+const shouldSkip = (_req: Request): boolean => {
   // Skip rate limiting in test environment
   if (process.env.NODE_ENV === 'test') {
     return true;
@@ -120,7 +119,6 @@ export const createWidgetRateLimiter = (): RateLimitRequestHandler => {
     return rateLimit({
       ...baseConfig,
       store: new RedisStore({
-        // @ts-ignore - sendCommand type mismatch
         sendCommand: (...args: string[]) => redisClient.call(...args),
         prefix: 'rl:widget:'
       })
@@ -164,7 +162,6 @@ export const createCustomRateLimiter = (maxRequests: number, windowMs: number = 
     return rateLimit({
       ...baseConfig,
       store: new RedisStore({
-        // @ts-ignore - sendCommand type mismatch
         sendCommand: (...args: string[]) => redisClient.call(...args),
         prefix: 'rl:custom:'
       })

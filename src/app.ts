@@ -5,12 +5,12 @@ import helmet from 'helmet';
 import morgan from 'morgan';
 import path from 'path';
 import cookieParser from 'cookie-parser';
+import http from 'http';
 import { config } from './config/environment';
 import { logger } from './config/logger';
 import { errorHandler } from './api/middlewares/errorHandler';
 import { sessionStore } from './config/sessionStore';
 import { testDbConnection } from './config/db';
-import sequelize from './config/db';
 import fs from 'fs';
 import { videoProcStatusSubscriber } from './services/processing/videoProcStatusSubscriber';
 import { transcriptMemoryService } from './services/transcription/transcriptMemoryService';
@@ -50,7 +50,6 @@ try {
 } catch (error) {
   logger.error('Failed to initialize GCP environment:', error);
 }
-import { DataTypes } from 'sequelize';
 
 // Import models for association initialization
 import Channel from './db/models/Channel';
@@ -59,9 +58,6 @@ import User from './db/models/User';
 import Widget from './db/models/Widget';
 import ChatSession from './db/models/ChatSession';
 import ChatMessage from './db/models/ChatMessage';
-import SubscriptionPlan from './db/models/SubscriptionPlan';
-import TokenTransaction from './db/models/TokenTransaction';
-import PaymentIntent from './db/models/PaymentIntent';
 import Upload from './db/models/Upload';
 import Folder from './db/models/Folder';
 import Transcript from './db/models/Transcript';
@@ -285,7 +281,7 @@ Object.values(models).forEach(model => {
 });
 
 // Create HTTP server instance explicitly for WebSocket support
-const server = require('http').createServer(app);
+const server = http.createServer(app);
 
 // Start server
 if (process.env.NODE_ENV !== 'test') {
