@@ -137,46 +137,48 @@ const App: React.FC = () => {
   }, [clearTokenRefreshTimer]);
 
     const setAccessToken = useCallback((token: string) => {
-    logger.debug('Setting access token:', { 
+    logger.debug('Setting access token:', {
       tokenReceived: !!token,
       tokenLength: token?.length || 0,
       tokenPrefix: token ? token.substring(0, 5) + '...' : 'none'
     });
-    
+
     // Update the ref immediately so it's available to authenticatedFetch
     latestAccessToken.current = token;
-    
+
     // Get token expiration time
     const expiresAt = getTokenExpiration(token);
-    
+
     if (expiresAt) {
-      logger.debug('Token expiration time decoded:', { 
+      logger.debug('Token expiration time decoded:', {
         expiresAt: new Date(expiresAt).toISOString(),
         timeUntilExpiration: Math.round((expiresAt - Date.now()) / 1000) + 's'
       });
-      
+
       // Schedule token refresh
       scheduleTokenRefresh(expiresAt);
     } else {
       logger.warn('Could not decode token expiration time');
     }
-    
-    // Then update the state
+
+    // Then update the state - IMPORTANT: set isLoading to false since we now have a token
     setAuthState(prevState => {
       const newState = {
         ...prevState,
         accessToken: token,
         tokenExpiresAt: expiresAt,
-        isAuthenticated: true
+        isAuthenticated: true,
+        isLoading: false  // Token obtained, loading complete
       };
-      
+
       logger.debug('New auth state after setting token:', {
         isAuthenticated: newState.isAuthenticated,
+        isLoading: newState.isLoading,
         hasToken: !!newState.accessToken,
         tokenLength: newState.accessToken?.length || 0,
         expiresAt: expiresAt ? new Date(expiresAt).toISOString() : 'unknown'
       });
-      
+
       return newState;
     });
   }, [scheduleTokenRefresh]);
@@ -289,75 +291,88 @@ const App: React.FC = () => {
     }
   }, [location, setAccessToken]); // This will re-run whenever the URL changes
 
-  const checkAuth = async () => {
+  const checkAuth = async (): Promise<{ isAuthenticated: boolean; needsTokenRefresh: boolean }> => {
     logger.debug('Checking authentication status');
     try {
       // First, check if we have cookies - show actual cookie content in dev mode
       const cookiesAvailable = document.cookie ? 'Yes' : 'No';
       logger.debug('Cookies available:', cookiesAvailable);
-      
+
       if (process.env.NODE_ENV !== 'production') {
         const cookies = document.cookie.split(';').map(c => c.trim());
-        logger.debug('Cookie details:', { 
+        logger.debug('Cookie details:', {
           count: cookies.length,
           names: cookies.map(c => c.split('=')[0])
         });
       }
-      
+
       const response = await fetch('/api/auth/check', {
         credentials: 'include', // Include cookies in the request
         headers: {
           'Cache-Control': 'no-cache' // Prevent caching
         }
       });
-      
+
       if (!response.ok) {
         throw new Error(`Failed to check authentication status: ${response.status}`);
       }
-      
+
       const jsonResponse = await response.json();
-      
+
       // Log the full response in development mode
       if (process.env.NODE_ENV !== 'production') {
         logger.debug('Auth check full response:', JSON.stringify(jsonResponse, null, 2));
       } else {
         logger.debug('Auth check response:', jsonResponse);
       }
-      
+
       const { data } = jsonResponse;
-      
+
       // Show more detailed debug info
       logger.debug('Auth check details:', {
         hasRefreshToken: data?.hasRefreshToken || false,
         tokenValid: data?.tokenValid || false,
         isAuthenticated: data?.isAuthenticated || false
       });
-      
+
       const isAuthenticated = data?.isAuthenticated || false;
-      
-      // Only update state if authentication status has changed
+
+      // Check if we need to refresh the token
+      // We need a refresh if authenticated but no access token in memory
+      const hasAccessToken = !!latestAccessToken.current;
+      const needsTokenRefresh = isAuthenticated && !hasAccessToken;
+
+      logger.debug('Token refresh check:', {
+        isAuthenticated,
+        hasAccessToken,
+        needsTokenRefresh
+      });
+
+      // If we're authenticated but need token refresh, keep isLoading true
+      // The calling code will refresh the token and then set isLoading to false
       setAuthState(prevState => {
         // Check if auth status has changed or user data has changed
         const authChanged = prevState.isAuthenticated !== isAuthenticated;
         const userChanged = JSON.stringify(prevState.user) !== JSON.stringify(data?.user);
-        
+
         if (authChanged || userChanged || prevState.isLoading) {
           logger.info(`Authentication status ${authChanged ? 'changed' : 'unchanged'}: ${isAuthenticated ? 'Authenticated' : 'Not authenticated'}`);
-          
+
           return {
             isAuthenticated,
-            isLoading: false,
+            // Keep loading if we're authenticated but need to refresh token
+            isLoading: needsTokenRefresh,
             user: data?.user || null,
             accessToken: prevState.accessToken,
             tokenExpiresAt: prevState.tokenExpiresAt
           };
         }
-        
+
         // No change, return previous state to avoid re-renders
         return prevState;
       });
 
-      return isAuthenticated;
+      return { isAuthenticated, needsTokenRefresh };
     } catch (error) {
       logger.error('Auth check failed:', error);
       // Preserve the access token when auth check fails
@@ -374,7 +389,7 @@ const App: React.FC = () => {
         }
         return prevState;
       });
-      return false;
+      return { isAuthenticated: false, needsTokenRefresh: false };
     }
   };
 
@@ -395,21 +410,14 @@ const App: React.FC = () => {
     }
   };
 
-  useEffect(() => {
-    // Fetch app configuration first
-    fetchAppConfig();
-    // Check authentication status on component mount
-    checkAuth();
-  }, []);
-
-  // Refresh token function
+  // Refresh token function - defined before useEffect that uses it
   const refreshToken = async (): Promise<boolean> => {
     try {
       logger.debug('Attempting to refresh token');
-      
+
       // Clear any existing refresh timer since we're refreshing now
       clearTokenRefreshTimer();
-      
+
       const response = await fetch('/api/auth/refresh', {
         method: 'POST',
         credentials: 'include',
@@ -429,13 +437,42 @@ const App: React.FC = () => {
         setAccessToken(data.accessToken);
         return true;
       }
-      
+
       return false;
     } catch (error) {
       logger.error('Error refreshing token:', error);
       return false;
     }
   };
+
+  useEffect(() => {
+    const initializeAuth = async () => {
+      // Fetch app configuration first
+      fetchAppConfig();
+
+      // Check authentication status on component mount
+      const { isAuthenticated, needsTokenRefresh } = await checkAuth();
+
+      // If authenticated but no access token, refresh the token
+      if (needsTokenRefresh) {
+        logger.debug('Authenticated but no access token, initiating token refresh');
+        const refreshed = await refreshToken();
+
+        if (!refreshed) {
+          logger.warn('Token refresh failed, user will need to re-authenticate');
+          // Set isLoading to false since refresh failed
+          setAuthState(prevState => ({
+            ...prevState,
+            isLoading: false,
+            // Keep isAuthenticated true - the 401 handling in authenticatedFetch will retry
+          }));
+        }
+        // If refresh succeeded, setAccessToken already set isLoading to false
+      }
+    };
+
+    initializeAuth();
+  }, []);
 
   // Enhanced authenticated fetch with token refresh capability
   const authenticatedFetch = async (url: string, options: RequestInit = {}): Promise<Response> => {

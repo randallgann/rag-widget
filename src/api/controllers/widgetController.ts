@@ -3,17 +3,26 @@ import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
 import ApiKey from '../../db/models/ApiKey';
 import { logger } from '../../config/logger';
+import { userService } from '../../services/userService';
 
 /**
  * Get all widgets for the authenticated user
  */
 export const getWidgets = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
-    const userId = (req as any).user?.id;
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     // Get all channels for this user
     const channels = await Channel.findAll({
@@ -52,12 +61,20 @@ export const getWidgets = async (req: Request, res: Response, next: NextFunction
 export const getWidget = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
-    const userId = (req as any).user?.id;
 
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     const widget = await Widget.findByPk(id, {
       include: [
@@ -102,12 +119,20 @@ export const getWidget = async (req: Request, res: Response, next: NextFunction)
 export const createWidget = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { name, channelId, config, branding, showPoweredBy } = req.body;
-    const userId = (req as any).user?.id;
 
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     if (!name || !channelId) {
       res.status(400).json({ status: 'error', message: 'Name and channelId are required' });
@@ -148,12 +173,20 @@ export const updateWidget = async (req: Request, res: Response, next: NextFuncti
   try {
     const { id } = req.params;
     const { name, config, branding, showPoweredBy, status } = req.body;
-    const userId = (req as any).user?.id;
 
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     const widget = await Widget.findByPk(id, {
       include: [{
@@ -201,12 +234,20 @@ export const updateWidget = async (req: Request, res: Response, next: NextFuncti
 export const deleteWidget = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
-    const userId = (req as any).user?.id;
 
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     const widget = await Widget.findByPk(id, {
       include: [{
@@ -249,12 +290,20 @@ export const deleteWidget = async (req: Request, res: Response, next: NextFuncti
 export const getEmbedCode = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
-    const userId = (req as any).user?.id;
 
-    if (!userId) {
+    if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
       return;
     }
+
+    // Get user from database using Auth0 ID
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+
+    const userId = user.id;
 
     const widget = await Widget.findByPk(id, {
       include: [
