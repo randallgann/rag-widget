@@ -338,7 +338,8 @@ class ChatService {
       if (!response.ok) {
         const errorText = await response.text();
         console.error(`Failed to send message: ${response.status} ${response.statusText}`, errorText);
-        throw new Error(`Failed to send message: ${response.status} ${response.statusText}`);
+        // Include error details in the thrown error for better user feedback
+        throw new Error(`Failed to send message: ${response.status} ${response.statusText} - ${errorText}`);
       }
       
       const data = await response.json();

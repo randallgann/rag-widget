@@ -391,7 +391,11 @@ const ApiKeysPage: React.FC<ApiKeysPageProps> = ({ authenticatedFetch, user: ini
               </SidebarItem>
               <SidebarItem href="/api-keys" current>
                 <KeyIcon />
-                <SidebarLabel>API Keys</SidebarLabel>
+                <SidebarLabel>Widget API Keys</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/user-api-keys">
+                <KeyIcon />
+                <SidebarLabel>AI Provider Keys</SidebarLabel>
               </SidebarItem>
             </SidebarSection>
 

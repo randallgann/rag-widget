@@ -37,7 +37,8 @@ import {
   TrashIcon,
   ArrowPathIcon,
   CloudArrowUpIcon,
-  FolderIcon
+  FolderIcon,
+  KeyIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -595,6 +596,10 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
               <SidebarItem href="/widgets">
                 <CodeBracketIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/user-api-keys">
+                <KeyIcon />
+                <SidebarLabel>AI Provider Keys</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/settings/billing">
                 <TicketIcon />
