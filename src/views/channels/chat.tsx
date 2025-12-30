@@ -102,6 +102,59 @@ interface Message {
   timestamp: Date;
 }
 
+/**
+ * Parse chat error messages to detect model-related issues
+ * Returns a user-friendly error message if it's a model configuration issue
+ */
+function parseModelError(errorMessage: string): { isModelError: boolean; userMessage: string } {
+  try {
+    // Try to extract JSON from the error message
+    const jsonMatch = errorMessage.match(/\{.*\}/s);
+    if (jsonMatch) {
+      const errorJson = JSON.parse(jsonMatch[0]);
+
+      // Check for Anthropic model not found error
+      if (errorJson.type === 'error' && errorJson.error?.type === 'not_found_error') {
+        const modelMessage = errorJson.error?.message || '';
+        if (modelMessage.toLowerCase().includes('model')) {
+          return {
+            isModelError: true,
+            userMessage: `AI model not available: ${modelMessage}. Please check your model configuration in User API Keys settings.`
+          };
+        }
+      }
+
+      // Check for OpenAI model error format
+      if (errorJson.error?.code === 'model_not_found' ||
+          (errorJson.error?.message && errorJson.error.message.toLowerCase().includes('model'))) {
+        return {
+          isModelError: true,
+          userMessage: `AI model not available: ${errorJson.error?.message || 'Unknown model error'}. Please check your model configuration in User API Keys settings.`
+        };
+      }
+    }
+
+    // Check for common model-related keywords in the error string
+    const lowerError = errorMessage.toLowerCase();
+    if (lowerError.includes('model') && (
+        lowerError.includes('not found') ||
+        lowerError.includes('not_found') ||
+        lowerError.includes('invalid') ||
+        lowerError.includes('does not exist') ||
+        lowerError.includes('unavailable')
+    )) {
+      return {
+        isModelError: true,
+        userMessage: 'The configured AI model is not available. Please check your model configuration in User API Keys settings.'
+      };
+    }
+  } catch (e) {
+    // JSON parsing failed, continue with default handling
+  }
+
+  return { isModelError: false, userMessage: errorMessage };
+}
+
 const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: initialUser }) => {
   const { channelId } = useParams<{ channelId: string }>();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
@@ -956,27 +1009,36 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       
     } catch (error: any) {
       logger.error('Error sending message:', error);
-      
+
+      // Parse the error to detect model-related issues
+      const parsedError = parseModelError(error.message || '');
+
       // Provide more specific error messages based on the error
-      if (error.message?.includes('Failed to fetch')) {
+      if (parsedError.isModelError) {
+        // Model configuration error - show specific message with link to settings
+        setError(parsedError.userMessage);
+        // Don't auto-clear model errors as user needs to take action
+      } else if (error.message?.includes('Failed to fetch')) {
         setError('Network error sending message. Please check your connection and try again.');
+        setTimeout(() => setError(null), 5000);
       } else if (error.message?.includes('401')) {
         setError('Authentication error sending message. Please refresh the page and try again.');
+        setTimeout(() => setError(null), 5000);
       } else if (error.message?.includes('Insufficient tokens')) {
         setTokenError(error.message);
         setPaymentModalOpen(true);
+        setTimeout(() => setTokenError(null), 5000);
+      } else if (error.message?.includes('500')) {
+        // Generic 500 error - might be model-related if we can't parse it
+        setError('An error occurred with the AI service. If this persists, please check your model configuration in User API Keys settings.');
+        setTimeout(() => setError(null), 10000);
       } else {
         setError(`Failed to send message: ${error.message || 'Unknown error'}`);
+        setTimeout(() => setError(null), 5000);
       }
-      
+
       // Clear typing indicator if there was an error
       setIsTyping(false);
-      
-      // Clear error after 5 seconds
-      setTimeout(() => {
-        setError(null);
-        setTokenError(null);
-      }, 5000);
     }
   };
 
@@ -1250,8 +1312,36 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           
           {/* Error message */}
           {error && (
-            <div className="mb-2 text-sm text-center text-red-500">
-              {error}
+            <div className={`mb-2 p-3 rounded-lg text-center ${
+              error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
+                ? 'bg-amber-50 border border-amber-200'
+                : 'bg-red-50 border border-red-200'
+            }`}>
+              <div className={`text-sm ${
+                error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
+                  ? 'text-amber-700'
+                  : 'text-red-700'
+              }`}>
+                {error}
+              </div>
+              {(error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')) && (
+                <Link
+                  to="/user-api-keys"
+                  className="inline-block mt-2 text-sm text-blue-600 hover:text-blue-800 underline"
+                >
+                  Go to User API Keys Settings
+                </Link>
+              )}
+              <button
+                onClick={() => setError(null)}
+                className={`ml-4 text-sm ${
+                  error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
+                    ? 'text-amber-500 hover:text-amber-700'
+                    : 'text-red-500 hover:text-red-700'
+                }`}
+              >
+                Dismiss
+              </button>
             </div>
           )}
           

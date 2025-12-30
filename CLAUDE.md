@@ -401,3 +401,67 @@ const PageComponent: React.FC<PageProps> = ({ authenticatedFetch, user: initialU
 - Library page: `src/views/library/index.tsx`
 - Upload page: `src/views/upload/index.tsx`
 - Channels page: `src/views/channels/index.tsx`
+
+## Adding New Pages Checklist
+
+When adding a new page/route to the dashboard (e.g., `/new-feature`), you must update **THREE** locations:
+
+### 1. React Router Route (`src/views/App.tsx`)
+Add a new `ProtectedRoute` for the page:
+```tsx
+<ProtectedRoute exact path="/new-feature" component={(props: any) => {
+  const NewFeaturePage = React.lazy(() => import('./newFeature'));
+  return (
+    <React.Suspense fallback={<div>Loading new feature page...</div>}>
+      <NewFeaturePage
+        {...props}
+        authenticatedFetch={authenticatedFetch}
+        user={authState.user}
+      />
+    </React.Suspense>
+  );
+}} />
+```
+
+### 2. Express SPA Fallback Routes (`src/app.ts`)
+Add the route to the SPA fallback array (around line 260):
+```typescript
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*',
+  // ... existing routes ...
+  '/new-feature', '/new-feature/*'  // Add your new route here
+], (req: Request, res: Response) => {
+  res.sendFile(path.join(__dirname, '../public/index.html'));
+});
+```
+
+### 3. Kubernetes Ingress (`kubernetes/ingress.yml`)
+Add a path entry **before** the catch-all `/` route (which goes to the landing page):
+```yaml
+      - path: /new-feature
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+      # Landing page (catch-all, must be last)
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: frontend
+            port:
+              number: 3003
+```
+
+### Why All Three Are Required
+| Location | Purpose | What Happens If Missing |
+|----------|---------|------------------------|
+| App.tsx | React Router handles client-side navigation | 404 error when navigating within the app |
+| app.ts | Express serves index.html for direct URL access | Falls through to API routes or 404 |
+| ingress.yml | Kubernetes routes traffic to correct service | Request goes to landing page (port 3003) instead of api-service (port 3001) |
+
+### After Making Changes
+1. Rebuild the Docker image: `docker build -t rag-widget-api-service:latest ...`
+2. Apply ingress changes: `kubectl apply -f kubernetes/ingress.yml`
+3. Restart the deployment: `kubectl rollout restart deployment/api-service`

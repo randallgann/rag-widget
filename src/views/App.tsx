@@ -813,6 +813,20 @@ const App: React.FC = () => {
               );
             }} />
 
+            {/* User AI Provider API Keys Management */}
+            <ProtectedRoute exact path="/user-api-keys" component={(props: any) => {
+              const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
+              return (
+                <React.Suspense fallback={<div>Loading AI provider API keys page...</div>}>
+                  <UserApiKeysPage
+                    {...props}
+                    authenticatedFetch={authenticatedFetch}
+                    user={authState.user}
+                  />
+                </React.Suspense>
+              );
+            }} />
+
             {/* Widgets Management */}
             <ProtectedRoute exact path="/widgets" component={(props: any) => {
               const WidgetsPage = React.lazy(() => import('./widgets'));

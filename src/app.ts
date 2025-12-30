@@ -62,6 +62,7 @@ import Upload from './db/models/Upload';
 import Folder from './db/models/Folder';
 import Transcript from './db/models/Transcript';
 import ApiKey from './db/models/ApiKey';
+import UserApiKey from './db/models/UserApiKey';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -80,6 +81,7 @@ import folderRoutes from './api/routes/folderRoutes';
 import libraryRoutes from './api/routes/libraryRoutes';
 import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
 import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
+import userApiKeyRoutes from './api/routes/userApiKeyRoutes';
 
 
 const app: Application = express();
@@ -247,6 +249,7 @@ app.use('/api/folders', folderRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
+app.use('/api/user-keys', userApiKeyRoutes);
 
 // Public Widget API (no Auth0 - uses API key authentication)
 app.use('/api/v1/widget', publicWidgetRoutes);
@@ -254,7 +257,7 @@ app.use('/api/v1/widget', publicWidgetRoutes);
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 
@@ -273,7 +276,8 @@ app.get('*', (req: Request, res: Response, next: NextFunction) => {
 app.use(errorHandler);
 
 // Initialize model associations
-const models = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey };
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);

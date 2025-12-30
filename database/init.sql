@@ -422,9 +422,52 @@ VALUES ('auth0|123456789', 'admin@example.com', 'Admin User', 'admin')
 ON CONFLICT (auth0_id) DO NOTHING;
 
 -- Insert default subscription plans
-INSERT INTO subscription_plans (name, price_cents, tokens_included, is_active) 
-VALUES 
+INSERT INTO subscription_plans (name, price_cents, tokens_included, is_active)
+VALUES
     ('Starter', 1000, 50000, TRUE),
     ('Pro', 2500, 150000, TRUE),
     ('Business', 5000, 350000, TRUE)
 ON CONFLICT DO NOTHING;
+
+-- ENUM types for user API keys (BYOK - Bring Your Own Key)
+DROP TYPE IF EXISTS ai_provider_enum CASCADE;
+DROP TYPE IF EXISTS key_validation_status_enum CASCADE;
+
+CREATE TYPE ai_provider_enum AS ENUM ('openai', 'google', 'anthropic', 'xai');
+CREATE TYPE key_validation_status_enum AS ENUM ('valid', 'invalid', 'pending', 'expired');
+
+-- User API Keys table for BYOK (Bring Your Own Key) feature
+-- Allows users to store their own AI provider API keys securely
+CREATE TABLE IF NOT EXISTS user_api_keys (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    provider ai_provider_enum NOT NULL,
+    encrypted_key TEXT NOT NULL,
+    key_name VARCHAR(100) DEFAULT 'default',
+    is_active BOOLEAN DEFAULT TRUE,
+    last_validated_at TIMESTAMP WITH TIME ZONE,
+    validation_status key_validation_status_enum DEFAULT 'pending',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for user_api_keys table
+CREATE INDEX IF NOT EXISTS idx_user_api_keys_user_provider ON user_api_keys(user_id, provider, is_active);
+CREATE INDEX IF NOT EXISTS idx_user_api_keys_validation ON user_api_keys(validation_status, last_validated_at);
+-- Partial unique index: only active keys must be unique per user/provider/name
+-- This allows soft-deleted keys to not block new key creation
+CREATE UNIQUE INDEX IF NOT EXISTS unique_user_provider_name_active ON user_api_keys(user_id, provider, key_name) WHERE is_active = true;
+
+-- Audit log for API key access (security compliance)
+CREATE TABLE IF NOT EXISTS api_key_audit_log (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    action VARCHAR(50) NOT NULL,  -- 'create', 'update', 'delete', 'validate', 'use'
+    provider ai_provider_enum,
+    ip_address INET,
+    user_agent TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for api_key_audit_log table
+CREATE INDEX IF NOT EXISTS idx_api_key_audit_user ON api_key_audit_log(user_id, created_at);

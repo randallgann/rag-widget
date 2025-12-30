@@ -130,6 +130,7 @@ export interface AvailableModel {
   supportsVision: boolean;
   costTier: 'low' | 'medium' | 'high';
   requiresEndpoint: boolean;
+  requiresUserApiKey?: boolean;  // True if model requires user's own API key (BYOK)
 }
 
 export interface SelectedModelResponse {

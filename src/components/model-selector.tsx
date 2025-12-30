@@ -1,4 +1,5 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
+import { Link } from 'react-router-dom';
 import { modelsService } from '../services/modelsService';
 import { configService } from '../services/configService';
 import { AvailableModel } from '../types/api';
@@ -9,8 +10,20 @@ import {
   CpuChipIcon,
   CheckIcon,
   InformationCircleIcon,
-  ExclamationTriangleIcon
+  ExclamationTriangleIcon,
+  KeyIcon,
+  ChevronDownIcon,
+  ChevronRightIcon
 } from '@heroicons/react/16/solid';
+
+// Provider configuration for display
+const providerConfig: Record<string, { name: string; color: string; bgColor: string; borderColor: string }> = {
+  'openai': { name: 'OpenAI', color: 'text-green-700', bgColor: 'bg-green-50', borderColor: 'border-green-200' },
+  'google': { name: 'Google AI', color: 'text-blue-700', bgColor: 'bg-blue-50', borderColor: 'border-blue-200' },
+  'anthropic': { name: 'Anthropic', color: 'text-orange-700', bgColor: 'bg-orange-50', borderColor: 'border-orange-200' },
+  'xai': { name: 'xAI', color: 'text-purple-700', bgColor: 'bg-purple-50', borderColor: 'border-purple-200' },
+  'azureopenai': { name: 'Azure OpenAI', color: 'text-sky-700', bgColor: 'bg-sky-50', borderColor: 'border-sky-200' }
+};
 
 interface ModelSelectorProps {
   contextId: string;
@@ -29,6 +42,7 @@ interface ModelSelectorState {
   isLoading: boolean;
   isSaving: boolean;
   error: string | null;
+  expandedProviders: Set<string>;  // Track which providers are expanded
 }
 
 // Cost tier colors and labels
@@ -53,8 +67,48 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
     isDefault: true,
     isLoading: true,
     isSaving: false,
-    error: null
+    error: null,
+    expandedProviders: new Set(['openai', 'azureopenai'])  // Default expand OpenAI providers
   });
+
+  // Group models by provider
+  const modelsByProvider = useMemo(() => {
+    const grouped: Record<string, AvailableModel[]> = {};
+    for (const model of state.availableModels) {
+      const provider = model.provider.toLowerCase();
+      if (!grouped[provider]) {
+        grouped[provider] = [];
+      }
+      grouped[provider].push(model);
+    }
+    return grouped;
+  }, [state.availableModels]);
+
+  // Get ordered list of providers (prioritize providers with selected model)
+  const orderedProviders = useMemo(() => {
+    const providers = Object.keys(modelsByProvider);
+    const selectedProvider = state.currentModel?.provider.toLowerCase();
+
+    // Put provider with selected model first, then sort alphabetically
+    return providers.sort((a, b) => {
+      if (a === selectedProvider) return -1;
+      if (b === selectedProvider) return 1;
+      return (providerConfig[a]?.name || a).localeCompare(providerConfig[b]?.name || b);
+    });
+  }, [modelsByProvider, state.currentModel]);
+
+  // Toggle provider expansion
+  const toggleProvider = (provider: string) => {
+    setState(prev => {
+      const newExpanded = new Set(prev.expandedProviders);
+      if (newExpanded.has(provider)) {
+        newExpanded.delete(provider);
+      } else {
+        newExpanded.add(provider);
+      }
+      return { ...prev, expandedProviders: newExpanded };
+    });
+  };
 
   // Create a simple logger
   const logger = {
@@ -257,55 +311,106 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         </div>
       )}
 
-      {/* Model selection grid */}
-      <div className="space-y-2">
+      {/* Model selection grouped by provider */}
+      <div className="space-y-3">
         <Text className="text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-2">
           Select a model:
         </Text>
-        <div className="grid gap-3">
-          {state.availableModels.map((model) => {
-            const isSelected = state.selectedModelId === model.id;
-            return (
+
+        {orderedProviders.map((provider) => {
+          const config = providerConfig[provider] || { name: provider, color: 'text-zinc-700', bgColor: 'bg-zinc-50', borderColor: 'border-zinc-200' };
+          const models = modelsByProvider[provider];
+          const isExpanded = state.expandedProviders.has(provider);
+          const hasSelectedModel = models.some(m => m.id === state.selectedModelId);
+          const requiresUserKey = models.some(m => m.requiresUserApiKey);
+
+          return (
+            <div key={provider} className={`rounded-lg border ${config.borderColor} dark:border-zinc-700 overflow-hidden`}>
+              {/* Provider header */}
               <button
-                key={model.id}
-                onClick={() => handleSelectModel(model.id)}
-                disabled={state.isSaving}
-                className={`
-                  w-full text-left p-4 rounded-lg border-2 transition-all
-                  ${isSelected
-                    ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
-                    : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 bg-white dark:bg-zinc-800'
-                  }
-                  ${state.isSaving ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}
-                `}
+                onClick={() => toggleProvider(provider)}
+                className={`w-full flex items-center justify-between px-4 py-3 ${config.bgColor} dark:bg-zinc-800 hover:opacity-90 transition-opacity`}
               >
-                <div className="flex items-start justify-between">
-                  <div className="flex-1">
-                    <div className="flex items-center space-x-2">
-                      <Text className="font-medium">{model.displayName}</Text>
-                      {isSelected && (
-                        <CheckIcon className="w-4 h-4 text-blue-500" />
-                      )}
+                <div className="flex items-center space-x-3">
+                  {isExpanded ? (
+                    <ChevronDownIcon className="w-4 h-4 text-zinc-500" />
+                  ) : (
+                    <ChevronRightIcon className="w-4 h-4 text-zinc-500" />
+                  )}
+                  <span className={`font-medium ${config.color} dark:text-zinc-200`}>
+                    {config.name}
+                  </span>
+                  <Badge color="zinc" className="text-xs">{models.length} model{models.length !== 1 ? 's' : ''}</Badge>
+                  {hasSelectedModel && (
+                    <Badge color="blue" className="text-xs">Selected</Badge>
+                  )}
+                </div>
+                <div className="flex items-center space-x-2">
+                  {requiresUserKey && (
+                    <div className="flex items-center space-x-1 text-xs text-amber-600 dark:text-amber-400">
+                      <KeyIcon className="w-3 h-3" />
+                      <span>BYOK</span>
                     </div>
-                    <Text className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
-                      {model.description}
-                    </Text>
-                    <div className="flex items-center space-x-4 mt-2 text-xs text-zinc-500 dark:text-zinc-400">
-                      <span>Context: {formatTokens(model.maxContextTokens)}</span>
-                      <span>Output: {formatTokens(model.maxOutputTokens)}</span>
-                      {model.supportsVision && (
-                        <Badge color="purple" className="text-xs">Vision</Badge>
-                      )}
-                    </div>
-                  </div>
-                  <div className="ml-4 flex-shrink-0">
-                    {getCostBadge(model.costTier)}
-                  </div>
+                  )}
                 </div>
               </button>
-            );
-          })}
-        </div>
+
+              {/* Models in provider */}
+              {isExpanded && (
+                <div className="p-2 space-y-2 bg-white dark:bg-zinc-900">
+                  {models.map((model) => {
+                    const isSelected = state.selectedModelId === model.id;
+                    return (
+                      <button
+                        key={model.id}
+                        onClick={() => handleSelectModel(model.id)}
+                        disabled={state.isSaving}
+                        className={`
+                          w-full text-left p-3 rounded-lg border transition-all
+                          ${isSelected
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20'
+                            : 'border-zinc-200 dark:border-zinc-700 hover:border-zinc-300 dark:hover:border-zinc-600 bg-white dark:bg-zinc-800'
+                          }
+                          ${state.isSaving ? 'opacity-50 cursor-not-allowed' : 'cursor-pointer'}
+                        `}
+                      >
+                        <div className="flex items-start justify-between">
+                          <div className="flex-1">
+                            <div className="flex items-center space-x-2">
+                              <Text className="font-medium">{model.displayName}</Text>
+                              {isSelected && (
+                                <CheckIcon className="w-4 h-4 text-blue-500" />
+                              )}
+                              {model.requiresUserApiKey && (
+                                <Badge color="amber" className="text-xs flex items-center space-x-1">
+                                  <KeyIcon className="w-3 h-3" />
+                                  <span>Your Key</span>
+                                </Badge>
+                              )}
+                            </div>
+                            <Text className="text-sm text-zinc-500 dark:text-zinc-400 mt-1">
+                              {model.description}
+                            </Text>
+                            <div className="flex items-center flex-wrap gap-2 mt-2 text-xs text-zinc-500 dark:text-zinc-400">
+                              <span>Context: {formatTokens(model.maxContextTokens)}</span>
+                              <span>Output: {formatTokens(model.maxOutputTokens)}</span>
+                              {model.supportsVision && (
+                                <Badge color="purple" className="text-xs">Vision</Badge>
+                              )}
+                            </div>
+                          </div>
+                          <div className="ml-4 flex-shrink-0">
+                            {getCostBadge(model.costTier)}
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
 
       {state.isSaving && (
@@ -316,13 +421,30 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
       )}
 
       {/* Info section */}
-      <div className="mt-6 pt-4 border-t border-zinc-200 dark:border-zinc-700">
+      <div className="mt-6 pt-4 border-t border-zinc-200 dark:border-zinc-700 space-y-3">
         <div className="flex items-start space-x-2">
           <InformationCircleIcon className="w-5 h-5 text-blue-500 flex-shrink-0 mt-0.5" />
           <Text className="text-sm text-zinc-600 dark:text-zinc-400">
             The selected AI model will be used for all chat interactions in this channel.
             Changes take effect immediately for new messages. Existing chat history is not affected.
           </Text>
+        </div>
+
+        {/* BYOK info */}
+        <div className="flex items-start space-x-2">
+          <KeyIcon className="w-5 h-5 text-amber-500 flex-shrink-0 mt-0.5" />
+          <div className="text-sm text-zinc-600 dark:text-zinc-400">
+            <Text>
+              Models marked with <Badge color="amber" className="text-xs mx-1">Your Key</Badge> require you to provide your own API key.
+            </Text>
+            <Link
+              to="/user-api-keys"
+              className="text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center space-x-1 mt-1"
+            >
+              <span>Configure your AI provider API keys</span>
+              <ChevronRightIcon className="w-4 h-4" />
+            </Link>
+          </div>
         </div>
       </div>
     </div>
