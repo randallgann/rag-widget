@@ -4,22 +4,10 @@ import ChatSession from '../../db/models/ChatSession';
 import ChatMessage from '../../db/models/ChatMessage';
 import Channel from '../../db/models/Channel';
 import User from '../../db/models/User';
+import { createLogger } from '../../utils/logger';
 // Note: User model kept for associations - use req.resolvedUser from userResolver middleware for lookups
 
-// Create a simple logger
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[CHAT SESSION DEBUG] ${message}`, data || '');
-    }
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[CHAT SESSION ERROR] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[CHAT SESSION INFO] ${message}`, data || '');
-  }
-};
+const logger = createLogger('CHAT SESSION');
 
 /**
  * Create a new chat session

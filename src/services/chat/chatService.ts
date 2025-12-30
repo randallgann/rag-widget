@@ -1,16 +1,7 @@
 import { ChatSession, ChatMessage } from './types';
+import { createLogger } from '../../utils/logger';
 
-  // Create a simple logger
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[CHAT DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[CHAT ERROR] ${message}`, data || '');
-    }
-  };
+const logger = createLogger('CHAT');
 
 /**
  * Service for interacting with the chat-copilot webapi

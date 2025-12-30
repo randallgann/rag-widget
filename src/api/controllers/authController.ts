@@ -3,28 +3,12 @@ import crypto from 'crypto';
 import { config } from '../../config/environment';
 import { auth0Service } from '../../services/auth/auth0Service';
 import { AppError } from '../middlewares/errorHandler';
-//import { logger } from '../../config/logger';
 import { generateCodeVerifier, generateCodeChallenge, extractPayloadAttributes } from '../../utils/pkceUtils';
 import { getSessionForUser, updateUserSession, storeUserRefreshToken } from '../../services/sessionService';
 import { userService } from '../../services/userService';
+import { createLogger } from '../../utils/logger';
 
-// Create a simple logger that respects environment
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[DEBUG] ${message}`, data || '');
-    }
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[INFO] ${message}`, data || '');
-  },
-  warn: (message: string, data?: any) => {
-    console.warn(`[WARN] ${message}`, data || '');
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[ERROR] ${message}`, data || '');
-  }
-};
+const logger = createLogger('AUTH');
 
 declare module "express-session" {
   interface SessionData {

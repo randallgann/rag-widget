@@ -2,25 +2,10 @@ import { chatService } from './chatService';
 import { chatPersistenceService } from './chatPersistenceService';
 import { ChatSession, ChatMessage } from './types';
 import ChatSessionModel from '../../db/models/ChatSession';
+import { createLogger } from '../../utils/logger';
 // ChatMessageModel imported for type reference only
 
-// Create a simple logger
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[PERSISTENT CHAT DEBUG] ${message}`, data || '');
-    }
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[PERSISTENT CHAT ERROR] ${message}`, data || '');
-  },
-  warn: (message: string, data?: any) => {
-    console.warn(`[PERSISTENT CHAT WARN] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[PERSISTENT CHAT INFO] ${message}`, data || '');
-  }
-};
+const logger = createLogger('PERSISTENT CHAT');
 
 /**
  * Persistent chat service that integrates database persistence with chat-copilot

@@ -1,23 +1,8 @@
 import { chatService } from './chatService';
 import { ChatSession, ChatMessage } from './types';
+import { createLogger } from '../../utils/logger';
 
-// Create a simple logger
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[CLIENT CHAT DEBUG] ${message}`, data || '');
-    }
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[CLIENT CHAT ERROR] ${message}`, data || '');
-  },
-  warn: (message: string, data?: any) => {
-    console.warn(`[CLIENT CHAT WARN] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[CLIENT CHAT INFO] ${message}`, data || '');
-  }
-};
+const logger = createLogger('CLIENT CHAT');
 
 /**
  * Client-side chat service that uses the API endpoints for persistence

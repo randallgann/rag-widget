@@ -5,22 +5,10 @@ import ChatSession from '../../db/models/ChatSession';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
 import { tokenVerificationService } from '../../services/chat/tokenVerificationService';
 import { ReportTokenUsageRequest, validateTokenUsage } from '../../types/tokenUsage';
+import { createLogger } from '../../utils/logger';
 // Note: User model import removed - use req.resolvedUser from userResolver middleware
 
-// Create a simple logger
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[CHAT MESSAGE DEBUG] ${message}`, data || '');
-    }
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[CHAT MESSAGE ERROR] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[CHAT MESSAGE INFO] ${message}`, data || '');
-  }
-};
+const logger = createLogger('CHAT MESSAGE');
 
 /**
  * Create a new chat message

@@ -1,21 +1,9 @@
 import ChatSession from '../../db/models/ChatSession';
 import ChatMessage from '../../db/models/ChatMessage';
 import { ChatSession as ChatServiceSession, ChatMessage as ChatServiceMessage } from './types';
+import { createLogger } from '../../utils/logger';
 
-// Create a simple logger
-const logger = {
-  debug: (message: string, data?: any) => {
-    if (process.env.NODE_ENV !== 'production') {
-      console.log(`[CHAT PERSISTENCE DEBUG] ${message}`, data || '');
-    }
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[CHAT PERSISTENCE ERROR] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[CHAT PERSISTENCE INFO] ${message}`, data || '');
-  }
-};
+const logger = createLogger('CHAT PERSISTENCE');
 
 /**
  * Service for managing chat persistence operations

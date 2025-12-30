@@ -2,24 +2,9 @@ import { config } from '../../config/environment';
 import Channel from '../../db/models/Channel';
 import Folder from '../../db/models/Folder';
 import { tokenService } from '../auth/tokenService';
+import { createLogger } from '../../utils/logger';
 
-// Create a simple logger
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[KERNEL DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[KERNEL ERROR] ${message}`, data || '');
-    },
-    warn: (message: string, data?: any) => {
-      console.warn(`[KERNEL WARN] ${message}`, data || '');
-    },
-    info: (message: string, data?: any) => {
-      console.log(`[KERNEL INFO] ${message}`, data || '');
-    }
-  };
+const logger = createLogger('KERNEL');
 
 // Type for authentication fetch function
 type AuthenticatedFetch = (url: string, options?: RequestInit) => Promise<Response>;
