@@ -1,11 +1,21 @@
 import { useState, useRef, useCallback } from 'react';
 import { ActualTokenUsage } from '../../../types/tokenUsage';
+import { ChatVariable } from '../../../services/chat/types';
+
+/**
+ * SignalR message structure for token usage extraction
+ */
+interface TokenUsageMessage {
+  tokenUsage?: Record<string, number>;
+  variables?: ChatVariable[];
+  model?: string;
+}
 
 interface UseTokenTrackingOptions {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   logger?: {
-    debug: (message: string, data?: any) => void;
-    error: (message: string, data?: any) => void;
+    debug: (message: string, data?: unknown) => void;
+    error: (message: string, data?: unknown) => void;
   };
 }
 
@@ -13,13 +23,13 @@ interface UseTokenTrackingReturn {
   estimatedTokens: number;
   setEstimatedTokens: React.Dispatch<React.SetStateAction<number>>;
   lastEstimatedTokensRef: React.MutableRefObject<number>;
-  capturedTokenUsageRef: React.MutableRefObject<Record<string, any>>;
+  capturedTokenUsageRef: React.MutableRefObject<Record<string, Record<string, number> | boolean>>;
   reportTokenUsage: (
     messageId: string,
     chatSessionId: string,
     tokenUsage: ActualTokenUsage
   ) => Promise<void>;
-  extractTokenUsage: (message: any) => ActualTokenUsage | null;
+  extractTokenUsage: (message: TokenUsageMessage) => ActualTokenUsage | null;
   estimateTokenConsumption: (message: string) => number;
 }
 
@@ -30,8 +40,8 @@ interface UseTokenTrackingReturn {
 export function useTokenTracking({
   authenticatedFetch,
   logger = {
-    debug: (message: string, data?: any) => console.log(`[TOKEN TRACKING DEBUG] ${message}`, data || ''),
-    error: (message: string, data?: any) => console.error(`[TOKEN TRACKING ERROR] ${message}`, data || '')
+    debug: (message: string, data?: unknown) => console.log(`[TOKEN TRACKING DEBUG] ${message}`, data || ''),
+    error: (message: string, data?: unknown) => console.error(`[TOKEN TRACKING ERROR] ${message}`, data || '')
   }
 }: UseTokenTrackingOptions): UseTokenTrackingReturn {
   // Token estimation state
@@ -41,7 +51,8 @@ export function useTokenTracking({
   const lastEstimatedTokensRef = useRef<number>(0);
 
   // Ref to store captured token usage per message (since message object gets mutated during streaming)
-  const capturedTokenUsageRef = useRef<Record<string, any>>({});
+  // Also stores boolean flags for reported status using messageId + '_reported' keys
+  const capturedTokenUsageRef = useRef<Record<string, Record<string, number> | boolean>>({});
 
   /**
    * Estimate token consumption for a message.
@@ -57,11 +68,12 @@ export function useTokenTracking({
    * Extract token usage from SignalR message.
    * Handles different message formats from chat-copilot.
    */
-  const extractTokenUsage = useCallback((message: any): ActualTokenUsage | null => {
+  const extractTokenUsage = useCallback((message: TokenUsageMessage): ActualTokenUsage | null => {
     logger.debug('extractTokenUsage called with message:', message);
     try {
       // The tokenUsage can be in different locations depending on the SignalR message format
-      let tokenUsageData = null;
+      // It might already be ActualTokenUsage format or a raw Record<string, number>
+      let tokenUsageData: Record<string, number> | ActualTokenUsage | null = null;
 
       // Option 1: Direct tokenUsage property on the message
       logger.debug('Checking Option 1: message.tokenUsage =', message?.tokenUsage);
@@ -74,7 +86,7 @@ export function useTokenTracking({
         logger.debug('Checking Option 2: variables array, length =', message.variables.length);
         logger.debug('Variables contents:', JSON.stringify(message.variables));
         const tokenVar = message.variables.find(
-          (v: any) => v.key === 'tokenUsage'
+          (v: ChatVariable) => v.key === 'tokenUsage'
         );
         logger.debug('Token variable search result:', tokenVar);
         if (tokenVar) {
@@ -102,20 +114,19 @@ export function useTokenTracking({
       }
 
       logger.debug('tokenUsageData before normalization:', tokenUsageData);
-      const tokenUsage = tokenUsageData;
 
-      // If it's already in our expected format
-      if (typeof tokenUsage.totalTokens === 'number') {
-        return tokenUsage as ActualTokenUsage;
+      // If it's already in our expected format (has totalTokens as a number)
+      if ('totalTokens' in tokenUsageData && typeof tokenUsageData.totalTokens === 'number') {
+        return tokenUsageData as ActualTokenUsage;
       }
 
       // If it's a dictionary of function -> token count (chat-copilot format)
-      if (typeof tokenUsage === 'object') {
+      if (typeof tokenUsageData === 'object') {
         // Sum up all token counts from the function breakdown
         let totalTokens = 0;
         const functionBreakdown: Record<string, number> = {};
 
-        for (const [funcName, tokens] of Object.entries(tokenUsage)) {
+        for (const [funcName, tokens] of Object.entries(tokenUsageData)) {
           if (typeof tokens === 'number') {
             totalTokens += tokens;
             functionBreakdown[funcName] = tokens;

@@ -25,6 +25,34 @@ export interface ChatMessage {
 }
 
 /**
+ * API chat message format (may include authorRole from chat-copilot API)
+ */
+export interface ApiChatMessage extends ChatMessage {
+  authorRole?: number; // 0 = user, 1 = bot/assistant
+}
+
+/**
+ * Variable in a chat message (used by chat-copilot)
+ */
+export interface ChatVariable {
+  key: string;
+  value: string;
+}
+
+/**
+ * SignalR message received from ReceiveMessageUpdate event
+ */
+export interface SignalRMessageUpdate {
+  id: string;
+  chatId: string;
+  content: string;
+  authorRole?: number;
+  tokenUsage?: Record<string, number>;
+  variables?: ChatVariable[];
+  model?: string;
+}
+
+/**
  * Input parameters for sending a chat message
  */
 export interface ChatMessageRequest {

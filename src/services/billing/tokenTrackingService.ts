@@ -117,7 +117,7 @@ export class TokenTrackingService {
         balance: user.tokenBalance - paidTokensUsed,
         trialTokens: user.trialTokensRemaining - trialTokensUsed
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error consuming tokens:', error);
       throw error;
@@ -149,7 +149,7 @@ export class TokenTrackingService {
       await this.broadcastBalanceUpdate(userId);
       
       logger.info(`Added ${tokens} tokens to user ${userId} from charge ${stripeChargeId}`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error adding tokens:', error);
       throw error;
@@ -180,7 +180,7 @@ export class TokenTrackingService {
       await this.broadcastBalanceUpdate(userId);
       
       logger.info(`Refunded ${tokens} tokens to user ${userId}. Reason: ${reason}`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error refunding tokens:', error);
       throw error;
@@ -205,7 +205,7 @@ export class TokenTrackingService {
         trialTokensRemaining: user.trialTokensRemaining,
         subscriptionStatus: user.subscriptionStatus
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
       logger.error('Error getting token balance:', error);
       throw error;
     }
@@ -252,7 +252,7 @@ export class TokenTrackingService {
       await transaction.commit();
       
       logger.info(`Trial initialized for user ${userId}: 10000 tokens, expires ${trialExpiry}`);
-    } catch (error: any) {
+    } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error initializing trial:', error);
       throw error;
@@ -429,7 +429,7 @@ export class TokenTrackingService {
 
       return result;
 
-    } catch (error: any) {
+    } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error in reconcileTokenUsage:', error);
       throw error;
@@ -564,7 +564,7 @@ export class TokenTrackingService {
       // }
       
       logger.debug(`Balance update for user ${userId}:`, balance);
-    } catch (error: any) {
+    } catch (error: unknown) {
       logger.error('Error broadcasting balance update:', error);
       // Don't throw - this is not critical
     }

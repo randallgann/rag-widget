@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Op, WhereOptions } from 'sequelize';
 import { AppError } from '../middlewares/errorHandler';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
@@ -9,6 +10,38 @@ import { createLogger } from '../../utils/logger';
 // Note: User model import removed - use req.resolvedUser from userResolver middleware
 
 const logger = createLogger('CHAT MESSAGE');
+
+/**
+ * Input for bulk message creation
+ */
+interface BulkMessageInput {
+  authorRole: 'user' | 'assistant' | 'system' | 'tool' | 'function';
+  content: string;
+  prompt?: string;
+  externalMessageId?: string;
+  tokenUsage?: Record<string, number>;
+  citations?: string[];
+  metadata?: Record<string, unknown>;
+  timestamp?: string;
+}
+
+/**
+ * Message attributes for update operations
+ */
+interface MessageUpdateData {
+  content?: string;
+  externalMessageId?: string;
+  tokenUsage?: Record<string, number>;
+  citations?: string[];
+  metadata?: Record<string, unknown>;
+}
+
+/**
+ * ChatMessage with included associations
+ */
+interface ChatMessageWithSession extends ChatMessage {
+  chatSession?: ChatSession;
+}
 
 /**
  * Create a new chat message
@@ -103,14 +136,14 @@ export const getChatMessages = async (req: Request, res: Response, next: NextFun
     }
 
     // Build where clause
-    const whereClause: any = {
+    const whereClause: WhereOptions<ChatMessage> = {
       chatSessionId: sessionId
     };
 
     // Add timestamp filter if provided
     if (since) {
-      whereClause.timestamp = {
-        $gte: new Date(since as string)
+      (whereClause as Record<string, unknown>).timestamp = {
+        [Op.gte]: new Date(since as string)
       };
     }
 
@@ -165,7 +198,7 @@ export const bulkCreateChatMessages = async (req: Request, res: Response, next: 
     }
 
     // Prepare messages for bulk insert
-    const messagesToCreate = messages.map((msg: any) => ({
+    const messagesToCreate = (messages as BulkMessageInput[]).map((msg) => ({
       chatSessionId: sessionId,
       authorRole: msg.authorRole,
       content: msg.content,
@@ -235,7 +268,7 @@ export const updateChatMessage = async (req: Request, res: Response, next: NextF
     }
 
     // Update fields
-    const updateData: any = {};
+    const updateData: MessageUpdateData = {};
     if (content !== undefined) updateData.content = content;
     if (externalMessageId !== undefined) updateData.externalMessageId = externalMessageId;
     if (tokenUsage !== undefined) updateData.tokenUsage = tokenUsage;
@@ -348,7 +381,7 @@ export const reportTokenUsage = async (req: Request, res: Response, next: NextFu
 
     // Verify the session ID matches - check both internal ID and external session ID
     // Frontend might send either our persistentSessionId (internal) or chat-copilot's chatId (external)
-    const session = (chatMessage as any).chatSession as ChatSession;
+    const session = (chatMessage as ChatMessageWithSession).chatSession;
     const sessionMatches =
       chatMessage.chatSessionId === chatSessionId ||
       session?.externalSessionId === chatSessionId;

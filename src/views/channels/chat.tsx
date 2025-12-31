@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
-import { ChatSession } from '../../services/chat/types';
+import { ChatSession, ApiChatMessage, SignalRMessageUpdate, ChatVariable } from '../../services/chat/types';
 import { clientChatService } from '../../services/chat/clientChatService';
 import { useSignalR } from '../../contexts/SignalRContext';
 import { configService } from '../../services/configService';
@@ -311,9 +311,14 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         logger.debug('Processing messages from API...');
         
         if (chatMessages && Array.isArray(chatMessages) && chatMessages.length > 0) {
-          const formattedMessages: Message[] = chatMessages
-            .filter((msg: any) => msg && msg.id && msg.content && (msg.timestamp || msg.createdOn))
-            .map((msg: any) => {
+          const formattedMessages: Message[] = (chatMessages as ApiChatMessage[])
+            .filter((msg): msg is ApiChatMessage =>
+              msg != null &&
+              typeof msg.id === 'string' &&
+              typeof msg.content === 'string' &&
+              (msg.timestamp != null || msg.createdOn != null)
+            )
+            .map((msg) => {
               const timestamp = new Date(msg.timestamp || msg.createdOn);
               const isUser = msg.authorRole === 0 || msg.role === 'user';
               return {
@@ -337,21 +342,22 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       }
       
       return session;
-    } catch (error: any) {
+    } catch (error: unknown) {
       // More detailed error logging and handling
-      logger.error(`Error initializing chat session: ${error.message}`, error);
-      
+      const errorMessage = error instanceof Error ? error.message : String(error);
+      logger.error(`Error initializing chat session: ${errorMessage}`, error);
+
       // Show more specific error messages based on the error
-      if (error.message?.includes('404')) {
+      if (errorMessage.includes('404')) {
         setError('Chat service endpoint not found. Please check if the chat-copilot service is running.');
-      } else if (error.message?.includes('401')) {
+      } else if (errorMessage.includes('401')) {
         setError('Authentication error connecting to chat service. Please try logging out and back in.');
-      } else if (error.message?.includes('Failed to fetch')) {
+      } else if (errorMessage.includes('Failed to fetch')) {
         setError('Network error connecting to chat service. Please check your connection and try again.');
       } else {
-        setError(`Failed to initialize chat session: ${error.message}`);
+        setError(`Failed to initialize chat session: ${errorMessage}`);
       }
-      
+
       throw error;
     } finally {
       // Always set loadingChat to false when done, even if there's an error
@@ -616,7 +622,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     const unsubscribeMessage = subscribe<[string, string, any]>('ReceiveMessage', handleReceiveMessage);
     
     // Helper function to handle ReceiveMessageUpdate events
-    const handleReceiveMessageUpdate = (message: any) => {
+    const handleReceiveMessageUpdate = (message: SignalRMessageUpdate) => {
       // VERBOSE DEBUG: Log the raw message structure for token usage debugging
       logger.debug('=== SIGNALR ReceiveMessageUpdate RAW ===');
       logger.debug('Raw message:', message);
@@ -634,7 +640,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         // Report immediately since tokenUsage indicates the response is complete
         handleReportTokenUsageImmediately(message.id, message.chatId, message.tokenUsage);
       } else if (message?.id && message?.variables && Array.isArray(message.variables)) {
-        const tokenVar = message.variables.find((v: any) => v.key === 'tokenUsage');
+        const tokenVar = message.variables.find((v: ChatVariable) => v.key === 'tokenUsage');
         if (tokenVar) {
           logger.debug('CAPTURING tokenUsage from variables for message: ' + message.id, tokenVar.value);
           try {
@@ -744,11 +750,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
               logger.debug('Captured tokenUsage for this message:', capturedTokenUsage);
 
               let tokenUsage = null;
-              if (capturedTokenUsage) {
+              // Check if it's actual token usage data (not a boolean flag)
+              if (capturedTokenUsage && typeof capturedTokenUsage !== 'boolean') {
                 // Process the captured tokenUsage
                 tokenUsage = extractTokenUsage({ tokenUsage: capturedTokenUsage });
                 logger.debug('Extracted from captured tokenUsage:', tokenUsage);
-              } else {
+              } else if (!capturedTokenUsage) {
                 // Fallback to trying to extract from message (might work if not mutated)
                 logger.debug('No captured tokenUsage, trying message object');
                 tokenUsage = extractTokenUsage(message);
@@ -758,7 +765,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
               if (tokenUsage) {
                 logger.debug('Token usage found, reporting to backend');
                 // Get the persistent session ID for reporting
-                const persistentSessionId = (currentSessionRef.current as any)?.persistentSessionId || message.chatId;
+                const persistentSessionId = currentSessionRef.current?.persistentSessionId || message.chatId;
                 logger.debug('Reporting to persistentSessionId:', persistentSessionId);
                 await reportTokenUsage(message.id, persistentSessionId, tokenUsage);
 
@@ -843,7 +850,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   const handleReportTokenUsageImmediately = async (
     messageId: string,
     chatId: string,
-    rawTokenUsage: any
+    rawTokenUsage: Record<string, number>
   ): Promise<void> => {
     logger.debug('=== IMMEDIATE TOKEN USAGE REPORTING ===');
     logger.debug('Message ID:', messageId);
@@ -856,7 +863,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
 
       if (tokenUsage) {
         // Get the persistent session ID for reporting
-        const persistentSessionId = (currentSessionRef.current as any)?.persistentSessionId || chatId;
+        const persistentSessionId = currentSessionRef.current?.persistentSessionId || chatId;
         logger.debug('Reporting to persistentSessionId:', persistentSessionId);
 
         await reportTokenUsage(messageId, persistentSessionId, tokenUsage);
@@ -934,7 +941,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         },
         body: JSON.stringify({ 
           message: messageContent,
-          chatSessionId: (chatSession as any).persistentSessionId || chatSession.id,
+          chatSessionId: chatSession.persistentSessionId || chatSession.id,
           estimatedTokens: estimatedTokensForMessage
         }),
       });
@@ -1007,33 +1014,34 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       // The bot's response will come through the SignalR connection
       // The typing indicator will be cleared when the bot response comes through
       
-    } catch (error: any) {
+    } catch (error: unknown) {
       logger.error('Error sending message:', error);
+      const errorMessage = error instanceof Error ? error.message : String(error);
 
       // Parse the error to detect model-related issues
-      const parsedError = parseModelError(error.message || '');
+      const parsedError = parseModelError(errorMessage);
 
       // Provide more specific error messages based on the error
       if (parsedError.isModelError) {
         // Model configuration error - show specific message with link to settings
         setError(parsedError.userMessage);
         // Don't auto-clear model errors as user needs to take action
-      } else if (error.message?.includes('Failed to fetch')) {
+      } else if (errorMessage.includes('Failed to fetch')) {
         setError('Network error sending message. Please check your connection and try again.');
         setTimeout(() => setError(null), 5000);
-      } else if (error.message?.includes('401')) {
+      } else if (errorMessage.includes('401')) {
         setError('Authentication error sending message. Please refresh the page and try again.');
         setTimeout(() => setError(null), 5000);
-      } else if (error.message?.includes('Insufficient tokens')) {
-        setTokenError(error.message);
+      } else if (errorMessage.includes('Insufficient tokens')) {
+        setTokenError(errorMessage);
         setPaymentModalOpen(true);
         setTimeout(() => setTokenError(null), 5000);
-      } else if (error.message?.includes('500')) {
+      } else if (errorMessage.includes('500')) {
         // Generic 500 error - might be model-related if we can't parse it
         setError('An error occurred with the AI service. If this persists, please check your model configuration in User API Keys settings.');
         setTimeout(() => setError(null), 10000);
       } else {
-        setError(`Failed to send message: ${error.message || 'Unknown error'}`);
+        setError(`Failed to send message: ${errorMessage || 'Unknown error'}`);
         setTimeout(() => setError(null), 5000);
       }
 
@@ -1240,9 +1248,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                           ul: ({children}) => <ul className="list-disc pl-4 mb-2">{children}</ul>,
                           ol: ({children}) => <ol className="list-decimal pl-4 mb-2">{children}</ol>,
                           li: ({children}) => <li className="mb-1">{children}</li>,
-                          code: ({children, ...props}: any) => {
-                            const inline = !('className' in props && typeof props.className === 'string' && props.className.includes('language-'));
-                            return inline 
+                          code: ({children, className}: {children?: React.ReactNode; className?: string}) => {
+                            const inline = !(className && className.includes('language-'));
+                            return inline
                               ? <code className="px-1 py-0.5 rounded bg-gray-100 dark:bg-gray-800 text-sm">{children}</code>
                               : <code className="block p-2 rounded bg-gray-100 dark:bg-gray-800 overflow-x-auto text-sm">{children}</code>;
                           },
@@ -1392,7 +1400,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             <Button 
               color="blue" 
               className="rounded-l-none"
-              onClick={(e: any) => {
+              onClick={(e: React.MouseEvent<HTMLButtonElement>) => {
                 e.preventDefault();
                 logger.debug('Send button clicked', {
                   inputValue,
