@@ -707,5 +707,195 @@ describe('TokenTrackingService', () => {
         );
       });
     });
+
+    describe('insufficient tokens for adjustment (shortfall handling)', () => {
+      it('should record shortfall transaction and flag user when insufficient tokens', async () => {
+        // Arrange - user has only 50 tokens, but needs 200 more (shortfall of 150)
+        const estimatedTokens = 100;
+        const actualTokens = 300; // 200 token undercharge
+        const userAvailableTokens = 50; // Only 50 tokens available
+
+        // Idempotency check - message not yet reconciled
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        const mockUserUpdate = jest.fn();
+        const mockUser = {
+          id: userId,
+          tokenBalance: userAvailableTokens,
+          trialTokensRemaining: 0, // No trial tokens
+          subscriptionStatus: 'active',
+          update: mockUserUpdate,
+        };
+
+        (TokenTransaction.findOne as MockFn).mockResolvedValue({
+          id: 'transaction-id',
+          userId,
+          transactionType: 'consumption',
+          tokens: -estimatedTokens,
+          chatSessionId,
+        } as any);
+
+        (User.findByPk as MockFn).mockResolvedValue(mockUser as any);
+        (TokenTransaction.create as MockFn).mockResolvedValue({} as any);
+        (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
+
+        const actualUsage: ActualTokenUsage = { totalTokens: actualTokens };
+
+        // Act
+        const result = await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          actualUsage
+        );
+
+        // Assert
+        expect(result.adjustmentApplied).toBe(true);
+        expect(result.adjustmentDirection).toBe('debit');
+
+        // Verify shortfall transaction was created (first call should be the shortfall)
+        expect(TokenTransaction.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            userId,
+            transactionType: 'adjustment_shortfall',
+            tokens: -150, // Negative for debt owed
+            description: expect.stringContaining('insufficient balance'),
+            chatSessionId,
+          }),
+          expect.any(Object)
+        );
+
+        // Verify user was flagged as payment_required
+        expect(mockUserUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            subscriptionStatus: 'payment_required',
+            tokenBalance: 0, // All tokens used
+          }),
+          expect.any(Object)
+        );
+      });
+
+      it('should record correct shortfall amount when using both trial and paid tokens', async () => {
+        // Arrange - 30 trial tokens + 20 paid tokens = 50 available, need 200 more (shortfall of 150)
+        const estimatedTokens = 100;
+        const actualTokens = 300; // 200 token undercharge
+
+        (ChatMessage.findByPk as MockFn).mockResolvedValue({
+          id: messageId,
+          tokenUsage: null
+        } as any);
+
+        const mockUserUpdate = jest.fn();
+        const mockUser = {
+          id: userId,
+          tokenBalance: 20, // 20 paid tokens
+          trialTokensRemaining: 30, // 30 trial tokens
+          subscriptionStatus: 'active',
+          update: mockUserUpdate,
+        };
+
+        (TokenTransaction.findOne as MockFn).mockResolvedValue({
+          tokens: -estimatedTokens,
+        } as any);
+
+        (User.findByPk as MockFn).mockResolvedValue(mockUser as any);
+        (TokenTransaction.create as MockFn).mockResolvedValue({} as any);
+        (ChatMessage.update as MockFn).mockResolvedValue([1] as any);
+
+        // Act
+        await tokenTrackingService.reconcileTokenUsage(
+          userId,
+          messageId,
+          chatSessionId,
+          { totalTokens: actualTokens }
+        );
+
+        // Assert - shortfall should be 200 - 50 = 150 tokens
+        expect(TokenTransaction.create).toHaveBeenCalledWith(
+          expect.objectContaining({
+            transactionType: 'adjustment_shortfall',
+            tokens: -150,
+          }),
+          expect.any(Object)
+        );
+
+        // Verify both trial and paid tokens depleted
+        expect(mockUserUpdate).toHaveBeenCalledWith(
+          expect.objectContaining({
+            trialTokensRemaining: 0,
+            tokenBalance: 0,
+            subscriptionStatus: 'payment_required',
+          }),
+          expect.any(Object)
+        );
+      });
+    });
+  });
+
+  describe('consumeTokens', () => {
+    describe('when user has payment_required status', () => {
+      it('should block token consumption and return error', async () => {
+        // Arrange - user has token debt
+        (User.findByPk as MockFn).mockResolvedValue({
+          id: userId,
+          tokenBalance: 100,
+          trialTokensRemaining: 0,
+          subscriptionStatus: 'payment_required', // Flagged for debt
+        } as any);
+
+        // Act
+        const result = await tokenTrackingService.consumeTokens(
+          userId,
+          50,
+          chatSessionId,
+          'Test consumption'
+        );
+
+        // Assert
+        expect(result.success).toBe(false);
+        expect(result.error).toBe('Payment required: please purchase tokens to continue');
+        expect(result.balance).toBe(100);
+        expect(result.trialTokens).toBe(0);
+
+        // Verify transaction was rolled back
+        expect(mockTransaction.rollback).toHaveBeenCalled();
+
+        // Verify no token deduction occurred
+        expect(TokenTransaction.create).not.toHaveBeenCalled();
+      });
+
+      it('should allow consumption when status is not payment_required', async () => {
+        // Arrange - normal user
+        const mockUserUpdate = jest.fn();
+        const mockUser = {
+          id: userId,
+          tokenBalance: 100,
+          trialTokensRemaining: 0,
+          subscriptionStatus: 'active',
+          update: mockUserUpdate,
+        };
+
+        (User.findByPk as MockFn).mockResolvedValue(mockUser as any);
+        (TokenTransaction.create as MockFn).mockResolvedValue({} as any);
+
+        // Act
+        const result = await tokenTrackingService.consumeTokens(
+          userId,
+          50,
+          chatSessionId,
+          'Test consumption'
+        );
+
+        // Assert
+        expect(result.success).toBe(true);
+        expect(result.balance).toBe(50); // 100 - 50
+        expect(mockUserUpdate).toHaveBeenCalled();
+        expect(TokenTransaction.create).toHaveBeenCalled();
+        expect(mockTransaction.commit).toHaveBeenCalled();
+      });
+    });
   });
 });

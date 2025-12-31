@@ -55,14 +55,26 @@ export class TokenTrackingService {
       const user = await User.findByPk(userId, { transaction });
       if (!user) {
         await transaction.rollback();
-        return { 
-          success: false, 
-          balance: 0, 
+        return {
+          success: false,
+          balance: 0,
           trialTokens: 0,
           error: 'User not found'
         };
       }
-      
+
+      // Block users with payment_required status (token debt)
+      if (user.subscriptionStatus === 'payment_required') {
+        await transaction.rollback();
+        logger.warn(`User ${userId} blocked from consuming tokens: payment_required status (token debt)`);
+        return {
+          success: false,
+          balance: user.tokenBalance,
+          trialTokens: user.trialTokensRemaining,
+          error: 'Payment required: please purchase tokens to continue'
+        };
+      }
+
       let tokensConsumed = 0;
       let trialTokensUsed = 0;
       let paidTokensUsed = 0;
@@ -477,21 +489,41 @@ export class TokenTrackingService {
         remainingToDeduct = 0;
       }
 
-      // If user doesn't have enough tokens, deduct what we can
+      // If user doesn't have enough tokens, deduct what we can and record the shortfall
+      let hasShortfall = false;
       if (remainingToDeduct > 0) {
+        hasShortfall = true;
         paidDeduction = user.tokenBalance;
-        logger.warn(
-          `User ${userId} doesn't have enough tokens for adjustment. Needed: ${difference}, Available: ${user.tokenBalance + user.trialTokensRemaining}`
+        const shortfallAmount = remainingToDeduct - user.tokenBalance;
+
+        // Record the shortfall as a debt transaction
+        await TokenTransaction.create({
+          userId,
+          transactionType: 'adjustment_shortfall',
+          tokens: -shortfallAmount,
+          description: `Adjustment shortfall: insufficient balance. Owed: ${shortfallAmount} tokens`,
+          chatSessionId
+        }, { transaction });
+
+        logger.error(
+          `User ${userId} has token debt of ${shortfallAmount}. Account flagged as payment_required.`
         );
       }
 
       newTrialTokensRemaining = user.trialTokensRemaining - trialDeduction;
       newTokenBalance = user.tokenBalance - paidDeduction;
 
-      await user.update({
+      // Update user balance and flag account if there's a shortfall
+      const updateData: { trialTokensRemaining: number; tokenBalance: number; subscriptionStatus?: string } = {
         trialTokensRemaining: newTrialTokensRemaining,
         tokenBalance: newTokenBalance
-      }, { transaction });
+      };
+
+      if (hasShortfall) {
+        updateData.subscriptionStatus = 'payment_required';
+      }
+
+      await user.update(updateData, { transaction });
 
       await TokenTransaction.create({
         userId,

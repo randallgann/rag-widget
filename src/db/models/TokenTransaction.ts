@@ -4,7 +4,7 @@ import sequelize from '../../config/db';
 interface TokenTransactionAttributes {
   id: string;
   userId: string;
-  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment';
+  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall';
   tokens: number;
   description: string | null;
   chatSessionId: string | null;
@@ -17,7 +17,7 @@ interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAt
 class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactionCreationAttributes> implements TokenTransactionAttributes {
   public id!: string;
   public userId!: string;
-  public transactionType!: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment';
+  public transactionType!: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall';
   public tokens!: number;
   public description!: string | null;
   public chatSessionId!: string | null;
@@ -54,7 +54,7 @@ TokenTransaction.init(
       }
     },
     transactionType: {
-      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment'),
+      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall'),
       allowNull: false,
       field: 'transaction_type'
     },
