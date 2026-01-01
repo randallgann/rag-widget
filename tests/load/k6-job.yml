@@ -1,0 +1,70 @@
+# k6 Load Test Job - Runs multiple pods for distributed load testing
+# This bypasses session affinity by generating traffic from multiple source IPs
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: k6-test-script
+data:
+  hpa-validation.js: |
+    import http from 'k6/http';
+    import { check, sleep } from 'k6';
+
+    export const options = {
+      // Shorter test for cluster-based testing
+      stages: [
+        { duration: '30s', target: 20 },   // Ramp up
+        { duration: '2m', target: 20 },    // Sustain - watch HPA
+        { duration: '30s', target: 0 },    // Ramp down
+      ],
+      thresholds: {
+        http_req_duration: ['p(95)<1000'],
+        http_req_failed: ['rate<0.05'],
+      },
+    };
+
+    // Internal cluster URL - no ingress needed
+    const BASE_URL = 'http://api-service:3001';
+
+    export default function () {
+      const res = http.get(`${BASE_URL}/api/health/live`);
+
+      check(res, {
+        'status is 200': (r) => r.status === 200,
+      });
+
+      sleep(0.1);
+    }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6-load-test
+spec:
+  parallelism: 4          # Run 4 k6 pods simultaneously (4 different source IPs)
+  completions: 4          # Each pod runs once
+  backoffLimit: 0         # Don't retry on failure
+  template:
+    metadata:
+      labels:
+        app: k6-load-test
+    spec:
+      restartPolicy: Never
+      containers:
+      - name: k6
+        image: grafana/k6:latest
+        command: ["k6", "run", "/scripts/hpa-validation.js"]
+        volumeMounts:
+        - name: test-script
+          mountPath: /scripts
+        resources:
+          requests:
+            memory: "64Mi"
+            cpu: "100m"
+          limits:
+            memory: "128Mi"
+            cpu: "500m"
+      volumes:
+      - name: test-script
+        configMap:
+          name: k6-test-script
