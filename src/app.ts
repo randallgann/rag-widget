@@ -82,6 +82,7 @@ import libraryRoutes from './api/routes/libraryRoutes';
 import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
 import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 import userApiKeyRoutes from './api/routes/userApiKeyRoutes';
+import healthRoutes from './api/routes/healthRoutes';
 
 
 const app: Application = express();
@@ -231,6 +232,9 @@ app.get('/api/config/chat', (req: Request, res: Response) => {
   
   res.json({ chatApiUrl });
 });
+
+// Health check routes (for Kubernetes probes - no auth required)
+app.use('/api/health', healthRoutes);
 
 // API routes
 app.use('/api/auth', authRoutes);
