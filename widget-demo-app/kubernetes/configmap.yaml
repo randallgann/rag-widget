@@ -1,0 +1,20 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: widget-demo-config
+  labels:
+    app: widget-demo-app
+data:
+  # API URL for the RAG Widget backend
+  # In minikube, this should be the ingress URL
+  VITE_API_URL: "https://rag-widget.local"
+
+  # Widget ID - replace with your actual widget ID
+  VITE_WIDGET_ID: "demo-widget"
+
+  # API Key - replace with your actual API key
+  # For production, consider using a Kubernetes Secret instead
+  VITE_API_KEY: ""
+
+  # Environment indicator
+  ENVIRONMENT: "development"

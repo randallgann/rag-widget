@@ -1,0 +1,38 @@
+# Ingress rule for the Widget Demo App
+# Add this to your existing ingress or apply separately
+#
+# If adding to the main kubernetes/ingress.yml, add this path BEFORE the catch-all / route:
+#
+#   - path: /widget-demo
+#     pathType: Prefix
+#     backend:
+#       service:
+#         name: widget-demo-app
+#         port:
+#           number: 8080
+#
+# This standalone ingress is provided as an alternative:
+
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: widget-demo-ingress
+  annotations:
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/use-regex: "false"
+spec:
+  rules:
+  - host: widget-demo.local
+    http:
+      paths:
+      - path: /
+        pathType: Prefix
+        backend:
+          service:
+            name: widget-demo-app
+            port:
+              number: 8080
+  tls:
+  - hosts:
+    - widget-demo.local
+    secretName: rag-widget-tls-secret  # Reuse existing TLS secret
