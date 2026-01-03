@@ -235,6 +235,61 @@ class WidgetService {
           throw new Error(`Chat API error: ${response.status} - ${errorText}`);
         }
 
+        // Check if response is actually SSE or JSON
+        const contentType = response.headers.get('content-type') || '';
+        const isSSE = contentType.includes('text/event-stream');
+
+        if (!isSSE) {
+          // Chat-copilot returned JSON instead of SSE, handle as non-streaming
+          const data = await response.json();
+
+          // Log response structure for debugging
+          logger.debug('Chat-copilot response structure:', JSON.stringify(data, null, 2).substring(0, 500));
+
+          // Chat-copilot returns response in variables array with key='input'
+          // Format: { value: "...", variables: [{ key: "input", value: "actual answer" }, ...] }
+          let answer = '';
+          if (data.variables && Array.isArray(data.variables)) {
+            const inputVar = data.variables.find((v: { key: string; value: string }) => v.key === 'input');
+            if (inputVar) {
+              answer = inputVar.value;
+            }
+          }
+          // Fallback to other possible fields
+          if (!answer) {
+            answer = data.chatMessage?.content || data.content || data.message || '';
+          }
+
+          // Send the full answer as a single chunk
+          if (answer) {
+            onChunk(answer);
+          }
+
+          // Extract token usage from variables if available
+          let tokenUsage = { promptTokens: 0, completionTokens: 0 };
+          if (data.variables && Array.isArray(data.variables)) {
+            const tokenVar = data.variables.find((v: { key: string; value: string }) => v.key === 'tokenUsage');
+            if (tokenVar) {
+              try {
+                const parsed = JSON.parse(tokenVar.value);
+                tokenUsage = {
+                  promptTokens: parsed.metaPromptTemplate || 0,
+                  completionTokens: parsed.responseCompletion || 0
+                };
+              } catch (_e) {
+                // Ignore parse errors
+              }
+            }
+          }
+
+          return {
+            answer,
+            sources: data.sources || [],
+            usage: tokenUsage
+          };
+        }
+
+        // Handle actual SSE streaming
         const reader = response.body?.getReader();
         const decoder = new TextDecoder();
         let fullAnswer = '';
@@ -287,13 +342,40 @@ class WidgetService {
 
         const data = await response.json();
 
-        return {
-          answer: data.value || data.message || data.content || '',
-          sources: data.sources || [],
-          usage: {
-            promptTokens: data.usage?.promptTokens || 0,
-            completionTokens: data.usage?.completionTokens || 0
+        // Chat-copilot returns response in variables array with key='input'
+        let answer = '';
+        if (data.variables && Array.isArray(data.variables)) {
+          const inputVar = data.variables.find((v: { key: string; value: string }) => v.key === 'input');
+          if (inputVar) {
+            answer = inputVar.value;
           }
+        }
+        // Fallback to other possible fields
+        if (!answer) {
+          answer = data.chatMessage?.content || data.content || data.message || '';
+        }
+
+        // Extract token usage from variables if available
+        let tokenUsage = { promptTokens: 0, completionTokens: 0 };
+        if (data.variables && Array.isArray(data.variables)) {
+          const tokenVar = data.variables.find((v: { key: string; value: string }) => v.key === 'tokenUsage');
+          if (tokenVar) {
+            try {
+              const parsed = JSON.parse(tokenVar.value);
+              tokenUsage = {
+                promptTokens: parsed.metaPromptTemplate || 0,
+                completionTokens: parsed.responseCompletion || 0
+              };
+            } catch (_e) {
+              // Ignore parse errors
+            }
+          }
+        }
+
+        return {
+          answer,
+          sources: data.sources || [],
+          usage: tokenUsage
         };
       }
     } catch (error) {

@@ -149,6 +149,22 @@ The app supports both build-time and runtime configuration:
 
 In Docker, the `docker-entrypoint.sh` script generates `/config.js` from environment variables at container startup, allowing the same image to be used in different environments.
 
+### Widget vs Dashboard Architecture
+
+The widget and dashboard UI use different communication patterns with the chat-copilot service:
+
+| Aspect | Dashboard UI | Widget |
+|--------|--------------|--------|
+| **Message delivery** | HTTP POST (fire-and-forget) | HTTP POST (waits for response) |
+| **Response delivery** | SignalR WebSocket events | HTTP response body |
+| **Response format** | Pre-formatted `message.content` | Raw Semantic Kernel format |
+| **Connection type** | Persistent WebSocket | Stateless HTTP |
+
+**Why this matters:**
+- The dashboard receives responses through SignalR's `ReceiveMessageUpdate` event, which provides `message.content` directly
+- The widget receives the raw HTTP response in Semantic Kernel format: `{ value: "...", variables: [{ key: "input", value: "answer" }] }`
+- The widget service must extract answers from `variables.find(v => v.key === 'input')?.value`
+
 ### Widget Integration
 
 The app imports `ChatWidget` from `@rag-widget/chat-widget` and renders it with the configured credentials:
@@ -187,14 +203,110 @@ import { ChatWidget } from '@rag-widget/chat-widget';
 
 1. Check browser console for errors
 2. Verify API URL is accessible from browser
-3. Ensure CORS is configured on API service
-4. Check API key is valid
+3. Check API key is valid
+
+### Widget bubble not visible (no errors)
+
+**Problem:** The widget component renders without errors but nothing appears on screen.
+
+**Cause:** The widget CSS is extracted to a separate file and must be imported manually.
+
+**Solution:** Import the widget styles in your app:
+```tsx
+import { ChatWidget } from '@rag-widget/chat-widget';
+import '@rag-widget/chat-widget/dist/styles.css';  // Required!
+```
+
+### 403 Forbidden on widget config
+
+**Error:** `Failed to fetch config: 403` or `Widget ID does not match API key`
+
+This occurs when using the widget **name** instead of the widget **UUID**.
+
+**Solution:** Use the widget's UUID, not its human-readable name:
+```env
+# Wrong - using widget name
+VITE_WIDGET_ID="My Widget Name"
+
+# Correct - using widget UUID
+VITE_WIDGET_ID=44cd6e27-ba9a-4e8e-b45d-95d2d0c62f53
+```
+
+To find your widget's UUID, query the database or check the URL in the dashboard when viewing the widget.
+
+### CORS errors
+
+**Error:** `Access to fetch blocked by CORS policy: No 'Access-Control-Allow-Origin' header`
+
+The widget API endpoints (`/api/v1/widget/*`) are designed for cross-origin requests and should allow any origin. If you see CORS errors:
+
+1. **Ensure API service is updated**: The API service must have permissive CORS configured for widget endpoints. This was added in commit [X] - if running an older version, update and redeploy.
+
+2. **Check the endpoint path**: Only `/api/v1/widget/*` endpoints have permissive CORS. Other API endpoints require the origin to be in the allowlist.
+
+3. **Verify preflight requests**: The browser sends an OPTIONS request first. Check that OPTIONS requests return proper CORS headers.
+
+### React version mismatch errors
+
+**Error:** `Cannot read properties of undefined (reading 'recentlyCreatedOwnerStacks')`
+
+This error occurs when the widget package bundles its own React instance instead of using the host application's React.
+
+**Solution:** Ensure the widget's `rollup.config.mjs` externalizes all React modules:
+```javascript
+external: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime']
+```
+
+Then rebuild the widget: `cd ../widget && npm run build`
 
 ### Config not updating in Docker
 
 The `config.js` file is generated at container startup. To change config:
 - Stop and restart the container with new env vars, OR
 - Rebuild the image with new build args
+
+### Docker entrypoint permission errors
+
+**Error:** `exec /docker-entrypoint.sh: no such file or directory` or permission denied
+
+This usually indicates Windows-style line endings (CRLF) in the entrypoint script.
+
+**Solution:**
+```bash
+sed -i 's/\r$//' docker-entrypoint.sh
+```
+
+### 403 Forbidden on /config.js
+
+**Error:** Nginx returns 403 when fetching `/config.js`
+
+The `envsubst` command may create the file with restrictive permissions.
+
+**Solution:** Ensure `docker-entrypoint.sh` includes:
+```bash
+chmod 644 /usr/share/nginx/html/config.js
+```
+
+### Chat response shows "Microsoft.SemanticKernel.KernelArguments"
+
+**Error:** The widget displays `Microsoft.SemanticKernel.KernelArguments` instead of the actual AI response.
+
+**Cause:** The chat-copilot API returns responses in Semantic Kernel's raw format where the actual answer is nested inside a `variables` array, not in a direct `content` field.
+
+**Response format:**
+```json
+{
+  "value": "Microsoft.SemanticKernel.KernelArguments",
+  "variables": [
+    {"key": "input", "value": "The actual AI response here..."},
+    {"key": "tokenUsage", "value": "{...}"}
+  ]
+}
+```
+
+**Solution:** The widget service must extract the answer from `variables.find(v => v.key === 'input')?.value` instead of `data.value` or `data.content`.
+
+**Why this happens:** The dashboard UI uses SignalR for receiving responses, which formats the content before delivery. The widget uses HTTP-only communication and receives the raw Semantic Kernel response format.
 
 ### HTTPS certificate errors in minikube
 
