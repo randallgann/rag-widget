@@ -233,7 +233,9 @@ describe('WidgetService', () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,
         json: async () => ({
-          value: 'AI is artificial intelligence.',
+          variables: [
+            { key: 'input', value: 'AI is artificial intelligence.' }
+          ],
           sources: [],
         }),
       } as Response);
@@ -281,7 +283,7 @@ describe('WidgetService', () => {
 
       mockFetch.mockResolvedValueOnce({
         ok: true,
-        json: async () => ({ value: 'Response' }),
+        json: async () => ({ variables: [{ key: 'input', value: 'Response' }] }),
       } as Response);
 
       await widgetService.executeQuery({

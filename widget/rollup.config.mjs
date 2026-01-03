@@ -39,7 +39,7 @@ export default [
         minimize: true
       })
     ],
-    external: ['react', 'react-dom']
+    external: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime']
   },
   // UMD build for CDN/script tag usage
   {
@@ -51,7 +51,9 @@ export default [
       sourcemap: true,
       globals: {
         react: 'React',
-        'react-dom': 'ReactDOM'
+        'react-dom': 'ReactDOM',
+        'react/jsx-runtime': 'React',
+        'react/jsx-dev-runtime': 'React'
       }
     },
     plugins: [
@@ -67,6 +69,6 @@ export default [
       }),
       terser()
     ],
-    external: ['react', 'react-dom']
+    external: ['react', 'react-dom', 'react/jsx-runtime', 'react/jsx-dev-runtime']
   }
 ];

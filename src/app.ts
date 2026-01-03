@@ -170,6 +170,16 @@ if (process.env.KUBERNETES_SERVICE_HOST) {
   }
 }
 
+// Widget API needs permissive CORS - must be applied BEFORE general CORS middleware
+// This allows the widget to be embedded on any third-party website
+app.use('/api/v1/widget', cors({
+  origin: true, // Allow any origin
+  methods: ['GET', 'POST', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-API-Key'],
+  credentials: false
+}));
+
+// General CORS for all other routes (restrictive)
 app.use(cors({
   origin: allowedOrigins,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
@@ -256,6 +266,7 @@ app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
 
 // Public Widget API (no Auth0 - uses API key authentication)
+// Note: CORS for this route is handled earlier in the middleware chain (before general CORS)
 app.use('/api/v1/widget', publicWidgetRoutes);
 
 // SPA fallback routes
