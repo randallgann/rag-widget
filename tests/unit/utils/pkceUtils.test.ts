@@ -1,3 +1,4 @@
+import { describe, it, expect } from '@jest/globals';
 import { generateCodeVerifier, generateCodeChallenge } from '../../../src/utils/pkceUtils';
 
 describe('PKCE Utilities', () => {
