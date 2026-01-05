@@ -15,6 +15,7 @@ import fs from 'fs';
 import { videoProcStatusSubscriber } from './services/processing/videoProcStatusSubscriber';
 import { transcriptMemoryService } from './services/transcription/transcriptMemoryService';
 import { documentProcessorService } from './services/processing/documentPubSubHandler';
+import { urlContentProcessorService } from './services/processing/urlContentProcessor';
 import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 
@@ -63,6 +64,7 @@ import Folder from './db/models/Folder';
 import Transcript from './db/models/Transcript';
 import ApiKey from './db/models/ApiKey';
 import UserApiKey from './db/models/UserApiKey';
+import UrlSource from './db/models/UrlSource';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -83,6 +85,7 @@ import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
 import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 import userApiKeyRoutes from './api/routes/userApiKeyRoutes';
 import healthRoutes from './api/routes/healthRoutes';
+import urlSourceRoutes from './api/routes/urlSourceRoutes';
 
 
 const app: Application = express();
@@ -263,6 +266,7 @@ app.use('/api/folders', folderRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
+app.use('/api/widgets/:widgetId/urls', urlSourceRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
 
 // Public Widget API (no Auth0 - uses API key authentication)
@@ -292,7 +296,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
@@ -340,6 +344,15 @@ if (process.env.NODE_ENV !== 'test') {
         logger.info('Document processor service started');
       } catch (error) {
         logger.error('Failed to start document processor service:', error);
+        // Continue application execution even if service fails
+      }
+
+      // Start the URL content processor service
+      try {
+        await urlContentProcessorService.start();
+        logger.info('URL content processor service started');
+      } catch (error) {
+        logger.error('Failed to start URL content processor service:', error);
         // Continue application execution even if service fails
       }
 

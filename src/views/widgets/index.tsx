@@ -38,7 +38,8 @@ import {
   ExclamationTriangleIcon,
   CodeBracketIcon,
   PaintBrushIcon,
-  ChatBubbleLeftRightIcon
+  ChatBubbleLeftRightIcon,
+  GlobeAltIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -883,6 +884,13 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
+                        <a
+                          href={`/widgets/${widget.id}`}
+                          className="p-1 hover:bg-gray-100 rounded"
+                          title="Manage URL content"
+                        >
+                          <GlobeAltIcon className="h-4 w-4 text-green-500" />
+                        </a>
                         <button
                           onClick={() => openEmbedModal(widget)}
                           className="p-1 hover:bg-gray-100 rounded"

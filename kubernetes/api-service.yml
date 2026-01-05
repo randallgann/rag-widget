@@ -149,6 +149,23 @@ spec:
             secretKeyRef:
               name: stripe-secret
               key: STRIPE_PUBLISHABLE_KEY
+        # Firecrawl Web Crawling Configuration
+        - name: FIRECRAWL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys-secret
+              key: FIRECRAWL_API_KEY
+        # URL Content Crawling Pub/Sub Configuration
+        - name: URL_PROCESSING_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: URL_PROCESSING_TOPIC
+        - name: URL_PROCESSING_SUBSCRIPTION
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: URL_PROCESSING_SUBSCRIPTION
         resources:
           requests:
             memory: "256Mi"
