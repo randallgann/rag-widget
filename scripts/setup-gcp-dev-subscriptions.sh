@@ -12,6 +12,10 @@
 #   Dev topics: upload-processing-requests-dev
 #   Dev subscriptions: upload-processing-requests-dev-sub
 #
+# URL Content Crawling:
+#   Dev topics: url-processing-requests-dev
+#   Dev subscriptions: url-processing-requests-dev-sub
+#
 # This ensures that messages published in dev ONLY go to dev, and vice versa for production.
 
 set -e  # Exit on any error
@@ -113,7 +117,26 @@ gcloud pubsub subscriptions create upload-processing-requests-dev-sub \
     --labels=environment=dev 2>/dev/null || echo "  Subscription already exists"
 
 echo ""
-echo "Step 4: Verifying setup..."
+echo "Step 4: Creating DEVELOPMENT URL Content Crawling resources..."
+echo "--------------------------------------------------------------"
+
+# Create dev topic for URL content crawling requests
+echo "Creating url-processing-requests-dev topic..."
+gcloud pubsub topics create url-processing-requests-dev \
+    --labels=environment=dev 2>/dev/null || echo "  Topic already exists"
+
+# Create dev subscription for URL processing
+# This is used by the URL content processor to receive URL crawling requests
+echo "Creating url-processing-requests-dev-sub..."
+gcloud pubsub subscriptions create url-processing-requests-dev-sub \
+    --topic=url-processing-requests-dev \
+    --ack-deadline=600 \
+    --message-retention-duration=7d \
+    --expiration-period=never \
+    --labels=environment=dev 2>/dev/null || echo "  Subscription already exists"
+
+echo ""
+echo "Step 5: Verifying setup..."
 echo "--------------------------"
 echo ""
 echo "Development topics:"
@@ -139,6 +162,10 @@ echo ""
 echo "  Document Upload Processing:"
 echo "  DEV Topics:                              PROD Topics:"
 echo "  - upload-processing-requests-dev         - upload-processing-requests"
+echo ""
+echo "  URL Content Crawling:"
+echo "  DEV Topics:                              PROD Topics:"
+echo "  - url-processing-requests-dev            - url-processing-requests"
 echo ""
 echo "Messages published in dev will ONLY be received by dev services."
 echo "Messages published in prod will ONLY be received by prod services."

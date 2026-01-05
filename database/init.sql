@@ -471,3 +471,41 @@ CREATE TABLE IF NOT EXISTS api_key_audit_log (
 
 -- Indexes for api_key_audit_log table
 CREATE INDEX IF NOT EXISTS idx_api_key_audit_user ON api_key_audit_log(user_id, created_at);
+
+-- URL Sources table for web content crawling
+-- Allows users to add URLs to widgets for content extraction and RAG
+CREATE TABLE IF NOT EXISTS url_sources (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    widget_id UUID NOT NULL REFERENCES widgets(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    url VARCHAR(2048) NOT NULL,
+    normalized_url VARCHAR(2048) NOT NULL,
+    title VARCHAR(500),
+    description TEXT,
+    -- Processing status (matches existing pattern)
+    processing_status processing_status_enum DEFAULT 'pending',
+    processing_progress FLOAT DEFAULT 0,
+    processing_stage VARCHAR(100),
+    processing_error TEXT,
+    processing_started_at TIMESTAMP WITH TIME ZONE,
+    processing_completed_at TIMESTAMP WITH TIME ZONE,
+    processing_last_updated TIMESTAMP WITH TIME ZONE,
+    -- Crawl metadata
+    content_hash VARCHAR(64),          -- SHA-256 for change detection
+    page_count INTEGER DEFAULT 0,
+    chunk_count INTEGER DEFAULT 0,
+    character_count INTEGER DEFAULT 0,
+    last_crawled_at TIMESTAMP WITH TIME ZONE,
+    crawl_depth INTEGER DEFAULT 1,     -- 1 = single page
+    -- Timestamps
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- Unique constraint: widget can't have duplicate normalized URLs
+    CONSTRAINT url_sources_widget_url_unique UNIQUE (widget_id, normalized_url)
+);
+
+-- Indexes for url_sources table
+CREATE INDEX IF NOT EXISTS idx_url_sources_widget_id ON url_sources(widget_id);
+CREATE INDEX IF NOT EXISTS idx_url_sources_user_id ON url_sources(user_id);
+CREATE INDEX IF NOT EXISTS idx_url_sources_status ON url_sources(processing_status);
+CREATE INDEX IF NOT EXISTS idx_url_sources_created_at ON url_sources(created_at DESC);

@@ -52,6 +52,10 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
       foreignKey: 'widgetId',
       as: 'apiKeys'
     });
+    Widget.hasMany(models.UrlSource, {
+      foreignKey: 'widgetId',
+      as: 'urlSources'
+    });
   }
 }
 

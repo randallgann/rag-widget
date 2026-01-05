@@ -36,6 +36,13 @@ data:
   DEFAULT_MODEL_TYPE: "fast"  # Use faster model for dev
   USE_WAV_FORMAT: "true"
 
+  # URL Content Crawling configuration for LOCAL DEVELOPMENT (Minikube)
+  # Uses separate -dev suffix topics for isolation from production
+  # IMPORTANT: URL processing uses SEPARATE topic from document upload processing
+  # to prevent message routing conflicts between the two processors
+  URL_PROCESSING_TOPIC: "url-processing-requests-dev"
+  URL_PROCESSING_SUBSCRIPTION: "url-processing-requests-dev-sub"
+
   # Redis configuration for rate limiting
   REDIS_HOST: "redis"
   REDIS_PORT: "6379"

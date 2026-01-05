@@ -840,6 +840,18 @@ const App: React.FC = () => {
                 </React.Suspense>
               );
             }} />
+            <ProtectedRoute exact path="/widgets/:widgetId" component={(props: any) => {
+              const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
+              return (
+                <React.Suspense fallback={<div>Loading widget details...</div>}>
+                  <WidgetDetailPage
+                    {...props}
+                    authenticatedFetch={authenticatedFetch}
+                    user={authState.user}
+                  />
+                </React.Suspense>
+              );
+            }} />
 
             {/* Catch all route - useful for debugging */}
             <Route path="*" render={props => {

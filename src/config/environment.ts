@@ -60,6 +60,9 @@ interface Config {
       videoProcessingStatusSubscription: string;
       videoProcessingResultsTopic: string;
       videoProcessingResultsSubscription: string;
+      // URL content crawling (separate from document upload processing)
+      urlProcessingTopic: string;
+      urlProcessingSubscription: string;
     };
     storage: {
       bucket: string;
@@ -130,6 +133,9 @@ export const config: Config = {
       videoProcessingStatusSubscription: process.env.GCP_PUBSUB_STATUS_SUBSCRIPTION || 'video-processing-progress-sub',
       videoProcessingResultsTopic: process.env.GCP_PUBSUB_RESULTS_TOPIC || 'video-processing-results',
       videoProcessingResultsSubscription: process.env.GCP_PUBSUB_RESULTS_SUBSCRIPTION || 'video-processing-results-sub',
+      // URL content crawling (separate from document upload processing)
+      urlProcessingTopic: process.env.URL_PROCESSING_TOPIC || 'url-processing-requests',
+      urlProcessingSubscription: process.env.URL_PROCESSING_SUBSCRIPTION || 'url-processing-requests-sub',
     },
     storage: {
       bucket: process.env.GCP_STORAGE_BUCKET || 'rag-widget-processed-videos',
