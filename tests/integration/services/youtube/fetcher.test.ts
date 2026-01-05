@@ -1,3 +1,4 @@
+import { describe, it, expect, jest } from '@jest/globals';
 import { validateYouTubeChannel, fetchChannelById, searchForChannel, extractChannelIdentifier } from '../../../../src/services/youtube/fetcher';
 import { config } from '../../../../src/config/environment';
 

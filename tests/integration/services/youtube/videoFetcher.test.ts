@@ -1,3 +1,4 @@
+import { describe, it, expect, beforeAll } from '@jest/globals';
 import {
   fetchChannelVideos,
   fetchVideoDetails,
@@ -157,9 +158,8 @@ describe('YouTube Video Fetcher', () => {
 
   // These tests require a real API key to run
   describe('API integration', () => {
-    // Use a real, public YouTube channel ID for testing
-    // Google Developers is a good choice as it's public and has many videos
-    const testChannelId = 'UC_x5XG1OV2P6uZZ5FSM9Ttw'; // Google Developers channel
+    // Use YouTube's official channel for testing - known to have public videos
+    const testChannelId = 'UCBR8-60-B28hp2BmDPdntcQ'; // YouTube's official channel
 
     it('should fetch videos from a channel and log the response structure', async () => {
       // Only run test if we have an API key
