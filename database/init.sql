@@ -15,6 +15,8 @@ CREATE TYPE user_role_enum AS ENUM ('admin', 'user');
 CREATE TYPE status_enum AS ENUM ('active', 'inactive', 'pending');
 CREATE TYPE processing_status_enum AS ENUM ('pending', 'processing', 'completed', 'failed');
 CREATE TYPE content_type_enum AS ENUM ('youtube', 'upload', 'mixed');
+CREATE TYPE subscription_status_enum AS ENUM ('none', 'active', 'past_due', 'canceled', 'unpaid', 'incomplete', 'paused');
+CREATE TYPE cost_tier_enum AS ENUM ('low', 'medium', 'high');
 
 -- Create basic tables
 CREATE TABLE IF NOT EXISTS users (
@@ -29,10 +31,14 @@ CREATE TABLE IF NOT EXISTS users (
     is_active BOOLEAN DEFAULT TRUE,
     -- Billing fields
     stripe_customer_id VARCHAR(255),
+    stripe_subscription_id VARCHAR(255),
+    subscription_plan_id UUID,  -- FK added after subscription_plans table exists
+    subscription_status VARCHAR(50) DEFAULT 'none',
     token_balance INTEGER NOT NULL DEFAULT 0 CHECK (token_balance >= 0),
-    subscription_status VARCHAR(50) DEFAULT 'trial',
     trial_tokens_remaining INTEGER NOT NULL DEFAULT 10000 CHECK (trial_tokens_remaining >= 0),
-    trial_expires_at TIMESTAMP WITH TIME ZONE DEFAULT (CURRENT_TIMESTAMP + INTERVAL '7 days'),
+    current_period_start TIMESTAMP WITH TIME ZONE,
+    current_period_end TIMESTAMP WITH TIME ZONE,
+    cancel_at_period_end BOOLEAN DEFAULT FALSE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -271,9 +277,26 @@ CREATE TABLE IF NOT EXISTS chat_messages (
 CREATE TABLE IF NOT EXISTS subscription_plans (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     name VARCHAR(100) NOT NULL,
+    description TEXT,
     price_cents INTEGER NOT NULL,
     tokens_included INTEGER NOT NULL,
+    widgets_included INTEGER NOT NULL DEFAULT 3,
     stripe_price_id VARCHAR(255),
+    features JSONB DEFAULT '[]',
+    is_active BOOLEAN DEFAULT TRUE,
+    sort_order INTEGER DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Model pricing table for dynamic token multipliers
+CREATE TABLE IF NOT EXISTS model_pricing (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    model_id VARCHAR(100) NOT NULL UNIQUE,
+    display_name VARCHAR(200),
+    cost_tier cost_tier_enum NOT NULL DEFAULT 'medium',
+    token_multiplier INTEGER NOT NULL DEFAULT 1 CHECK (token_multiplier >= 1),
+    effective_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     is_active BOOLEAN DEFAULT TRUE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
@@ -283,11 +306,14 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
 CREATE TABLE IF NOT EXISTS token_transactions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall')),
+    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal')),
     tokens INTEGER NOT NULL,
     description TEXT,
     chat_session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
     stripe_charge_id VARCHAR(255) UNIQUE,
+    model_id VARCHAR(100),  -- For consumption tracking with multipliers
+    actual_tokens_used INTEGER,  -- Original token count before multiplier
+    multiplier_applied INTEGER,  -- The multiplier that was applied
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -416,18 +442,58 @@ CREATE INDEX IF NOT EXISTS idx_payment_intents_user_id ON payment_intents(user_i
 CREATE INDEX IF NOT EXISTS idx_payment_intents_stripe_id ON payment_intents(stripe_payment_intent_id);
 CREATE INDEX IF NOT EXISTS idx_payment_intents_status ON payment_intents(status);
 
+-- Indexes for model pricing table
+CREATE INDEX IF NOT EXISTS idx_model_pricing_model_id ON model_pricing(model_id);
+CREATE INDEX IF NOT EXISTS idx_model_pricing_active ON model_pricing(is_active);
+CREATE INDEX IF NOT EXISTS idx_model_pricing_cost_tier ON model_pricing(cost_tier);
+
+-- Indexes for subscription-related fields on users
+CREATE INDEX IF NOT EXISTS idx_users_stripe_subscription_id ON users(stripe_subscription_id);
+CREATE INDEX IF NOT EXISTS idx_users_subscription_plan_id ON users(subscription_plan_id);
+
+-- Add foreign key from users to subscription_plans (after both tables exist)
+ALTER TABLE users
+    ADD CONSTRAINT fk_users_subscription_plan
+    FOREIGN KEY (subscription_plan_id)
+    REFERENCES subscription_plans(id)
+    ON DELETE SET NULL;
+
 -- Add sample data for testing (optional, can be removed for production)
 INSERT INTO users (auth0_id, email, name, role) 
 VALUES ('auth0|123456789', 'admin@example.com', 'Admin User', 'admin')
 ON CONFLICT (auth0_id) DO NOTHING;
 
--- Insert default subscription plans
-INSERT INTO subscription_plans (name, price_cents, tokens_included, is_active)
+-- Insert default subscription plans (updated pricing per plan)
+INSERT INTO subscription_plans (name, description, price_cents, tokens_included, widgets_included, features, is_active, sort_order)
 VALUES
-    ('Starter', 1000, 50000, TRUE),
-    ('Pro', 2500, 150000, TRUE),
-    ('Business', 5000, 350000, TRUE)
+    ('Starter', '50,000 tokens/month, 3 widgets, custom branding', 2900, 50000, 3, '["All AI models", "Custom branding", "Email support"]', TRUE, 1),
+    ('Pro', '250,000 tokens/month, 10 widgets, custom domain, API access', 7900, 250000, 10, '["All AI models", "Custom branding", "Custom domain", "API access", "Analytics dashboard", "Priority email support"]', TRUE, 2),
+    ('Business', '1,000,000 tokens/month, 50 widgets, priority support', 19900, 1000000, 50, '["All AI models", "Custom branding", "Custom domain", "API access", "Advanced analytics", "Priority support", "Team management"]', TRUE, 3)
 ON CONFLICT DO NOTHING;
+
+-- Insert model pricing multipliers
+INSERT INTO model_pricing (model_id, display_name, cost_tier, token_multiplier, is_active)
+VALUES
+    -- OpenAI Platform-Provided Models
+    ('openai-gpt35-turbo', 'GPT-3.5 Turbo', 'low', 1, TRUE),
+    ('openai-gpt4o-mini', 'GPT-4o Mini', 'medium', 2, TRUE),
+    ('openai-gpt4o', 'GPT-4o', 'high', 5, TRUE),
+    -- Google BYOK Models
+    ('google-gemini-15-flash', 'Gemini 1.5 Flash', 'medium', 2, TRUE),
+    ('google-gemini-15-pro', 'Gemini 1.5 Pro', 'high', 5, TRUE),
+    -- Anthropic BYOK Models
+    ('anthropic-claude-35-haiku', 'Claude 3.5 Haiku', 'low', 1, TRUE),
+    ('anthropic-claude-35-sonnet', 'Claude 3.5 Sonnet', 'high', 5, TRUE),
+    ('anthropic-claude-35-opus', 'Claude 3.5 Opus', 'high', 5, TRUE),
+    -- xAI BYOK Models
+    ('xai-grok-beta', 'Grok Beta', 'high', 5, TRUE),
+    ('xai-grok-2', 'Grok 2', 'high', 5, TRUE)
+ON CONFLICT (model_id) DO UPDATE SET
+    display_name = EXCLUDED.display_name,
+    cost_tier = EXCLUDED.cost_tier,
+    token_multiplier = EXCLUDED.token_multiplier,
+    is_active = EXCLUDED.is_active,
+    updated_at = CURRENT_TIMESTAMP;
 
 -- ENUM types for user API keys (BYOK - Bring Your Own Key)
 DROP TYPE IF EXISTS ai_provider_enum CASCADE;

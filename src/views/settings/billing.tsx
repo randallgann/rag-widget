@@ -2,12 +2,12 @@ import React, { useState, useEffect } from 'react';
 // Link component not currently used
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
 import { SidebarLayout } from '../../components/sidebar-layout';
-import { 
-  Sidebar, 
-  SidebarHeader, 
-  SidebarBody, 
-  SidebarFooter, 
-  SidebarItem, 
+import {
+  Sidebar,
+  SidebarHeader,
+  SidebarBody,
+  SidebarFooter,
+  SidebarItem,
   SidebarLabel,
   SidebarSection,
   SidebarSpacer
@@ -16,12 +16,11 @@ import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, Dr
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
-// Button import removed - using DropdownButton from dropdown instead
+import { Button } from '../../components/button';
+import { Badge } from '../../components/badge';
 import { TokenBalance } from '../../components/token-balance';
-import { PaymentModal } from '../../components/payment-modal';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
-import { PricingPlans } from '../../components/pricing-plans';
 import { UserProfileResponse } from '../../types/api';
 import {
   ArrowRightStartOnRectangleIcon,
@@ -44,6 +43,29 @@ import {
 interface BillingSettingsProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
+}
+
+interface SubscriptionPlan {
+  id: string;
+  name: string;
+  description: string;
+  priceMonthly: number;
+  tokensIncluded: number;
+  widgetsIncluded: number;
+  features: string[];
+  stripePriceId: string;
+}
+
+interface SubscriptionDetails {
+  hasSubscription: boolean;
+  subscription: {
+    id: string;
+    status: string;
+    planName: string;
+    currentPeriodStart: string;
+    currentPeriodEnd: string;
+    cancelAtPeriodEnd: boolean;
+  } | null;
 }
 
 function AccountDropdownMenu({
@@ -86,16 +108,19 @@ function AccountDropdownMenu({
 
 export default function BillingSettings({ authenticatedFetch, user: initialUser }: BillingSettingsProps) {
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
-  const [isPaymentModalOpen, setIsPaymentModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  
-  // Billing data state - fetched in parent like Dashboard does
+
+  // Billing data state
   const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
-  const [pricingPlans, setPricingPlans] = useState<any[]>([]);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
-  const [selectedPlan, setSelectedPlan] = useState<any>(null);
+
+  // Subscription state
+  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>([]);
+  const [subscriptionDetails, setSubscriptionDetails] = useState<SubscriptionDetails | null>(null);
+  const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
+  const [checkoutMessage, setCheckoutMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -150,18 +175,6 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     }
   };
 
-  const fetchPricingPlans = async () => {
-    try {
-      const response = await authenticatedFetch('/api/billing/plans');
-      if (!response.ok) throw new Error('Failed to fetch pricing plans');
-      const data = await response.json();
-      return data.data;
-    } catch (error) {
-      console.error('Error fetching pricing plans:', error);
-      throw error;
-    }
-  };
-
   const fetchTransactions = async (page = 1, limit = 10) => {
     try {
       const params = new URLSearchParams({
@@ -175,6 +188,100 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     } catch (error) {
       console.error('Error fetching transactions:', error);
       throw error;
+    }
+  };
+
+  const fetchSubscriptionPlans = async () => {
+    try {
+      const response = await authenticatedFetch('/api/billing/plans');
+      if (!response.ok) throw new Error('Failed to fetch subscription plans');
+      const data = await response.json();
+      return data.data?.plans || [];
+    } catch (error) {
+      console.error('Error fetching subscription plans:', error);
+      return [];
+    }
+  };
+
+  const fetchSubscriptionDetails = async () => {
+    try {
+      const response = await authenticatedFetch('/api/billing/subscription');
+      if (!response.ok) throw new Error('Failed to fetch subscription details');
+      const data = await response.json();
+      return data.data;
+    } catch (error) {
+      console.error('Error fetching subscription details:', error);
+      return null;
+    }
+  };
+
+  const handleSubscribe = async (priceId: string, planName: string) => {
+    if (!priceId) {
+      setCheckoutMessage({ type: 'error', text: `No Stripe price ID configured for ${planName}. Please contact support.` });
+      return;
+    }
+
+    setCheckoutLoading(priceId);
+    setCheckoutMessage(null);
+    try {
+      const response = await authenticatedFetch('/api/billing/create-checkout-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ priceId }),
+      });
+
+      const result = await response.json();
+
+      if (result.status === 'success' && result.data.url) {
+        window.location.href = result.data.url;
+      } else {
+        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to create checkout session' });
+      }
+    } catch (err) {
+      setCheckoutMessage({ type: 'error', text: 'Failed to create checkout session' });
+    } finally {
+      setCheckoutLoading(null);
+    }
+  };
+
+  const handleManageSubscription = async () => {
+    try {
+      const response = await authenticatedFetch('/api/billing/create-portal-session', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+      });
+
+      const result = await response.json();
+
+      if (result.status === 'success' && result.data.url) {
+        window.location.href = result.data.url;
+      } else {
+        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to open subscription portal' });
+      }
+    } catch (err) {
+      setCheckoutMessage({ type: 'error', text: 'Failed to open subscription portal' });
+    }
+  };
+
+  const verifyCheckoutSuccess = async (sessionId: string) => {
+    try {
+      const response = await authenticatedFetch(`/api/billing/checkout-success?session_id=${sessionId}`);
+      const result = await response.json();
+
+      if (result.status === 'success') {
+        setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Tokens have been credited to your account.' });
+        // Refresh subscription data
+        const [subDetails, balanceData] = await Promise.all([
+          fetchSubscriptionDetails(),
+          fetchTokenBalance()
+        ]);
+        setSubscriptionDetails(subDetails);
+        setTokenBalance(balanceData.balance || 0);
+      } else {
+        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to verify checkout' });
+      }
+    } catch (err) {
+      setCheckoutMessage({ type: 'error', text: 'Failed to verify checkout session' });
     }
   };
 
@@ -196,19 +303,21 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     const fetchAllBillingData = async () => {
       setLoading(true);
       try {
-        // Fetch all billing data in parallel - like Dashboard does
-        const [balanceData, trialData, plansData, transactionsData] = await Promise.all([
+        // Fetch all billing data in parallel
+        const [balanceData, trialData, transactionsData, subPlans, subDetails] = await Promise.all([
           fetchTokenBalance(),
           fetchTrialStatus(),
-          fetchPricingPlans(),
-          fetchTransactions()
+          fetchTransactions(),
+          fetchSubscriptionPlans(),
+          fetchSubscriptionDetails()
         ]);
 
         // Update state once with all data
         setTokenBalance(balanceData.balance || 0);
         setTrialStatus(trialData);
-        setPricingPlans(plansData || []);
         setTransactions(transactionsData || { transactions: [], pagination: null });
+        setSubscriptionPlans(subPlans || []);
+        setSubscriptionDetails(subDetails);
         setError(null);
       } catch (err: any) {
         console.error('Error loading billing data:', err);
@@ -221,28 +330,19 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     fetchAllBillingData();
   }, [authenticatedFetch]); // authenticatedFetch is stable from App.tsx
 
-  const handleAddTokens = () => {
-    setIsPaymentModalOpen(true);
-  };
+  // Handle checkout success redirect
+  useEffect(() => {
+    const urlParams = new URLSearchParams(window.location.search);
+    const sessionId = urlParams.get('session_id');
 
-  const handleSelectPlan = (plan: any) => {
-    setSelectedPlan(plan);
-    setIsPaymentModalOpen(true);
-  };
-
-  const handlePaymentSuccess = async () => {
-    // Refresh billing data after successful payment
-    try {
-      const [balanceData, transactionsData] = await Promise.all([
-        fetchTokenBalance(),
-        fetchTransactions()
-      ]);
-      setTokenBalance(balanceData.balance || 0);
-      setTransactions(transactionsData || { transactions: [], pagination: null });
-    } catch (error) {
-      console.error('Error refreshing billing data:', error);
+    if (sessionId) {
+      verifyCheckoutSuccess(sessionId);
+      // Clean up URL
+      const url = new URL(window.location.href);
+      url.searchParams.delete('session_id');
+      window.history.replaceState({}, document.title, url.toString());
     }
-  };
+  }, []);
 
   const handleLogout = () => {
     window.location.href = '/api/auth/logout';
@@ -326,12 +426,11 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
-            <TokenBalance 
+            <TokenBalance
               balance={tokenBalance}
               trialTokens={trialStatus?.trialTokensRemaining || 0}
               subscriptionStatus={trialStatus?.subscriptionStatus || 'active'}
-              showAddButton={true} 
-              onAddTokensClick={handleAddTokens}
+              showAddButton={false}
               loading={loading}
               error={error}
               className="mr-4"
@@ -369,32 +468,142 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           </div>
         ) : (
           <>
+            {/* Checkout Success/Error Message */}
+            {checkoutMessage && (
+              <div className={`mb-6 p-4 rounded-lg ${checkoutMessage.type === 'success' ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'}`}>
+                <div className="flex items-center">
+                  {checkoutMessage.type === 'success' ? (
+                    <svg className="w-5 h-5 text-green-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                    </svg>
+                  ) : (
+                    <svg className="w-5 h-5 text-red-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
+                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
+                    </svg>
+                  )}
+                  <p className={checkoutMessage.type === 'success' ? 'text-green-800' : 'text-red-800'}>
+                    {checkoutMessage.text}
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {/* Current Subscription Status */}
+            {subscriptionDetails?.hasSubscription && subscriptionDetails.subscription && (
+              <div className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm">
+                <div className="flex items-center justify-between mb-4">
+                  <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
+                    Current Subscription
+                  </h2>
+                  <Badge color={subscriptionDetails.subscription.status === 'active' ? 'green' : 'yellow'}>
+                    {subscriptionDetails.subscription.status}
+                  </Badge>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
+                  <div>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Plan</p>
+                    <p className="font-medium text-gray-900 dark:text-white">{subscriptionDetails.subscription.planName}</p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Current Period</p>
+                    <p className="font-medium text-gray-900 dark:text-white">
+                      {new Date(subscriptionDetails.subscription.currentPeriodStart).toLocaleDateString()} - {new Date(subscriptionDetails.subscription.currentPeriodEnd).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-sm text-gray-500 dark:text-gray-400">Renews</p>
+                    <p className="font-medium text-gray-900 dark:text-white">
+                      {subscriptionDetails.subscription.cancelAtPeriodEnd ? 'Cancels at period end' : new Date(subscriptionDetails.subscription.currentPeriodEnd).toLocaleDateString()}
+                    </p>
+                  </div>
+                </div>
+                <Button color="zinc" onClick={handleManageSubscription}>
+                  Manage Subscription
+                </Button>
+              </div>
+            )}
+
             {/* Trial Status */}
-            {trialStatus && (
+            {trialStatus && !subscriptionDetails?.hasSubscription && (
               <div className="mb-8">
-                <TrialStatus 
+                <TrialStatus
                   data={trialStatus}
-                  onUpgradeClick={handleAddTokens}
                 />
               </div>
             )}
 
-            {/* Pricing Plans */}
-            <div className="mb-8">
-              <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-4">
-                Available Token Packages
-              </h2>
-              <PricingPlans 
-                plans={pricingPlans}
-                onSelectPlan={handleSelectPlan}
-                selectedPlanId={selectedPlan?.id}
-                currentBalance={tokenBalance}
-              />
-            </div>
+            {/* Subscription Plans */}
+            {!subscriptionDetails?.hasSubscription && subscriptionPlans.length > 0 && (
+              <div className="mb-8">
+                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
+                  Choose a Subscription Plan
+                </h2>
+                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                  Subscribe to get monthly tokens and unlock all features
+                </p>
+                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
+                  {subscriptionPlans.map((plan) => (
+                    <div
+                      key={plan.id}
+                      className={`relative rounded-lg border-2 p-6 transition-all duration-200 ${plan.name === 'Pro' ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800'} shadow-sm hover:shadow-md`}
+                    >
+                      {plan.name === 'Pro' && (
+                        <div className="absolute -top-3 left-1/2 transform -translate-x-1/2">
+                          <Badge color="indigo">Most Popular</Badge>
+                        </div>
+                      )}
+                      <div className="flex flex-col h-full">
+                        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-1">
+                          {plan.name}
+                        </h3>
+                        <p className="text-sm text-gray-500 dark:text-gray-400 mb-4 min-h-[40px]">
+                          {plan.description}
+                        </p>
+                        <div className="mb-4">
+                          <span className="text-3xl font-bold text-gray-900 dark:text-white">
+                            ${plan.priceMonthly}
+                          </span>
+                          <span className="text-gray-500 dark:text-gray-400">/month</span>
+                        </div>
+                        <div className="mb-4 text-sm">
+                          <p className="font-medium text-gray-900 dark:text-white">
+                            {(plan.tokensIncluded / 1000).toFixed(0)}K tokens/month
+                          </p>
+                          <p className="text-gray-500 dark:text-gray-400">
+                            {plan.widgetsIncluded} widgets included
+                          </p>
+                        </div>
+                        <ul className="flex-1 space-y-2 mb-6">
+                          {plan.features.map((feature, idx) => (
+                            <li key={idx} className="flex items-center text-sm text-gray-600 dark:text-gray-300">
+                              <svg className="w-4 h-4 text-green-500 mr-2 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
+                                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
+                              </svg>
+                              {feature}
+                            </li>
+                          ))}
+                        </ul>
+                        <Button
+                          color={plan.name === 'Pro' ? 'indigo' : 'zinc'}
+                          onClick={() => handleSubscribe(plan.stripePriceId, plan.name)}
+                          disabled={checkoutLoading === plan.stripePriceId}
+                          className="w-full"
+                        >
+                          {checkoutLoading === plan.stripePriceId ? 'Redirecting...' : 'Subscribe'}
+                        </Button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <p className="mt-4 text-sm text-gray-500 dark:text-gray-400 text-center">
+                  All plans are billed monthly. Cancel anytime from your subscription settings.
+                </p>
+              </div>
+            )}
 
             {/* Transaction History */}
             <div className="mb-8">
-              <TransactionHistory 
+              <TransactionHistory
                 data={transactions}
                 onPageChange={(page) => {
                   fetchTransactions(page).then(data => {
@@ -405,14 +614,6 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
             </div>
           </>
         )}
-
-        {/* Payment Modal */}
-        <PaymentModal
-          isOpen={isPaymentModalOpen}
-          onClose={() => setIsPaymentModalOpen(false)}
-          onSuccess={handlePaymentSuccess}
-          currentBalance={tokenBalance}
-        />
       </div>
     </SidebarLayout>
   );

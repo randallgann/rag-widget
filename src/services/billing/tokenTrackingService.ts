@@ -1,8 +1,9 @@
 import { Transaction } from 'sequelize';
 import sequelize from '../../config/db';
-import User from '../../db/models/User';
+import User, { SubscriptionStatus } from '../../db/models/User';
 import TokenTransaction from '../../db/models/TokenTransaction';
 import ChatMessage from '../../db/models/ChatMessage';
+import ModelPricing from '../../db/models/ModelPricing';
 import { logger } from '../../config/logger';
 import {
   ActualTokenUsage,
@@ -15,6 +16,12 @@ export interface TokenConsumptionResult {
   balance: number;
   trialTokens: number;
   error?: string;
+}
+
+export interface ModelAwareTokenConsumptionResult extends TokenConsumptionResult {
+  tokensConsumed: number;      // Plan tokens deducted
+  actualTokensUsed: number;    // Original LLM tokens
+  multiplier: number;          // Applied multiplier
 }
 
 export interface TokenBalanceInfo {
@@ -123,9 +130,9 @@ export class TokenTrackingService {
       await this.broadcastBalanceUpdate(userId);
       
       logger.info(`Consumed ${tokens} tokens for user ${userId}. Trial: ${trialTokensUsed}, Paid: ${paidTokensUsed}`);
-      
-      return { 
-        success: true, 
+
+      return {
+        success: true,
         balance: user.tokenBalance - paidTokensUsed,
         trialTokens: user.trialTokensRemaining - trialTokensUsed
       };
@@ -135,7 +142,144 @@ export class TokenTrackingService {
       throw error;
     }
   }
-  
+
+  /**
+   * Get the token multiplier for a specific model
+   */
+  async getModelMultiplier(modelId: string): Promise<number> {
+    try {
+      const modelPricing = await ModelPricing.findOne({
+        where: { modelId, isActive: true }
+      });
+      return modelPricing?.tokenMultiplier || 1;
+    } catch (error: unknown) {
+      logger.error('Error getting model multiplier:', error);
+      return 1; // Default to 1x if error
+    }
+  }
+
+  /**
+   * Consume tokens with model-based multiplier
+   * This method applies the appropriate multiplier based on the model used
+   */
+  async consumeTokensWithMultiplier(
+    userId: string,
+    actualTokensUsed: number,
+    modelId: string,
+    sessionId: string,
+    description?: string
+  ): Promise<ModelAwareTokenConsumptionResult> {
+    const transaction = await sequelize.transaction();
+
+    try {
+      // Get model multiplier
+      const multiplier = await this.getModelMultiplier(modelId);
+
+      // Calculate tokens to consume (with multiplier)
+      const tokensToConsume = Math.ceil(actualTokensUsed * multiplier);
+
+      const user = await User.findByPk(userId, { transaction });
+      if (!user) {
+        await transaction.rollback();
+        return {
+          success: false,
+          balance: 0,
+          trialTokens: 0,
+          tokensConsumed: 0,
+          actualTokensUsed,
+          multiplier,
+          error: 'User not found'
+        };
+      }
+
+      // Block users with payment_required status (token debt)
+      if (user.subscriptionStatus === 'payment_required') {
+        await transaction.rollback();
+        logger.warn(`User ${userId} blocked from consuming tokens: payment_required status (token debt)`);
+        return {
+          success: false,
+          balance: user.tokenBalance,
+          trialTokens: user.trialTokensRemaining,
+          tokensConsumed: 0,
+          actualTokensUsed,
+          multiplier,
+          error: 'Payment required: please purchase tokens to continue'
+        };
+      }
+
+      let tokensConsumed = 0;
+      let trialTokensUsed = 0;
+      let paidTokensUsed = 0;
+
+      // Use trial tokens first
+      if (user.trialTokensRemaining > 0) {
+        trialTokensUsed = Math.min(tokensToConsume, user.trialTokensRemaining);
+        tokensConsumed += trialTokensUsed;
+      }
+
+      // Use paid tokens if needed
+      const remainingNeeded = tokensToConsume - tokensConsumed;
+      if (remainingNeeded > 0) {
+        if (user.tokenBalance >= remainingNeeded) {
+          paidTokensUsed = remainingNeeded;
+          tokensConsumed += paidTokensUsed;
+        } else {
+          await transaction.rollback();
+          return {
+            success: false,
+            balance: user.tokenBalance,
+            trialTokens: user.trialTokensRemaining,
+            tokensConsumed: 0,
+            actualTokensUsed,
+            multiplier,
+            error: 'Insufficient tokens'
+          };
+        }
+      }
+
+      // Update user balances
+      await user.update({
+        trialTokensRemaining: user.trialTokensRemaining - trialTokensUsed,
+        tokenBalance: user.tokenBalance - paidTokensUsed
+      }, { transaction });
+
+      // Record transaction with model info
+      await TokenTransaction.create({
+        userId,
+        transactionType: 'consumption',
+        tokens: -tokensToConsume,
+        chatSessionId: sessionId,
+        description: description || `${modelId} (${multiplier}x): ${actualTokensUsed} actual tokens`,
+        modelId,
+        actualTokensUsed,
+        multiplierApplied: multiplier
+      }, { transaction });
+
+      await transaction.commit();
+
+      // Broadcast balance update via WebSocket
+      await this.broadcastBalanceUpdate(userId);
+
+      logger.info(
+        `Consumed ${tokensToConsume} tokens for user ${userId} (${modelId} @ ${multiplier}x). ` +
+        `Actual: ${actualTokensUsed}, Trial: ${trialTokensUsed}, Paid: ${paidTokensUsed}`
+      );
+
+      return {
+        success: true,
+        balance: user.tokenBalance - paidTokensUsed,
+        trialTokens: user.trialTokensRemaining - trialTokensUsed,
+        tokensConsumed: tokensToConsume,
+        actualTokensUsed,
+        multiplier
+      };
+    } catch (error: unknown) {
+      await transaction.rollback();
+      logger.error('Error consuming tokens with multiplier:', error);
+      throw error;
+    }
+  }
+
   /**
    * Add tokens to a user's account (typically from a purchase)
    */
@@ -236,34 +380,32 @@ export class TokenTrackingService {
   
   /**
    * Initialize trial for a new user
+   * Token-based trial: tokens are valid until consumed (no time expiry)
    */
   async initializeTrial(userId: string): Promise<void> {
     const transaction = await sequelize.transaction();
-    
+    const trialTokens = parseInt(process.env.FREE_TRIAL_TOKENS || '10000', 10);
+
     try {
-      const trialExpiry = new Date();
-      trialExpiry.setDate(trialExpiry.getDate() + 7); // 7-day trial
-      
       await User.update({
-        trialTokensRemaining: 10000,
-        trialExpiresAt: trialExpiry,
-        subscriptionStatus: 'trial'
-      }, { 
+        trialTokensRemaining: trialTokens,
+        subscriptionStatus: 'none' // User is on trial but no subscription
+      }, {
         where: { id: userId },
-        transaction 
+        transaction
       });
-      
+
       // Record the trial grant
       await TokenTransaction.create({
         userId,
         transactionType: 'trial_grant',
-        tokens: 10000,
+        tokens: trialTokens,
         description: 'Free trial tokens granted'
       }, { transaction });
-      
+
       await transaction.commit();
-      
-      logger.info(`Trial initialized for user ${userId}: 10000 tokens, expires ${trialExpiry}`);
+
+      logger.info(`Trial initialized for user ${userId}: ${trialTokens} tokens (no time expiry)`);
     } catch (error: unknown) {
       await transaction.rollback();
       logger.error('Error initializing trial:', error);
@@ -514,7 +656,7 @@ export class TokenTrackingService {
       newTokenBalance = user.tokenBalance - paidDeduction;
 
       // Update user balance and flag account if there's a shortfall
-      const updateData: { trialTokensRemaining: number; tokenBalance: number; subscriptionStatus?: string } = {
+      const updateData: { trialTokensRemaining: number; tokenBalance: number; subscriptionStatus?: SubscriptionStatus } = {
         trialTokensRemaining: newTrialTokensRemaining,
         tokenBalance: newTokenBalance
       };

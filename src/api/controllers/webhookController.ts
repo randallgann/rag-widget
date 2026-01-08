@@ -3,6 +3,10 @@ import Stripe from 'stripe';
 import { logger } from '../../config/logger';
 import Channel from '../../db/models/Channel';
 import PaymentIntent from '../../db/models/PaymentIntent';
+import User from '../../db/models/User';
+import SubscriptionPlan from '../../db/models/SubscriptionPlan';
+import TokenTransaction from '../../db/models/TokenTransaction';
+import sequelize from '../../config/db';
 import { stripeService } from '../../services/billing/stripeService';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
 
@@ -108,24 +112,43 @@ export const handleStripeWebhook = async (req: Request, res: Response): Promise<
       case 'payment_intent.succeeded':
         await handleSuccessfulPayment(event.data.object as Stripe.PaymentIntent);
         break;
-        
+
       case 'payment_intent.payment_failed':
         await handleFailedPayment(event.data.object as Stripe.PaymentIntent);
         break;
-        
+
       case 'payment_intent.canceled':
         await handleCanceledPayment(event.data.object as Stripe.PaymentIntent);
         break;
-        
-      case 'customer.subscription.created':
-      case 'customer.subscription.updated':
-        await handleSubscriptionUpdate(event.data.object as Stripe.Subscription);
+
+      case 'checkout.session.completed':
+        await handleCheckoutCompleted(event.data.object as Stripe.Checkout.Session);
         break;
-        
+
+      case 'customer.subscription.created':
+        await handleSubscriptionCreated(event.data.object as Stripe.Subscription);
+        break;
+
+      case 'customer.subscription.updated':
+        await handleSubscriptionUpdated(event.data.object as Stripe.Subscription);
+        break;
+
+      case 'customer.subscription.deleted':
+        await handleSubscriptionDeleted(event.data.object as Stripe.Subscription);
+        break;
+
+      case 'invoice.paid':
+        await handleInvoicePaid(event.data.object as Stripe.Invoice);
+        break;
+
+      case 'invoice.payment_failed':
+        await handleInvoicePaymentFailed(event.data.object as Stripe.Invoice);
+        break;
+
       default:
         logger.info(`Unhandled event type: ${event.type}`);
     }
-    
+
     return res.json({ received: true });
   } catch (error: any) {
     logger.error('Error processing webhook:', error);
@@ -220,15 +243,325 @@ const handleCanceledPayment = async (paymentIntent: Stripe.PaymentIntent): Promi
 };
 
 /**
- * Handle subscription updates (placeholder for future subscription features)
+ * Handle checkout.session.completed - user completed checkout
  */
-const handleSubscriptionUpdate = async (subscription: Stripe.Subscription): Promise<void> => {
+const handleCheckoutCompleted = async (session: Stripe.Checkout.Session): Promise<void> => {
   try {
-    // Placeholder for subscription handling
-    // This would be implemented when adding subscription features
-    logger.info(`Subscription update received: ${subscription.id}, status: ${subscription.status}`);
+    const userId = session.metadata?.userId;
+    if (!userId) {
+      logger.error('No userId in checkout session metadata:', session.id);
+      return;
+    }
+
+    const user = await User.findByPk(userId);
+    if (!user) {
+      logger.error(`User not found for checkout session: ${session.id}, userId: ${userId}`);
+      return;
+    }
+
+    // Update stripeCustomerId if needed
+    if (session.customer && !user.stripeCustomerId) {
+      const customerId = typeof session.customer === 'string' ? session.customer : session.customer.id;
+      await user.update({ stripeCustomerId: customerId });
+    }
+
+    logger.info(`Checkout completed for user ${userId}, session ${session.id}`);
   } catch (error: any) {
-    logger.error('Error handling subscription update:', error);
+    logger.error('Error handling checkout completed:', error);
+    throw error;
+  }
+};
+
+/**
+ * Handle subscription created - new subscription started
+ */
+const handleSubscriptionCreated = async (subscription: Stripe.Subscription): Promise<void> => {
+  try {
+    const userId = subscription.metadata?.userId;
+    if (!userId) {
+      logger.error('No userId in subscription metadata:', subscription.id);
+      return;
+    }
+
+    const user = await User.findByPk(userId);
+    if (!user) {
+      logger.error(`User not found for subscription: ${subscription.id}, userId: ${userId}`);
+      return;
+    }
+
+    // Get the price ID from the subscription
+    const priceId = subscription.items.data[0]?.price?.id;
+    if (!priceId) {
+      logger.error(`No price ID found in subscription: ${subscription.id}`);
+      return;
+    }
+
+    // Find the plan by stripe price ID
+    const plan = await SubscriptionPlan.findOne({
+      where: { stripePriceId: priceId }
+    });
+
+    if (!plan) {
+      logger.error(`Plan not found for price ID: ${priceId}`);
+      return;
+    }
+
+    // Update user with subscription details in a transaction
+    // Note: Using type assertions for Stripe API v2 compatibility
+    const subData = subscription as any;
+    await sequelize.transaction(async (t) => {
+      // Clear trial tokens, set subscription tokens
+      await user.update({
+        stripeSubscriptionId: subscription.id,
+        subscriptionPlanId: plan.id,
+        subscriptionStatus: 'active',
+        tokenBalance: plan.tokensIncluded,
+        trialTokensRemaining: 0, // Clear trial tokens
+        currentPeriodStart: new Date(subData.current_period_start * 1000),
+        currentPeriodEnd: new Date(subData.current_period_end * 1000),
+        cancelAtPeriodEnd: subData.cancel_at_period_end,
+      }, { transaction: t });
+
+      // Record token transaction
+      await TokenTransaction.create({
+        userId,
+        transactionType: 'subscription_grant',
+        tokens: plan.tokensIncluded,
+        description: `Subscription started: ${plan.name}`,
+      }, { transaction: t });
+    });
+
+    logger.info(`Subscription created for user ${userId}: ${plan.name}, ${plan.tokensIncluded} tokens`);
+  } catch (error: any) {
+    logger.error('Error handling subscription created:', error);
+    throw error;
+  }
+};
+
+/**
+ * Handle subscription updated - plan change, cancellation, etc.
+ */
+const handleSubscriptionUpdated = async (subscription: Stripe.Subscription): Promise<void> => {
+  try {
+    // Find user by subscription ID
+    const user = await User.findOne({
+      where: { stripeSubscriptionId: subscription.id }
+    });
+
+    if (!user) {
+      // Try to find by metadata userId as fallback
+      const userId = subscription.metadata?.userId;
+      if (userId) {
+        const userByMetadata = await User.findByPk(userId);
+        if (userByMetadata) {
+          await handleSubscriptionUpdateForUser(userByMetadata, subscription);
+          return;
+        }
+      }
+      logger.warn(`User not found for subscription update: ${subscription.id}`);
+      return;
+    }
+
+    await handleSubscriptionUpdateForUser(user, subscription);
+  } catch (error: any) {
+    logger.error('Error handling subscription updated:', error);
+    throw error;
+  }
+};
+
+/**
+ * Helper to handle subscription update for a user
+ */
+const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.Subscription): Promise<void> => {
+  // Get the price ID from the subscription
+  const priceId = subscription.items.data[0]?.price?.id;
+
+  // Find the plan by stripe price ID
+  let plan = null;
+  if (priceId) {
+    plan = await SubscriptionPlan.findOne({
+      where: { stripePriceId: priceId }
+    });
+  }
+
+  // Map Stripe status to our status
+  const statusMap: Record<string, string> = {
+    'active': 'active',
+    'past_due': 'past_due',
+    'canceled': 'canceled',
+    'unpaid': 'unpaid',
+    'incomplete': 'incomplete',
+    'incomplete_expired': 'canceled',
+    'trialing': 'active', // We don't use Stripe trials
+    'paused': 'paused',
+  };
+
+  const newStatus = statusMap[subscription.status] || 'none';
+
+  // Check if this is an upgrade (plan changed to higher tier)
+  const isUpgrade = plan && user.subscriptionPlanId && plan.id !== user.subscriptionPlanId;
+
+  // Note: Using type assertions for Stripe API v2 compatibility
+  const subData = subscription as any;
+  await sequelize.transaction(async (t) => {
+    const updateData: Partial<User> = {
+      subscriptionStatus: newStatus as any,
+      currentPeriodStart: new Date(subData.current_period_start * 1000),
+      currentPeriodEnd: new Date(subData.current_period_end * 1000),
+      cancelAtPeriodEnd: subData.cancel_at_period_end,
+    };
+
+    if (plan) {
+      updateData.subscriptionPlanId = plan.id;
+    }
+
+    // Handle upgrade: immediately add token difference
+    if (isUpgrade && plan) {
+      const oldPlan = await SubscriptionPlan.findByPk(user.subscriptionPlanId!);
+      if (oldPlan && plan.tokensIncluded > oldPlan.tokensIncluded) {
+        const tokenDifference = plan.tokensIncluded - oldPlan.tokensIncluded;
+        updateData.tokenBalance = user.tokenBalance + tokenDifference;
+
+        // Record upgrade token grant
+        await TokenTransaction.create({
+          userId: user.id,
+          transactionType: 'subscription_grant',
+          tokens: tokenDifference,
+          description: `Plan upgrade from ${oldPlan.name} to ${plan.name}: +${tokenDifference} tokens`,
+        }, { transaction: t });
+      }
+    }
+
+    await user.update(updateData, { transaction: t });
+  });
+
+  logger.info(`Subscription updated for user ${user.id}: status=${newStatus}, cancelAtPeriodEnd=${subData.cancel_at_period_end}`);
+};
+
+/**
+ * Handle subscription deleted - subscription ended
+ */
+const handleSubscriptionDeleted = async (subscription: Stripe.Subscription): Promise<void> => {
+  try {
+    const user = await User.findOne({
+      where: { stripeSubscriptionId: subscription.id }
+    });
+
+    if (!user) {
+      logger.warn(`User not found for subscription deletion: ${subscription.id}`);
+      return;
+    }
+
+    // Update user status to canceled
+    // Note: We keep their tokens until period end (they already paid for them)
+    await user.update({
+      subscriptionStatus: 'canceled',
+      cancelAtPeriodEnd: false, // Clear this flag since subscription is now gone
+    });
+
+    logger.info(`Subscription deleted for user ${user.id}`);
+  } catch (error: any) {
+    logger.error('Error handling subscription deleted:', error);
+    throw error;
+  }
+};
+
+/**
+ * Handle invoice.paid - payment succeeded (for renewals)
+ */
+const handleInvoicePaid = async (invoice: Stripe.Invoice): Promise<void> => {
+  try {
+    // Use type assertion for Stripe API compatibility
+    const invoiceData = invoice as any;
+
+    // Only process subscription invoices
+    if (!invoiceData.subscription) {
+      return;
+    }
+
+    const subscriptionId = typeof invoiceData.subscription === 'string'
+      ? invoiceData.subscription
+      : invoiceData.subscription.id;
+
+    const user = await User.findOne({
+      where: { stripeSubscriptionId: subscriptionId }
+    });
+
+    if (!user) {
+      logger.warn(`User not found for invoice: ${invoice.id}`);
+      return;
+    }
+
+    // Skip first invoice (handled by subscription.created)
+    if (invoice.billing_reason === 'subscription_create') {
+      logger.info(`Skipping first invoice for user ${user.id} (handled by subscription.created)`);
+      return;
+    }
+
+    // Get the plan
+    const plan = await SubscriptionPlan.findByPk(user.subscriptionPlanId!);
+    if (!plan) {
+      logger.error(`Plan not found for user ${user.id}`);
+      return;
+    }
+
+    // Replenish tokens to plan amount (monthly renewal)
+    await sequelize.transaction(async (t) => {
+      await user.update({
+        tokenBalance: plan.tokensIncluded,
+        subscriptionStatus: 'active',
+      }, { transaction: t });
+
+      await TokenTransaction.create({
+        userId: user.id,
+        transactionType: 'subscription_renewal',
+        tokens: plan.tokensIncluded,
+        description: `Monthly renewal: ${plan.name}`,
+      }, { transaction: t });
+    });
+
+    logger.info(`Invoice paid for user ${user.id}: ${plan.tokensIncluded} tokens replenished`);
+  } catch (error: any) {
+    logger.error('Error handling invoice paid:', error);
+    throw error;
+  }
+};
+
+/**
+ * Handle invoice.payment_failed - payment failed
+ */
+const handleInvoicePaymentFailed = async (invoice: Stripe.Invoice): Promise<void> => {
+  try {
+    // Use type assertion for Stripe API compatibility
+    const invoiceData = invoice as any;
+
+    if (!invoiceData.subscription) {
+      return;
+    }
+
+    const subscriptionId = typeof invoiceData.subscription === 'string'
+      ? invoiceData.subscription
+      : invoiceData.subscription.id;
+
+    const user = await User.findOne({
+      where: { stripeSubscriptionId: subscriptionId }
+    });
+
+    if (!user) {
+      logger.warn(`User not found for failed invoice: ${invoice.id}`);
+      return;
+    }
+
+    // Update status to past_due
+    await user.update({
+      subscriptionStatus: 'past_due',
+    });
+
+    // TODO: Send payment failure notification email
+
+    logger.warn(`Invoice payment failed for user ${user.id}`);
+  } catch (error: any) {
+    logger.error('Error handling invoice payment failed:', error);
     throw error;
   }
 };

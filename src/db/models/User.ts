@@ -1,6 +1,9 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
 
+// Subscription status enum matching database
+export type SubscriptionStatus = 'none' | 'active' | 'past_due' | 'canceled' | 'unpaid' | 'incomplete' | 'paused' | 'payment_required';
+
 interface UserAttributes {
   id: string;
   email: string;
@@ -13,16 +16,20 @@ interface UserAttributes {
   isActive: boolean;
   // Billing fields
   stripeCustomerId: string | null;
+  stripeSubscriptionId: string | null;
+  subscriptionPlanId: string | null;
+  subscriptionStatus: SubscriptionStatus;
   tokenBalance: number;
-  subscriptionStatus: string;
   trialTokensRemaining: number;
-  trialExpiresAt: Date | null;
+  currentPeriodStart: Date | null;
+  currentPeriodEnd: Date | null;
+  cancelAtPeriodEnd: boolean;
   createdAt: Date;
   updatedAt: Date;
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'trialExpiresAt'> {}
+interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd'> {}
 
 class User extends Model<UserAttributes, UserCreationAttributes> implements UserAttributes {
   public id!: string;
@@ -36,10 +43,14 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public isActive!: boolean;
   // Billing fields
   public stripeCustomerId!: string | null;
+  public stripeSubscriptionId!: string | null;
+  public subscriptionPlanId!: string | null;
+  public subscriptionStatus!: SubscriptionStatus;
   public tokenBalance!: number;
-  public subscriptionStatus!: string;
   public trialTokensRemaining!: number;
-  public trialExpiresAt!: Date | null;
+  public currentPeriodStart!: Date | null;
+  public currentPeriodEnd!: Date | null;
+  public cancelAtPeriodEnd!: boolean;
   public createdAt!: Date;
   public updatedAt!: Date;
 
@@ -110,6 +121,21 @@ User.init(
       allowNull: true,
       field: 'stripe_customer_id'
     },
+    stripeSubscriptionId: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      field: 'stripe_subscription_id'
+    },
+    subscriptionPlanId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      field: 'subscription_plan_id'
+    },
+    subscriptionStatus: {
+      type: DataTypes.STRING,
+      defaultValue: 'none',
+      field: 'subscription_status'
+    },
     tokenBalance: {
       type: DataTypes.INTEGER,
       allowNull: false,
@@ -118,11 +144,6 @@ User.init(
       validate: {
         min: 0
       }
-    },
-    subscriptionStatus: {
-      type: DataTypes.STRING,
-      defaultValue: 'trial',
-      field: 'subscription_status'
     },
     trialTokensRemaining: {
       type: DataTypes.INTEGER,
@@ -133,10 +154,21 @@ User.init(
         min: 0
       }
     },
-    trialExpiresAt: {
+    currentPeriodStart: {
       type: DataTypes.DATE,
       allowNull: true,
-      field: 'trial_expires_at'
+      field: 'current_period_start'
+    },
+    currentPeriodEnd: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'current_period_end'
+    },
+    cancelAtPeriodEnd: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+      field: 'cancel_at_period_end'
     },
     createdAt: {
       type: DataTypes.DATE,

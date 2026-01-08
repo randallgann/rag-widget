@@ -12,11 +12,25 @@ const router = express.Router();
 router.get('/config', billingController.getStripeConfig);
 
 /**
- * @route   POST /api/billing/create-payment-intent
- * @desc    Create a Stripe payment intent for token purchase
+ * @route   POST /api/billing/create-checkout-session
+ * @desc    Create a Stripe Checkout session for subscription
  * @access  Private
  */
-router.post('/create-payment-intent', validateAuth0Token, requireAuth, billingController.createPaymentIntent);
+router.post('/create-checkout-session', validateAuth0Token, requireAuth, billingController.createCheckoutSession);
+
+/**
+ * @route   POST /api/billing/create-portal-session
+ * @desc    Create a Stripe Customer Portal session
+ * @access  Private
+ */
+router.post('/create-portal-session', validateAuth0Token, requireAuth, billingController.createPortalSession);
+
+/**
+ * @route   GET /api/billing/subscription
+ * @desc    Get current subscription details for authenticated user
+ * @access  Private
+ */
+router.get('/subscription', validateAuth0Token, requireAuth, billingController.getSubscriptionDetails);
 
 /**
  * @route   GET /api/billing/balance
@@ -33,6 +47,13 @@ router.get('/balance', validateAuth0Token, requireAuth, billingController.getTok
 router.get('/plans', validateAuth0Token, requireAuth, billingController.getSubscriptionPlans);
 
 /**
+ * @route   GET /api/billing/model-pricing
+ * @desc    Get model pricing/multipliers
+ * @access  Public (for pricing display)
+ */
+router.get('/model-pricing', billingController.getModelPricing);
+
+/**
  * @route   GET /api/billing/transactions
  * @desc    Get token transaction history for authenticated user
  * @access  Private
@@ -41,11 +62,11 @@ router.get('/plans', validateAuth0Token, requireAuth, billingController.getSubsc
 router.get('/transactions', validateAuth0Token, requireAuth, billingController.getTransactionHistory);
 
 /**
- * @route   GET /api/billing/payment-intent/:id
- * @desc    Get payment intent status
+ * @route   GET /api/billing/checkout-success
+ * @desc    Handle checkout success - verify session
  * @access  Private
  */
-router.get('/payment-intent/:id', validateAuth0Token, requireAuth, billingController.getPaymentIntentStatus);
+router.get('/checkout-success', validateAuth0Token, requireAuth, billingController.handleCheckoutSuccess);
 
 /**
  * @route   POST /api/billing/initialize-trial

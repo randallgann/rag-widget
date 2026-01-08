@@ -1,42 +1,64 @@
 import Stripe from 'stripe';
 import User from '../../db/models/User';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
-import PaymentIntent from '../../db/models/PaymentIntent';
 import { logger } from '../../config/logger';
+
+// Get allowed price IDs from database - prevents price tampering
+const getAllowedPriceIdsFromDb = async (): Promise<string[]> => {
+  const plans = await SubscriptionPlan.findAll({
+    where: { isActive: true },
+    attributes: ['stripePriceId']
+  });
+  return plans
+    .map(plan => plan.stripePriceId)
+    .filter((id): id is string => Boolean(id));
+};
 
 export class StripeService {
   private stripe: Stripe;
-  
+
   constructor() {
     const secretKey = process.env.STRIPE_SECRET_KEY;
     if (!secretKey) {
       throw new Error('STRIPE_SECRET_KEY environment variable is required');
     }
-    
+
     this.stripe = new Stripe(secretKey, {
       apiVersion: '2025-07-30.basil',
     });
   }
-  
+
   /**
-   * Create a payment intent for token purchase
+   * Validate that a price ID is in the allowed list (from database)
    */
-  async createPaymentIntent(
-    userId: string, 
-    tokenAmount: number
-  ): Promise<{ clientSecret: string; paymentIntentId: string }> {
+  async validatePriceId(priceId: string): Promise<boolean> {
+    const allowedPriceIds = await getAllowedPriceIdsFromDb();
+    return allowedPriceIds.includes(priceId);
+  }
+
+  /**
+   * Create a checkout session for subscription
+   */
+  async createCheckoutSession(
+    userId: string,
+    priceId: string,
+    successUrl: string,
+    cancelUrl: string
+  ): Promise<{ sessionId: string; url: string }> {
     try {
+      // Validate price ID
+      if (!await this.validatePriceId(priceId)) {
+        throw new Error('Invalid price ID');
+      }
+
       const user = await User.findByPk(userId);
       if (!user) {
         throw new Error('User not found');
       }
-      
-      // Calculate price based on token amount
-      const plan = await this.getOptimalPlan(tokenAmount);
-      const amountCents = plan.priceCents;
-      
+
       // Ensure Stripe customer exists
-      if (!user.stripeCustomerId) {
+      let customerId = user.stripeCustomerId;
+      if (!customerId) {
         const customer = await this.stripe.customers.create({
           email: user.email,
           name: user.name,
@@ -45,81 +67,135 @@ export class StripeService {
             user_id: userId
           }
         });
-        
-        await user.update({ stripeCustomerId: customer.id });
+        customerId = customer.id;
+        await user.update({ stripeCustomerId: customerId });
       }
-      
-      const paymentIntent = await this.stripe.paymentIntents.create({
-        amount: amountCents,
-        currency: 'usd',
-        customer: user.stripeCustomerId || undefined,
-        metadata: {
-          user_id: userId,
-          tokens_to_credit: tokenAmount.toString(),
-          plan_name: plan.name
+
+      const session = await this.stripe.checkout.sessions.create({
+        customer: customerId,
+        mode: 'subscription',
+        line_items: [
+          {
+            price: priceId,
+            quantity: 1,
+          },
+        ],
+        success_url: `${successUrl}?session_id={CHECKOUT_SESSION_ID}`,
+        cancel_url: cancelUrl,
+        // No trial_period_days - we use token-based trials
+        subscription_data: {
+          metadata: {
+            userId,
+          },
         },
-        automatic_payment_methods: { enabled: true }
+        metadata: {
+          userId,
+        },
       });
-      
-      // Record payment intent in database
-      await PaymentIntent.create({
-        userId,
-        stripePaymentIntentId: paymentIntent.id,
-        amountCents,
-        tokensToCredit: tokenAmount,
-        status: 'created'
-      });
-      
-      logger.info(`Created payment intent ${paymentIntent.id} for user ${userId}: ${tokenAmount} tokens, $${amountCents/100}`);
-      
+
+      if (!session.url) {
+        throw new Error('Failed to create checkout session URL');
+      }
+
+      logger.info(`Created checkout session ${session.id} for user ${userId}`);
+
       return {
-        clientSecret: paymentIntent.client_secret!,
-        paymentIntentId: paymentIntent.id
+        sessionId: session.id,
+        url: session.url,
       };
     } catch (error: any) {
-      logger.error('Error creating payment intent:', error);
+      logger.error('Error creating checkout session:', error);
       throw error;
     }
   }
-  
+
   /**
-   * Get the optimal subscription plan for a given token amount
+   * Create a customer portal session for subscription management
    */
-  private async getOptimalPlan(tokenAmount: number): Promise<SubscriptionPlan> {
-    const plans = await SubscriptionPlan.findAll({
-      where: { isActive: true },
-      order: [['tokensIncluded', 'ASC']]
-    });
-    
-    if (plans.length === 0) {
-      throw new Error('No active subscription plans found');
-    }
-    
-    // Find the smallest plan that meets or exceeds the token requirement
-    let selectedPlan = plans[plans.length - 1]; // Default to largest plan
-    
-    for (const plan of plans) {
-      if (plan.tokensIncluded >= tokenAmount) {
-        selectedPlan = plan;
-        break;
-      }
-    }
-    
-    return selectedPlan;
-  }
-  
-  /**
-   * Retrieve a payment intent from Stripe
-   */
-  async retrievePaymentIntent(paymentIntentId: string): Promise<Stripe.PaymentIntent> {
+  async createPortalSession(
+    userId: string,
+    returnUrl: string
+  ): Promise<{ url: string }> {
     try {
-      return await this.stripe.paymentIntents.retrieve(paymentIntentId);
+      const user = await User.findByPk(userId);
+      if (!user) {
+        throw new Error('User not found');
+      }
+
+      if (!user.stripeCustomerId) {
+        throw new Error('User does not have a Stripe customer ID');
+      }
+
+      const session = await this.stripe.billingPortal.sessions.create({
+        customer: user.stripeCustomerId,
+        return_url: returnUrl,
+      });
+
+      logger.info(`Created portal session for user ${userId}`);
+
+      return {
+        url: session.url,
+      };
     } catch (error: any) {
-      logger.error('Error retrieving payment intent:', error);
+      logger.error('Error creating portal session:', error);
       throw error;
     }
   }
-  
+
+  /**
+   * Retrieve a subscription from Stripe
+   */
+  async retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    try {
+      return await this.stripe.subscriptions.retrieve(subscriptionId);
+    } catch (error: any) {
+      logger.error('Error retrieving subscription:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Cancel a subscription at period end
+   */
+  async cancelSubscriptionAtPeriodEnd(subscriptionId: string): Promise<Stripe.Subscription> {
+    try {
+      return await this.stripe.subscriptions.update(subscriptionId, {
+        cancel_at_period_end: true,
+      });
+    } catch (error: any) {
+      logger.error('Error canceling subscription:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Reactivate a canceled subscription (undo cancel_at_period_end)
+   */
+  async reactivateSubscription(subscriptionId: string): Promise<Stripe.Subscription> {
+    try {
+      return await this.stripe.subscriptions.update(subscriptionId, {
+        cancel_at_period_end: false,
+      });
+    } catch (error: any) {
+      logger.error('Error reactivating subscription:', error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get checkout session details
+   */
+  async retrieveCheckoutSession(sessionId: string): Promise<Stripe.Checkout.Session> {
+    try {
+      return await this.stripe.checkout.sessions.retrieve(sessionId, {
+        expand: ['subscription'],
+      });
+    } catch (error: any) {
+      logger.error('Error retrieving checkout session:', error);
+      throw error;
+    }
+  }
+
   /**
    * Create a Stripe customer for a user
    */

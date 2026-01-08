@@ -4,59 +4,9 @@ import { stripeService } from '../../services/billing/stripeService';
 import { tokenTrackingService, InsufficientTokensError } from '../../services/billing/tokenTrackingService';
 import { userService } from '../../services/userService';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
-import PaymentIntent from '../../db/models/PaymentIntent';
 import TokenTransaction from '../../db/models/TokenTransaction';
 import User from '../../db/models/User';
-
-/**
- * Create a payment intent for token purchase
- * @route POST /api/billing/create-payment-intent
- */
-export const createPaymentIntent = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth0Id = (req as any).user?.userId;
-    if (!auth0Id) {
-      return res.status(401).json({
-        status: 'error',
-        message: 'User authentication required'
-      });
-    }
-
-    // Get user from our database
-    const user = await userService.getUserByAuth0Id(auth0Id);
-    if (!user) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'User not found'
-      });
-    }
-    const userId = user.id;
-
-    const { tokens } = req.body;
-    
-    if (!tokens || tokens <= 0) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Valid token amount is required'
-      });
-    }
-
-    const result = await stripeService.createPaymentIntent(userId, tokens);
-    
-    logger.info(`Payment intent created for user ${userId}: ${tokens} tokens`);
-    
-    return res.status(200).json({
-      status: 'success',
-      data: {
-        clientSecret: result.clientSecret,
-        paymentIntentId: result.paymentIntentId
-      }
-    });
-  } catch (error: any) {
-    logger.error('Error creating payment intent:', error);
-    next(error);
-  }
-};
+import ModelPricing from '../../db/models/ModelPricing';
 
 /**
  * Get current token balance for authenticated user
@@ -109,24 +59,27 @@ export const getSubscriptionPlans = async (req: Request, res: Response, next: Ne
   try {
     const plans = await SubscriptionPlan.findAll({
       where: { isActive: true },
-      order: [['priceCents', 'ASC']],
-      attributes: ['id', 'name', 'priceCents', 'tokensIncluded']
+      order: [['sortOrder', 'ASC'], ['priceCents', 'ASC']],
+      attributes: ['id', 'name', 'description', 'priceCents', 'tokensIncluded', 'widgetsIncluded', 'features', 'stripePriceId', 'sortOrder']
     });
 
-    // Calculate price per token for each plan
-    const plansWithMetrics = plans.map(plan => ({
+    // Format plans for subscription display
+    const subscriptionPlans = plans.map(plan => ({
       id: plan.id,
       name: plan.name,
-      price: plan.priceCents / 100, // Convert to dollars
-      priceCents: plan.priceCents,
-      tokens: plan.tokensIncluded,
-      pricePerToken: plan.priceCents / plan.tokensIncluded / 100, // Price per token in dollars
-      savings: plan.name === 'Pro' ? 15 : plan.name === 'Business' ? 30 : 0
+      description: plan.description || '',
+      priceMonthly: plan.priceCents / 100, // Convert to dollars
+      tokensIncluded: plan.tokensIncluded,
+      widgetsIncluded: plan.widgetsIncluded || 1,
+      features: plan.features || [],
+      stripePriceId: plan.stripePriceId || ''
     }));
 
     return res.status(200).json({
       status: 'success',
-      data: plansWithMetrics
+      data: {
+        plans: subscriptionPlans
+      }
     });
   } catch (error: any) {
     logger.error('Error getting subscription plans:', error);
@@ -193,57 +146,6 @@ export const getTransactionHistory = async (req: Request, res: Response, next: N
 };
 
 /**
- * Get payment intent status
- * @route GET /api/billing/payment-intent/:id
- */
-export const getPaymentIntentStatus = async (req: Request, res: Response, next: NextFunction) => {
-  try {
-    const auth0Id = (req as any).user?.userId;
-    if (!auth0Id) {
-      return res.status(401).json({
-        status: 'error',
-        message: 'User authentication required'
-      });
-    }
-
-    // Get user from our database
-    const user = await userService.getUserByAuth0Id(auth0Id);
-    if (!user) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'User not found'
-      });
-    }
-    const userId = user.id;
-
-    const { id } = req.params;
-    
-    const paymentIntent = await PaymentIntent.findOne({
-      where: { 
-        stripePaymentIntentId: id,
-        userId 
-      },
-      attributes: ['id', 'stripePaymentIntentId', 'amountCents', 'tokensToCredit', 'status', 'createdAt', 'completedAt']
-    });
-
-    if (!paymentIntent) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'Payment intent not found'
-      });
-    }
-
-    return res.status(200).json({
-      status: 'success',
-      data: paymentIntent
-    });
-  } catch (error: any) {
-    logger.error('Error getting payment intent status:', error);
-    next(error);
-  }
-};
-
-/**
  * Get Stripe configuration for frontend
  * @route GET /api/billing/config
  */
@@ -300,10 +202,19 @@ export const initializeTrial = async (req: Request, res: Response, next: NextFun
       });
     }
 
-    if (userRecord.subscriptionStatus !== 'trial' || userRecord.trialTokensRemaining <= 0) {
+    // Check if user already has an active subscription (can't initialize trial)
+    if (userRecord.subscriptionStatus === 'active') {
       return res.status(400).json({
         status: 'error',
-        message: 'Trial already used or not available'
+        message: 'You already have an active subscription'
+      });
+    }
+
+    // Check if user already received trial tokens
+    if (userRecord.trialTokensRemaining > 0) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Trial already initialized'
       });
     }
 
@@ -349,7 +260,7 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
     const userId = user.id;
 
     const userRecord = await User.findByPk(userId, {
-      attributes: ['subscriptionStatus', 'trialTokensRemaining', 'trialExpiresAt', 'tokenBalance']
+      attributes: ['subscriptionStatus', 'trialTokensRemaining', 'tokenBalance']
     });
 
     if (!userRecord) {
@@ -359,32 +270,25 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
       });
     }
 
-    const now = new Date();
-    let isTrialActive = false;
-    let daysRemaining = 0;
-    let reason = '';
+    // Token-based trial: active if tokens remain, no time expiry
+    const hasTrialTokens = userRecord.trialTokensRemaining > 0;
+    const hasSubscription = userRecord.subscriptionStatus === 'active';
+    let status = '';
 
-    if (userRecord.subscriptionStatus === 'trial' && userRecord.trialExpiresAt) {
-      if (now < userRecord.trialExpiresAt && userRecord.trialTokensRemaining > 0) {
-        isTrialActive = true;
-        daysRemaining = Math.ceil((userRecord.trialExpiresAt.getTime() - now.getTime()) / (1000 * 60 * 60 * 24));
-      } else if (now >= userRecord.trialExpiresAt) {
-        reason = 'expired';
-      } else if (userRecord.trialTokensRemaining <= 0) {
-        reason = 'tokens_exhausted';
-      }
+    if (hasSubscription) {
+      status = 'subscribed';
+    } else if (hasTrialTokens) {
+      status = 'trial_active';
     } else {
-      reason = 'not_in_trial';
+      status = 'trial_exhausted';
     }
 
     return res.status(200).json({
       status: 'success',
       data: {
-        isTrialActive,
+        isTrialActive: hasTrialTokens && !hasSubscription,
         trialTokensRemaining: userRecord.trialTokensRemaining,
-        trialExpiresAt: userRecord.trialExpiresAt,
-        daysRemaining,
-        reason,
+        status,
         subscriptionStatus: userRecord.subscriptionStatus,
         tokenBalance: userRecord.tokenBalance
       }
@@ -539,6 +443,281 @@ export const processChatMessage = async (req: Request, res: Response, next: Next
     }
   } catch (error: any) {
     logger.error('Error processing chat message:', error);
+    next(error);
+  }
+};
+
+/**
+ * Create a checkout session for subscription
+ * @route POST /api/billing/create-checkout-session
+ */
+export const createCheckoutSession = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
+      return res.status(401).json({
+        status: 'error',
+        message: 'User authentication required'
+      });
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+
+    const { priceId } = req.body;
+
+    if (!priceId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Price ID is required'
+      });
+    }
+
+    // Validate price ID
+    if (!await stripeService.validatePriceId(priceId)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid price ID'
+      });
+    }
+
+    // Get success/cancel URLs from environment or request
+    const baseUrl = process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const successUrl = `${baseUrl}/settings/billing`;
+    const cancelUrl = `${baseUrl}/settings/billing`;
+
+    const result = await stripeService.createCheckoutSession(
+      user.id,
+      priceId,
+      successUrl,
+      cancelUrl
+    );
+
+    logger.info(`Checkout session created for user ${user.id}: ${result.sessionId}`);
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        sessionId: result.sessionId,
+        url: result.url
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error creating checkout session:', error);
+    next(error);
+  }
+};
+
+/**
+ * Create a customer portal session
+ * @route POST /api/billing/create-portal-session
+ */
+export const createPortalSession = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
+      return res.status(401).json({
+        status: 'error',
+        message: 'User authentication required'
+      });
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+
+    if (!user.stripeCustomerId) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'No billing account found. Please subscribe to a plan first.'
+      });
+    }
+
+    // Get return URL from environment or request
+    const baseUrl = process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
+    const returnUrl = `${baseUrl}/settings/billing`;
+
+    const result = await stripeService.createPortalSession(user.id, returnUrl);
+
+    logger.info(`Portal session created for user ${user.id}`);
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        url: result.url
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error creating portal session:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get current subscription details
+ * @route GET /api/billing/subscription
+ */
+export const getSubscriptionDetails = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
+      return res.status(401).json({
+        status: 'error',
+        message: 'User authentication required'
+      });
+    }
+
+    // Get user from our database
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
+      });
+    }
+
+    const userRecord = await User.findByPk(user.id, {
+      attributes: [
+        'subscriptionStatus',
+        'subscriptionPlanId',
+        'tokenBalance',
+        'trialTokensRemaining',
+        'currentPeriodStart',
+        'currentPeriodEnd',
+        'cancelAtPeriodEnd'
+      ]
+    });
+
+    if (!userRecord) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User record not found'
+      });
+    }
+
+    // Get plan details if subscribed
+    let plan = null;
+    if (userRecord.subscriptionPlanId) {
+      const planRecord = await SubscriptionPlan.findByPk(userRecord.subscriptionPlanId);
+      if (planRecord) {
+        plan = {
+          id: planRecord.id,
+          name: planRecord.name,
+          description: planRecord.description,
+          priceMonthly: planRecord.priceCents / 100,
+          tokensIncluded: planRecord.tokensIncluded,
+          widgetsIncluded: planRecord.widgetsIncluded,
+          features: planRecord.features
+        };
+      }
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        status: userRecord.subscriptionStatus,
+        plan,
+        tokenBalance: userRecord.tokenBalance,
+        trialTokensRemaining: userRecord.trialTokensRemaining,
+        currentPeriodEnd: userRecord.currentPeriodEnd,
+        cancelAtPeriodEnd: userRecord.cancelAtPeriodEnd
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error getting subscription details:', error);
+    next(error);
+  }
+};
+
+/**
+ * Get model pricing/multipliers
+ * @route GET /api/billing/model-pricing
+ */
+export const getModelPricing = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const models = await ModelPricing.findAll({
+      where: { isActive: true },
+      order: [['costTier', 'ASC'], ['displayName', 'ASC']],
+      attributes: ['modelId', 'displayName', 'costTier', 'tokenMultiplier']
+    });
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        models: models.map(m => ({
+          modelId: m.modelId,
+          displayName: m.displayName,
+          costTier: m.costTier,
+          tokenMultiplier: m.tokenMultiplier
+        }))
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error getting model pricing:', error);
+    next(error);
+  }
+};
+
+/**
+ * Handle checkout success - verify session and show confirmation
+ * @route GET /api/billing/checkout-success
+ */
+export const handleCheckoutSuccess = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
+      return res.status(401).json({
+        status: 'error',
+        message: 'User authentication required'
+      });
+    }
+
+    const { session_id } = req.query;
+
+    if (!session_id || typeof session_id !== 'string') {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Session ID is required'
+      });
+    }
+
+    // Retrieve the checkout session from Stripe
+    const session = await stripeService.retrieveCheckoutSession(session_id);
+
+    // Verify the session belongs to this user
+    if (session.metadata?.userId) {
+      const user = await userService.getUserByAuth0Id(auth0Id);
+      if (user && session.metadata.userId !== user.id) {
+        return res.status(403).json({
+          status: 'error',
+          message: 'Session does not belong to this user'
+        });
+      }
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        status: session.status,
+        subscriptionId: typeof session.subscription === 'string'
+          ? session.subscription
+          : session.subscription?.id,
+        customerEmail: session.customer_details?.email
+      }
+    });
+  } catch (error: any) {
+    logger.error('Error handling checkout success:', error);
     next(error);
   }
 };

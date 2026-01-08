@@ -494,8 +494,7 @@ export const getUserProfile = async (req: Request, res: Response, next: NextFunc
       stripeCustomerId: userProfile.stripeCustomerId,
       tokenBalance: userProfile.tokenBalance,
       subscriptionStatus: userProfile.subscriptionStatus,
-      trialTokensRemaining: userProfile.trialTokensRemaining,
-      trialExpiresAt: userProfile.trialExpiresAt
+      trialTokensRemaining: userProfile.trialTokensRemaining
     };
 
     // Log the profile structure for debugging

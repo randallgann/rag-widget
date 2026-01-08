@@ -17,7 +17,7 @@ import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../component
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
-import { Text, Strong } from '../../components/text';
+import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { UrlManager } from './components/UrlManager';
