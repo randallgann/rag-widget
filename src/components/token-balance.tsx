@@ -28,7 +28,7 @@ export function TokenBalance({
   subscriptionStatus = 'active',
   onLowBalance,
   onAddTokensClick,
-  showAddButton = true,
+  showAddButton = false,
   loading = false,
   error = null
 }: TokenBalanceProps) {

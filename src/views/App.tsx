@@ -778,10 +778,10 @@ const App: React.FC = () => {
               const UploadPage = React.lazy(() => import('./upload'));
               return (
                 <React.Suspense fallback={<div>Loading upload page...</div>}>
-                  <UploadPage 
-                    {...props} 
-                    authenticatedFetch={authenticatedFetch} 
-                    user={authState.user} 
+                  <UploadPage
+                    {...props}
+                    authenticatedFetch={authenticatedFetch}
+                    user={authState.user}
                   />
                 </React.Suspense>
               );

@@ -1,27 +1,35 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
 
+type TransactionType = 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall' | 'subscription_grant' | 'subscription_renewal';
+
 interface TokenTransactionAttributes {
   id: string;
   userId: string;
-  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall';
+  transactionType: TransactionType;
   tokens: number;
   description: string | null;
   chatSessionId: string | null;
   stripeChargeId: string | null;
+  modelId: string | null;
+  actualTokensUsed: number | null;
+  multiplierApplied: number | null;
   createdAt: Date;
 }
 
-interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId'> {}
+interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied'> {}
 
 class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactionCreationAttributes> implements TokenTransactionAttributes {
   public id!: string;
   public userId!: string;
-  public transactionType!: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall';
+  public transactionType!: TransactionType;
   public tokens!: number;
   public description!: string | null;
   public chatSessionId!: string | null;
   public stripeChargeId!: string | null;
+  public modelId!: string | null;
+  public actualTokensUsed!: number | null;
+  public multiplierApplied!: number | null;
   public createdAt!: Date;
 
   // Define associations
@@ -54,7 +62,7 @@ TokenTransaction.init(
       }
     },
     transactionType: {
-      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall'),
+      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal'),
       allowNull: false,
       field: 'transaction_type'
     },
@@ -80,6 +88,21 @@ TokenTransaction.init(
       allowNull: true,
       unique: true,
       field: 'stripe_charge_id'
+    },
+    modelId: {
+      type: DataTypes.STRING(100),
+      allowNull: true,
+      field: 'model_id'
+    },
+    actualTokensUsed: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      field: 'actual_tokens_used'
+    },
+    multiplierApplied: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      field: 'multiplier_applied'
     },
     createdAt: {
       type: DataTypes.DATE,

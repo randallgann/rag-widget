@@ -30,7 +30,6 @@ import { Heading } from '../../components/heading';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
 import { TokenBalance } from '../../components/token-balance';
-import { PaymentModal } from '../../components/payment-modal';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
@@ -170,8 +169,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Chat messages state
   const [messages, setMessages] = useState<Message[]>([]);
   
-  // Token and payment state
-  const [paymentModalOpen, setPaymentModalOpen] = useState(false);
+  // Token state
   const [tokenError, setTokenError] = useState<string | null>(null);
 
   // Ref to avoid stale closure in cleanup
@@ -950,9 +948,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         const billingError = await billingResponse.json();
         
         if (billingResponse.status === 402) {
-          // Insufficient tokens - show payment modal
-          setTokenError(billingError.message || 'Insufficient tokens to send message');
-          setPaymentModalOpen(true);
+          // Insufficient tokens - show error and redirect to billing
+          setTokenError(billingError.message || 'Insufficient tokens to send message. Please subscribe to continue.');
           return;
         } else {
           throw new Error(billingError.message || 'Failed to process token consumption');
@@ -1034,8 +1031,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         setTimeout(() => setError(null), 5000);
       } else if (errorMessage.includes('Insufficient tokens')) {
         setTokenError(errorMessage);
-        setPaymentModalOpen(true);
-        setTimeout(() => setTokenError(null), 5000);
+        setTimeout(() => setTokenError(null), 10000);
       } else if (errorMessage.includes('500')) {
         // Generic 500 error - might be model-related if we can't parse it
         setError('An error occurred with the AI service. If this persists, please check your model configuration in User API Keys settings.');
@@ -1185,10 +1181,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           </NavbarSection>
           <NavbarSpacer />
           <NavbarSection>
-            <TokenBalance 
+            <TokenBalance
               className="mr-4"
-              onAddTokensClick={() => setPaymentModalOpen(true)}
-              showAddButton={true}
+              showAddButton={false}
             />
             <Dropdown>
               <DropdownButton as={NavbarItem}>
@@ -1357,12 +1352,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           {tokenError && (
             <div className="mb-2 p-3 bg-red-50 border border-red-200 rounded-lg text-center">
               <div className="text-red-700 font-medium mb-2">{tokenError}</div>
-              <button
-                onClick={() => setPaymentModalOpen(true)}
+              <a
+                href="/settings/billing"
                 className="text-red-600 hover:text-red-800 underline text-sm"
               >
-                Add tokens to continue
-              </button>
+                Subscribe to continue
+              </a>
             </div>
           )}
           
@@ -1450,21 +1445,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           </div>
         </div>
       </div>
-      
-      {/* Payment Modal */}
-      <PaymentModal
-        isOpen={paymentModalOpen}
-        onClose={() => {
-          setPaymentModalOpen(false);
-          setTokenError(null);
-        }}
-        onSuccess={() => {
-          setPaymentModalOpen(false);
-          setTokenError(null);
-          // Refresh token balance will happen automatically via the TokenBalance component
-        }}
-        suggestedTokens={Math.max(50000, estimatedTokens * 10)} // Suggest enough tokens for multiple messages
-      />
     </SidebarLayout>
   );
 };

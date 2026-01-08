@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 
 // Create mock functions that can be used in mocks
 const mockFn = () => jest.fn();
-const mockFnReturnThis = () => jest.fn().mockReturnThis();
+const _mockFnReturnThis = () => jest.fn().mockReturnThis();
 
 // Mock all dependencies BEFORE importing the controller
 jest.mock('@/config/db', () => ({

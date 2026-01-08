@@ -37,6 +37,13 @@ jest.mock('../../../../src/db/models/ChatMessage', () => ({
   },
 }));
 
+jest.mock('../../../../src/db/models/ModelPricing', () => ({
+  __esModule: true,
+  default: {
+    findOne: jest.fn(),
+  },
+}));
+
 jest.mock('../../../../src/config/logger', () => ({
   __esModule: true,
   logger: {
