@@ -1,6 +1,7 @@
 import { config } from '../../config/environment';
 import Channel from '../../db/models/Channel';
 import Folder from '../../db/models/Folder';
+import Widget from '../../db/models/Widget';
 import { tokenService } from '../auth/tokenService';
 import { createLogger } from '../../utils/logger';
 
@@ -440,12 +441,12 @@ class KernelService {
       logger.debug(`Maximum retry count (${this.maxRetries}) reached for channel ${channel.id}`);
       return;
     }
-    
+
     // Calculate exponential backoff delay
     const delay = this.initialRetryDelay * Math.pow(2, channel.retryCount);
-    
+
     logger.debug(`Scheduling retry #${channel.retryCount + 1} for channel ${channel.id} in ${delay}ms`);
-    
+
     // Schedule retry
     setTimeout(async () => {
       try {
@@ -461,12 +462,387 @@ class KernelService {
             // The createKernel method will try to get a token again
           }
         }
-        
+
         await this.createKernel(channel, token);
       } catch (error) {
         logger.error(`Retry #${channel.retryCount} failed for channel ${channel.id}:`, error);
       }
     }, delay);
+  }
+
+  // ============================================================================
+  // WIDGET-CENTRIC KERNEL METHODS
+  // These methods allow widgets to own their own kernels independently of channels
+  // ============================================================================
+
+  /**
+   * Get the context ID for a widget (used in Qdrant collection naming)
+   * New pattern: Use widget.slug if available, otherwise widget.id
+   * @param widget The widget
+   * @returns The context ID string
+   */
+  getWidgetContextId(widget: Widget): string {
+    return widget.slug || widget.id;
+  }
+
+  /**
+   * Get the Qdrant collection name prefix for a widget
+   * Uses widget.slug if available, otherwise widget.id
+   * @param widget The widget
+   * @returns The collection name prefix (without -default or -memory suffix)
+   */
+  getWidgetCollectionNamePrefix(widget: Widget): string {
+    const userId = widget.userId;
+    if (!userId) {
+      throw new Error(`Widget ${widget.id} does not have a userId set`);
+    }
+    const contextId = this.getWidgetContextId(widget);
+    logger.debug(`Using widget context "${contextId}" for widget ${widget.id} collection name`);
+    return `cc-${userId}-${contextId}`;
+  }
+
+  /**
+   * Get the full Qdrant collection name for a widget
+   * @param widget The widget
+   * @returns The full collection name (with -default suffix)
+   */
+  getWidgetCollectionName(widget: Widget): string {
+    return `${this.getWidgetCollectionNamePrefix(widget)}-default`;
+  }
+
+  /**
+   * Create a kernel for a widget
+   * @param widget The widget to create a kernel for
+   * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
+   * @returns The kernel response
+   */
+  async createKernelForWidget(widget: Widget, authToken?: string): Promise<KernelResponse> {
+    const url = `${this.apiBaseUrl}/api/kernel/create`;
+    logger.debug(`Creating kernel for widget ${widget.id} at: ${url}`);
+
+    if (!widget.userId) {
+      throw new Error(`Widget ${widget.id} does not have a userId set - cannot create kernel`);
+    }
+
+    // Update widget status to creating
+    await widget.update({
+      kernelStatus: 'creating',
+      kernelLastUpdated: new Date()
+    });
+
+    // Get the context ID from widget directly (slug or id)
+    const contextId = this.getWidgetContextId(widget);
+
+    // Prepare request payload
+    const payload: KernelCreateRequest = {
+      contextId: contextId,
+      contextName: widget.name, // Include the widget name for the system description
+      userId: widget.userId,
+      completionOptions: {
+        modelId: config.kernelApi?.defaultModel || 'gpt-4',
+        temperature: 0.7,
+      },
+      enabledPlugins: ['YouTubePlugin']
+    };
+
+    logger.debug(`Creating kernel with userId ${widget.userId}, contextId ${contextId}, contextName: ${widget.name}`);
+
+    try {
+      // Get auth token if not provided
+      const token = authToken || await this.getAuthToken();
+
+      // Prepare headers with Authorization
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'Accept': 'application/json',
+        // Add custom headers for user identification when using pass-through authentication
+        'X-User-Id': widget.userId,
+        'X-User-Name': 'Widget User'
+      };
+
+      // Only add Authorization header if token is not empty
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      } else {
+        logger.debug('Making request without Authorization header - empty token');
+        logger.debug(`Using X-User-Id header: ${widget.userId}`);
+      }
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to create kernel: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+
+      const data: KernelResponse = await response.json();
+
+      // Update widget with success status and collection name
+      const collectionName = this.getWidgetCollectionName(widget);
+      await widget.update({
+        kernelStatus: 'created',
+        kernelCreatedAt: new Date(),
+        kernelLastUpdated: new Date(),
+        kernelError: null,
+        qdrantCollectionName: collectionName
+      });
+
+      logger.debug(`Successfully created kernel for widget ${widget.id}`);
+      return data;
+    } catch (error: any) {
+      // Update widget with error status
+      await widget.update({
+        kernelStatus: 'failed',
+        kernelLastUpdated: new Date(),
+        kernelError: error.message || 'Unknown error',
+        retryCount: widget.retryCount + 1
+      });
+
+      logger.error(`Error creating kernel for widget ${widget.id}:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Get information about a kernel for a widget
+   * @param widget The widget
+   * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
+   * @returns The kernel info or null if not found
+   */
+  async getKernelInfoForWidget(widget: Widget, authToken?: string): Promise<KernelResponse | null> {
+    try {
+      if (!widget.userId) {
+        logger.error(`Widget ${widget.id} does not have a userId set`);
+        return null;
+      }
+
+      const contextId = this.getWidgetContextId(widget);
+      const widgetName = widget.name ? encodeURIComponent(widget.name) : '';
+      const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${contextId}${widgetName ? `&contextName=${widgetName}` : ''}`;
+      logger.debug(`Fetching kernel info for widget ${widget.id} (${widget.name}) at: ${url}`);
+
+      // Get auth token if not provided
+      const token = authToken || await this.getAuthToken();
+
+      // Prepare headers with Authorization
+      const headers: Record<string, string> = {
+        'Accept': 'application/json',
+        'X-User-Id': widget.userId,
+        'X-User-Name': 'Widget User'
+      };
+
+      // Only add Authorization header if token is not empty
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      } else {
+        logger.debug('Making request without Authorization header - empty token');
+        logger.debug(`Using X-User-Id header: ${widget.userId}`);
+      }
+
+      const response = await fetch(url, {
+        method: 'GET',
+        headers
+      });
+
+      if (response.status === 404) {
+        logger.debug(`No kernel found for widget ${widget.id}`);
+        return null;
+      }
+
+      if (!response.ok) {
+        throw new Error(`Failed to get kernel info: ${response.status} ${response.statusText}`);
+      }
+
+      const data: KernelResponse = await response.json();
+      return data;
+    } catch (error) {
+      logger.error(`Error fetching kernel info for widget ${widget.id}:`, error);
+      return null;
+    }
+  }
+
+  /**
+   * Release a kernel for a widget
+   * @param widget The widget
+   * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
+   * @returns Whether the release was successful
+   */
+  async releaseKernelForWidget(widget: Widget, authToken?: string): Promise<boolean> {
+    try {
+      if (!widget.userId) {
+        logger.error(`Widget ${widget.id} does not have a userId set`);
+        return false;
+      }
+
+      const contextId = this.getWidgetContextId(widget);
+      const url = `${this.apiBaseUrl}/api/kernel/release?contextId=${contextId}`;
+      logger.debug(`Releasing kernel for widget ${widget.id} at: ${url}`);
+
+      // Get auth token if not provided
+      const token = authToken || await this.getAuthToken();
+
+      // Prepare headers with Authorization
+      const headers: Record<string, string> = {
+        'Accept': 'application/json',
+        'X-User-Id': widget.userId,
+        'X-User-Name': 'Widget User'
+      };
+
+      // Only add Authorization header if token is not empty
+      if (token !== '') {
+        headers['Authorization'] = `Bearer ${token}`;
+      } else {
+        logger.debug('Making request without Authorization header - empty token');
+        logger.debug(`Using X-User-Id header: ${widget.userId}`);
+      }
+
+      const response = await fetch(url, {
+        method: 'DELETE',
+        headers
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        logger.error(`Failed to release kernel: ${response.status} ${response.statusText} - ${errorText}`);
+        throw new Error(`Failed to release kernel: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+
+      logger.debug(`Successfully released kernel for widget ${widget.id} (userId: ${widget.userId})`);
+      return true;
+    } catch (error) {
+      logger.error(`Error releasing kernel for widget ${widget.id}:`, error);
+      return false;
+    }
+  }
+
+  /**
+   * Check and update Qdrant collection status for a widget
+   * @param widget The widget to check
+   * @param _authToken Optional manual token override (not used for Qdrant, kept for API consistency)
+   */
+  async checkWidgetQdrantCollectionStatus(widget: Widget, _authToken?: string): Promise<void> {
+    try {
+      logger.debug(`Checking Qdrant collection status for widget ${widget.id}`);
+
+      if (!widget.userId) {
+        logger.error(`Widget ${widget.id} does not have a userId set - cannot check Qdrant status`);
+        return;
+      }
+
+      // Get the collection name using widget context
+      const collectionName = this.getWidgetCollectionName(widget);
+
+      logger.debug(`Checking for Qdrant collection: ${collectionName}`);
+
+      // Check if collection exists in Qdrant
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`);
+
+      if (response.ok) {
+        // Collection exists, update status if not already marked as created
+        if (widget.qdrantCollectionStatus !== 'created') {
+          await widget.update({
+            qdrantCollectionStatus: 'created',
+            qdrantCollectionCreatedAt: new Date(),
+            qdrantCollectionLastUpdated: new Date(),
+            qdrantCollectionError: null,
+            qdrantCollectionName: collectionName
+          });
+          logger.info(`Updated widget ${widget.id} - Qdrant collection found and status set to created`);
+        }
+      } else if (response.status === 404) {
+        // Collection doesn't exist yet
+        logger.debug(`Qdrant collection not yet created for widget ${widget.id}: ${collectionName}`);
+      } else {
+        // Some other error
+        logger.warn(`Error checking Qdrant collection for widget ${widget.id}: ${response.status} ${response.statusText}`);
+      }
+    } catch (error) {
+      logger.error(`Error checking Qdrant collection status for widget ${widget.id}:`, error);
+    }
+  }
+
+  /**
+   * Retry kernel creation for a widget with exponential backoff
+   * @param widget The widget to retry kernel creation for
+   * @param authToken Optional manual token override (if not provided, getAuthToken will be used)
+   */
+  async retryWidgetKernelCreation(widget: Widget, authToken?: string): Promise<void> {
+    if (widget.retryCount >= this.maxRetries) {
+      logger.debug(`Maximum retry count (${this.maxRetries}) reached for widget ${widget.id}`);
+      return;
+    }
+
+    // Calculate exponential backoff delay
+    const delay = this.initialRetryDelay * Math.pow(2, widget.retryCount);
+
+    logger.debug(`Scheduling retry #${widget.retryCount + 1} for widget ${widget.id} in ${delay}ms`);
+
+    // Schedule retry
+    setTimeout(async () => {
+      try {
+        // Get a fresh token for the retry if no manual token is provided
+        let token: string | undefined = authToken;
+        if (!token) {
+          try {
+            token = await this.getAuthToken();
+          } catch (tokenError) {
+            logger.error(`Failed to get auth token for retry #${widget.retryCount + 1}:`, tokenError);
+          }
+        }
+
+        await this.createKernelForWidget(widget, token);
+      } catch (error) {
+        logger.error(`Retry #${widget.retryCount} failed for widget ${widget.id}:`, error);
+      }
+    }, delay);
+  }
+
+  /**
+   * Ensure a widget has a kernel ready (create if needed)
+   * This is useful for lazy initialization when content is first added
+   * @param widget The widget
+   * @param authToken Optional manual token override
+   * @returns The kernel response
+   */
+  async ensureWidgetKernel(widget: Widget, authToken?: string): Promise<KernelResponse | null> {
+    // Refresh widget state to get current status
+    await widget.reload();
+    const currentStatus = widget.kernelStatus;
+
+    // Check if kernel is already created
+    if (currentStatus === 'created') {
+      logger.debug(`Widget ${widget.id} already has a kernel`);
+      return this.getKernelInfoForWidget(widget, authToken);
+    }
+
+    // If kernel is currently being created, wait a bit and check again
+    if (currentStatus === 'creating') {
+      logger.debug(`Widget ${widget.id} kernel is being created, waiting...`);
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      // Refresh widget state again
+      await widget.reload();
+      if (widget.kernelStatus === 'created') {
+        return this.getKernelInfoForWidget(widget, authToken);
+      }
+      // If still creating after wait, return null (caller should retry later)
+      if (widget.kernelStatus === 'creating') {
+        logger.debug(`Widget ${widget.id} kernel still being created after wait`);
+        return null;
+      }
+    }
+
+    // Create kernel if not created or failed
+    if (currentStatus === 'pending' || currentStatus === 'failed') {
+      logger.debug(`Creating kernel for widget ${widget.id} (status: ${currentStatus})`);
+      return this.createKernelForWidget(widget, authToken);
+    }
+
+    return null;
   }
 }
 
