@@ -2,7 +2,13 @@ import { PubSub, Subscription, Message } from '@google-cloud/pubsub';
 import { EventEmitter } from 'events';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
-import { processDocument, isDocumentFormat, DocumentProcessingRequest } from './documentProcessor';
+import {
+  processDocument,
+  processWidgetDocument,
+  isDocumentFormat,
+  DocumentProcessingRequest,
+  WidgetDocumentProcessingRequest
+} from './documentProcessor';
 
 /**
  * Service for processing document uploads via Pub/Sub
@@ -111,13 +117,23 @@ export class DocumentProcessorService extends EventEmitter {
 
   /**
    * Handle incoming upload processing messages
+   * Supports both legacy upload-based and new widget-centric document processing
    */
   private async handleMessage(message: Message): Promise<void> {
     try {
       const messageStr = Buffer.from(message.data).toString();
       logger.debug(`Received upload processing message: ${messageStr.substring(0, 200)}...`);
 
-      const request: DocumentProcessingRequest = JSON.parse(messageStr);
+      const requestData = JSON.parse(messageStr);
+
+      // Check if this is a widget-centric document request
+      if (requestData.contentSourceId && requestData.widgetId) {
+        await this.handleWidgetDocumentMessage(requestData as WidgetDocumentProcessingRequest, message);
+        return;
+      }
+
+      // Handle legacy upload-based document request
+      const request: DocumentProcessingRequest = requestData;
 
       // Validate required fields
       if (!request.uploadId || !request.userId || !request.filePath || !request.format) {
@@ -176,6 +192,68 @@ export class DocumentProcessorService extends EventEmitter {
       logger.error('Error handling upload message:', error);
       // Ack to prevent infinite retries on malformed messages
       message.ack();
+    }
+  }
+
+  /**
+   * Handle widget-centric document processing messages
+   * Uses ContentSource model and widget context directly
+   */
+  private async handleWidgetDocumentMessage(
+    request: WidgetDocumentProcessingRequest,
+    message: Message
+  ): Promise<void> {
+    // Validate required fields for widget document processing
+    if (!request.contentSourceId || !request.widgetId || !request.userId ||
+        !request.filePath || !request.format) {
+      logger.warn('Invalid widget document message format, missing required fields');
+      message.ack();
+      return;
+    }
+
+    // Check if this is a document format we can process
+    if (!isDocumentFormat(request.format)) {
+      logger.debug(`Skipping non-document format: ${request.format} (${request.contentSourceId})`);
+      message.nack();
+      return;
+    }
+
+    // Check concurrent processing limit
+    if (this.processingCount >= this.maxConcurrent) {
+      logger.debug('Max concurrent processing reached, nacking message for later');
+      message.nack();
+      return;
+    }
+
+    logger.info(`Processing widget document: ${request.contentSourceId} (format: ${request.format})`);
+
+    this.processingCount++;
+
+    try {
+      await processWidgetDocument(request);
+      message.ack();
+
+      this.emit('widgetDocumentProcessed', {
+        contentSourceId: request.contentSourceId,
+        widgetId: request.widgetId,
+        format: request.format
+      });
+
+      logger.info(`Widget document processing completed: ${request.contentSourceId}`);
+
+    } catch (processError: any) {
+      logger.error(`Widget document processing failed: ${request.contentSourceId}`, processError);
+      // Still ack the message to prevent infinite retries
+      // The status has been updated to 'failed' in the database
+      message.ack();
+
+      this.emit('widgetDocumentProcessingError', {
+        contentSourceId: request.contentSourceId,
+        widgetId: request.widgetId,
+        error: processError.message
+      });
+    } finally {
+      this.processingCount--;
     }
   }
 
