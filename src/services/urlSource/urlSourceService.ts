@@ -441,9 +441,21 @@ class UrlSourceService {
 
   /**
    * Get context ID for Qdrant collection naming
+   * New pattern: Use widget.slug or widget.id directly
+   * Legacy pattern: Use folder.slug or channel.id via widget.channelId
    */
   private async getContextId(widget: Widget): Promise<string> {
-    // Get channel and folder for context
+    // New pattern: If widget has a slug, use it directly
+    if (widget.slug) {
+      return widget.slug;
+    }
+
+    // New pattern: If widget has no channel but has an ID, use widget ID
+    if (!widget.channelId) {
+      return widget.id;
+    }
+
+    // Legacy pattern: Get channel and folder for context
     const channel = await Channel.findByPk(widget.channelId, {
       include: [{
         model: Folder,
