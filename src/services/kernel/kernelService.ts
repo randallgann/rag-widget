@@ -720,6 +720,86 @@ class KernelService {
   }
 
   /**
+   * Delete all vectors for a widget from Qdrant collection
+   * Uses filter by widget_id to selectively delete only that widget's vectors
+   * @param collectionName The Qdrant collection name
+   * @param widgetId The widget ID to filter by
+   */
+  async deleteVectorsByWidgetId(collectionName: string, widgetId: string): Promise<void> {
+    try {
+      logger.info(`Deleting vectors for widget ${widgetId} from collection ${collectionName}`);
+
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const url = `${qdrantUrl}/collections/${collectionName}/points/delete`;
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: 'widget_id', match: { value: widgetId } }
+            ]
+          }
+        })
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to delete vectors: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+
+      const result = await response.json();
+      logger.info(`Deleted vectors for widget ${widgetId} from ${collectionName}:`, result);
+    } catch (error: any) {
+      logger.error(`Error deleting vectors for widget ${widgetId}:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Delete vectors for a specific content source from Qdrant collection
+   * Uses filter by content_source_id to selectively delete only that content's vectors
+   * @param collectionName The Qdrant collection name
+   * @param contentSourceId The content source ID to filter by
+   */
+  async deleteVectorsByContentSourceId(collectionName: string, contentSourceId: string): Promise<void> {
+    try {
+      logger.info(`Deleting vectors for content source ${contentSourceId} from collection ${collectionName}`);
+
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const url = `${qdrantUrl}/collections/${collectionName}/points/delete`;
+
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: 'content_source_id', match: { value: contentSourceId } }
+            ]
+          }
+        })
+      });
+
+      if (!response.ok) {
+        const errorText = await response.text();
+        throw new Error(`Failed to delete vectors: ${response.status} ${response.statusText} - ${errorText}`);
+      }
+
+      const result = await response.json();
+      logger.info(`Deleted vectors for content source ${contentSourceId} from ${collectionName}:`, result);
+    } catch (error: any) {
+      logger.error(`Error deleting vectors for content source ${contentSourceId}:`, error);
+      throw error;
+    }
+  }
+
+  /**
    * Check and update Qdrant collection status for a widget
    * @param widget The widget to check
    * @param _authToken Optional manual token override (not used for Qdrant, kept for API consistency)
