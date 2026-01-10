@@ -2,7 +2,6 @@ import { Request, Response, NextFunction } from 'express';
 import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
 import ApiKey from '../../db/models/ApiKey';
-import ContentSource from '../../db/models/ContentSource';
 import { logger } from '../../config/logger';
 import { userService } from '../../services/userService';
 import { widgetService, CreateWidgetCentricDto } from '../../services/widget/widgetService';
