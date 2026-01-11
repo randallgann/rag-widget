@@ -92,14 +92,23 @@ export const getWidgetApiKeys = async (req: Request, res: Response, next: NextFu
       throw new AppError('User not found', 404);
     }
 
-    // Verify widget belongs to user via channel
+    // Verify widget belongs to user via channel or directly
     const widget = await Widget.findByPk(widgetId);
     if (!widget) {
       throw new AppError('Widget not found', 404);
     }
 
-    const channel = await Channel.findByPk(widget.channelId);
-    if (!channel || channel.userId !== user.id) {
+    // Check ownership: either via userId directly or via channel
+    if (widget.userId) {
+      if (widget.userId !== user.id) {
+        throw new AppError('Widget not found or unauthorized', 404);
+      }
+    } else if (widget.channelId) {
+      const channel = await Channel.findByPk(widget.channelId);
+      if (!channel || channel.userId !== user.id) {
+        throw new AppError('Widget not found or unauthorized', 404);
+      }
+    } else {
       throw new AppError('Widget not found or unauthorized', 404);
     }
 
@@ -162,14 +171,23 @@ export const createApiKey = async (req: Request, res: Response, next: NextFuncti
       throw new AppError('User not found', 404);
     }
 
-    // Verify widget belongs to user via channel
+    // Verify widget belongs to user via channel or directly
     const widget = await Widget.findByPk(widgetId);
     if (!widget) {
       throw new AppError('Widget not found', 404);
     }
 
-    const channel = await Channel.findByPk(widget.channelId);
-    if (!channel || channel.userId !== user.id) {
+    // Check ownership: either via userId directly or via channel
+    if (widget.userId) {
+      if (widget.userId !== user.id) {
+        throw new AppError('Widget not found or unauthorized', 404);
+      }
+    } else if (widget.channelId) {
+      const channel = await Channel.findByPk(widget.channelId);
+      if (!channel || channel.userId !== user.id) {
+        throw new AppError('Widget not found or unauthorized', 404);
+      }
+    } else {
       throw new AppError('Widget not found or unauthorized', 404);
     }
 

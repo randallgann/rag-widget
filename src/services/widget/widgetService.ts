@@ -3,8 +3,30 @@ import { config } from '../../config/environment';
 import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
 import Folder from '../../db/models/Folder';
+import ContentSource from '../../db/models/ContentSource';
 import { tokenService } from '../auth/tokenService';
+import { kernelService } from '../kernel/kernelService';
 import crypto from 'crypto';
+
+/**
+ * DTO for creating a widget-centric widget (without channel dependency)
+ */
+export interface CreateWidgetCentricDto {
+  name: string;
+  description?: string;
+  config?: {
+    greeting?: string;
+    systemPrompt?: string;
+    placeholder?: string;
+    theme?: 'light' | 'dark' | 'auto';
+  };
+  branding?: {
+    primaryColor?: string;
+    logo?: string;
+    position?: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
+  };
+  showPoweredBy?: boolean;
+}
 
 interface QueryOptions {
   widget: Widget;
@@ -451,6 +473,268 @@ class WidgetService {
         logger.debug(`Cleaned up expired session ${sessionId}`);
       }
     }
+  }
+
+  // ============================================================================
+  // Widget-Centric Methods (Phase 4)
+  // These methods support the new widget-centric architecture where widgets
+  // own kernels and content sources directly, without requiring a channel.
+  // ============================================================================
+
+  /**
+   * Generate a URL-safe slug from a name
+   */
+  private generateSlug(name: string): string {
+    const base = name
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '')
+      .substring(0, 50);
+    return `${base}-${Date.now().toString(36)}`;
+  }
+
+  /**
+   * Get collection name for a widget-centric widget
+   * Uses the widget's slug or ID as the context identifier
+   */
+  getWidgetCollectionName(widget: Widget): string {
+    const contextId = widget.slug || widget.id;
+    const userId = widget.userId;
+    if (!userId) {
+      throw new Error('Widget must have a userId for collection naming');
+    }
+    return `cc-${userId}-${contextId}-default`;
+  }
+
+  /**
+   * Get context ID for a widget-centric widget
+   */
+  getWidgetContextId(widget: Widget): string {
+    return widget.slug || widget.id;
+  }
+
+  /**
+   * Create a widget without channel dependency (widget-centric mode)
+   * The widget owns its own kernel and content sources directly.
+   */
+  async createWidgetCentric(userId: string, dto: CreateWidgetCentricDto): Promise<Widget> {
+    const slug = this.generateSlug(dto.name);
+    const collectionName = `cc-${userId}-${slug}-default`;
+
+    const widget = await Widget.create({
+      userId,
+      name: dto.name,
+      slug,
+      description: dto.description || null,
+      config: dto.config || {},
+      branding: dto.branding || { primaryColor: '#3B82F6', position: 'bottom-right' },
+      showPoweredBy: dto.showPoweredBy !== false,
+      status: 'active',
+      kernelStatus: 'pending',
+      qdrantCollectionStatus: 'pending',
+      qdrantCollectionName: collectionName,
+      retryCount: 0
+    });
+
+    logger.info(`Created widget-centric widget: ${widget.id} (slug: ${slug}) for user ${userId}`);
+
+    return widget;
+  }
+
+  /**
+   * Initialize kernel for a widget-centric widget
+   * Should be called lazily when first content is added or explicitly by user
+   */
+  async initializeWidgetKernel(widget: Widget, authToken?: string): Promise<void> {
+    if (!widget.userId) {
+      throw new Error('Widget must have a userId for kernel initialization');
+    }
+
+    if (widget.kernelStatus === 'created') {
+      logger.debug(`Kernel already exists for widget ${widget.id}`);
+      return;
+    }
+
+    logger.info(`Initializing kernel for widget ${widget.id}`);
+
+    try {
+      await kernelService.createKernelForWidget(widget, authToken);
+      logger.info(`Kernel initialized successfully for widget ${widget.id}`);
+    } catch (error: any) {
+      logger.error(`Failed to initialize kernel for widget ${widget.id}:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Delete a widget-centric widget with full cleanup
+   * Removes vectors from Qdrant, releases kernel, and deletes GCS files
+   */
+  async deleteWidgetCentric(widgetId: string, userId: string): Promise<void> {
+    const widget = await Widget.findByPk(widgetId);
+    if (!widget) {
+      throw new Error('Widget not found');
+    }
+
+    // Verify ownership
+    if (widget.userId !== userId) {
+      throw new Error('Widget not found or access denied');
+    }
+
+    logger.info(`Deleting widget-centric widget: ${widgetId}`);
+
+    // 1. Delete all vectors from Qdrant (if collection exists)
+    if (widget.qdrantCollectionStatus === 'created' && widget.qdrantCollectionName) {
+      try {
+        await this.deleteWidgetVectors(widget);
+        logger.info(`Deleted vectors for widget ${widgetId}`);
+      } catch (error: any) {
+        logger.warn(`Failed to delete vectors for widget ${widgetId}:`, error.message);
+        // Continue with deletion even if vector cleanup fails
+      }
+    }
+
+    // 2. Release kernel (if created)
+    if (widget.kernelStatus === 'created') {
+      try {
+        await kernelService.releaseKernelForWidget(widget);
+        logger.info(`Released kernel for widget ${widgetId}`);
+      } catch (error: any) {
+        logger.warn(`Failed to release kernel for widget ${widgetId}:`, error.message);
+        // Continue with deletion even if kernel release fails
+      }
+    }
+
+    // 3. Note: GCS file cleanup is handled by cascade delete trigger or separately
+    // ContentSource records will be deleted by database cascade
+
+    // 4. Delete the widget (cascades to ContentSource, ApiKey, ChatMessage)
+    await widget.destroy();
+
+    logger.info(`Widget ${widgetId} deleted successfully`);
+  }
+
+  /**
+   * Delete all vectors for a widget from Qdrant
+   */
+  private async deleteWidgetVectors(widget: Widget): Promise<void> {
+    if (!widget.qdrantCollectionName) {
+      return;
+    }
+
+    // Use kernel service to delete vectors filtered by widget_id
+    await kernelService.deleteVectorsByWidgetId(widget.qdrantCollectionName, widget.id);
+  }
+
+  /**
+   * Get all widgets for a user (widget-centric mode)
+   * Returns widgets owned directly by the user (userId set)
+   */
+  async getWidgetsByUser(userId: string): Promise<Widget[]> {
+    return Widget.findAll({
+      where: { userId },
+      include: [{
+        model: ContentSource,
+        as: 'contentSources',
+        attributes: ['id', 'sourceType', 'title', 'processingStatus']
+      }],
+      order: [['createdAt', 'DESC']]
+    });
+  }
+
+  /**
+   * Get a single widget with its content sources (widget-centric mode)
+   */
+  async getWidgetWithContent(widgetId: string, userId: string): Promise<Widget | null> {
+    const widget = await Widget.findByPk(widgetId, {
+      include: [{
+        model: ContentSource,
+        as: 'contentSources',
+        order: [['createdAt', 'DESC']]
+      }]
+    });
+
+    if (!widget || widget.userId !== userId) {
+      return null;
+    }
+
+    return widget;
+  }
+
+  /**
+   * Create a chat session for a widget-centric widget
+   * Uses the widget's context directly instead of resolving from channel
+   */
+  async createWidgetCentricSession(widget: Widget, apiKeyId: string): Promise<WidgetSession> {
+    if (!widget.userId) {
+      throw new Error('Widget must have userId for widget-centric sessions');
+    }
+
+    // Get context directly from widget
+    const contextId = this.getWidgetContextId(widget);
+
+    // Get auth token
+    const token = await this.getAuthToken();
+
+    // Build headers
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-User-Id': widget.userId,
+      'X-User-Name': 'Widget User'
+    };
+    if (token) {
+      headers['Authorization'] = `Bearer ${token}`;
+    }
+
+    // Create chat session
+    const url = `${this.apiBaseUrl}/chats`;
+    const payload = {
+      title: `Widget Chat - ${widget.name}`,
+      contextId
+    };
+
+    logger.debug(`Creating widget-centric chat session at ${url}`, { contextId, widgetId: widget.id });
+
+    const response = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload)
+    });
+
+    if (!response.ok) {
+      const errorText = await response.text();
+      logger.error(`Failed to create widget-centric chat session: ${response.status}`, { errorText });
+      throw new Error(`Failed to create chat session: ${response.status} - ${errorText}`);
+    }
+
+    const data = await response.json();
+
+    if (!data.chatSession?.id) {
+      logger.error('Invalid chat session response format:', data);
+      throw new Error('Invalid chat session response format');
+    }
+
+    const sessionId = crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_TIMEOUT);
+
+    const session: WidgetSession = {
+      id: sessionId,
+      widgetId: widget.id,
+      apiKeyId,
+      chatId: data.chatSession.id,
+      contextId,
+      expiresAt,
+      createdAt: now
+    };
+
+    sessionStore.set(sessionId, session);
+    this.cleanupExpiredSessions();
+
+    logger.debug(`Created widget-centric session ${sessionId} with chat-copilot session ${data.chatSession.id}`);
+
+    return session;
   }
 }
 

@@ -314,13 +314,13 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                 <HomeIcon />
                 <SidebarLabel>Dashboard</SidebarLabel>
               </SidebarItem>
-              <SidebarItem current href="/channels">
-                <VideoCameraIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
               <SidebarItem href="/widgets">
                 <CodeBracketIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem current href="/channels">
+                <VideoCameraIcon />
+                <SidebarLabel>Channels</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/settings/billing">
                 <TicketIcon />

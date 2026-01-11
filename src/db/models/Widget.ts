@@ -1,5 +1,6 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
+import { WidgetKernelStatus, WidgetQdrantStatus } from '../../types/contentSource';
 
 export interface WidgetBranding {
   primaryColor?: string;
@@ -17,44 +18,100 @@ export interface WidgetConfig {
 export interface WidgetAttributes {
   id: string;
   name: string;
-  channelId: string;
+  userId: string | null;              // New: Widget can be owned directly by user
+  channelId: string | null;           // Now optional - widgets can exist independently
+  slug: string | null;                // New: URL-safe identifier for Qdrant collection naming
+  description: string | null;         // New: Widget description
   config: WidgetConfig;
   branding: WidgetBranding;
   showPoweredBy: boolean;
   status: 'active' | 'inactive' | 'pending';
+
+  // Kernel management (moved from Channel)
+  kernelStatus: WidgetKernelStatus;
+  kernelError: string | null;
+  kernelCreatedAt: Date | null;
+  kernelLastUpdated: Date | null;
+
+  // Qdrant collection management (moved from Channel)
+  qdrantCollectionStatus: WidgetQdrantStatus;
+  qdrantCollectionError: string | null;
+  qdrantCollectionName: string | null;
+  qdrantCollectionCreatedAt: Date | null;
+  qdrantCollectionLastUpdated: Date | null;
+
+  retryCount: number;
   createdAt: Date;
   updatedAt: Date;
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
 interface WidgetCreationAttributes extends Optional<WidgetAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'config' | 'branding' | 'showPoweredBy'
+  'id' | 'createdAt' | 'updatedAt' | 'config' | 'branding' | 'showPoweredBy' |
+  'channelId' | 'userId' | 'slug' | 'description' |
+  'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
+  'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
+  'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
   public id!: string;
   public name!: string;
-  public channelId!: string;
+  public userId!: string | null;
+  public channelId!: string | null;
+  public slug!: string | null;
+  public description!: string | null;
   public config!: WidgetConfig;
   public branding!: WidgetBranding;
   public showPoweredBy!: boolean;
   public status!: 'active' | 'inactive' | 'pending';
+
+  // Kernel management
+  public kernelStatus!: WidgetKernelStatus;
+  public kernelError!: string | null;
+  public kernelCreatedAt!: Date | null;
+  public kernelLastUpdated!: Date | null;
+
+  // Qdrant collection management
+  public qdrantCollectionStatus!: WidgetQdrantStatus;
+  public qdrantCollectionError!: string | null;
+  public qdrantCollectionName!: string | null;
+  public qdrantCollectionCreatedAt!: Date | null;
+  public qdrantCollectionLastUpdated!: Date | null;
+
+  public retryCount!: number;
   public createdAt!: Date;
   public updatedAt!: Date;
 
   // Define associations
   static associate(models: any) {
+    // Legacy association - kept for backward compatibility
     Widget.belongsTo(models.Channel, {
       foreignKey: 'channelId',
       as: 'channel'
     });
+
+    // New association - Widget owned directly by User
+    Widget.belongsTo(models.User, {
+      foreignKey: 'userId',
+      as: 'user'
+    });
+
     Widget.hasMany(models.ApiKey, {
       foreignKey: 'widgetId',
       as: 'apiKeys'
     });
+
+    // Legacy association - kept for backward compatibility
     Widget.hasMany(models.UrlSource, {
       foreignKey: 'widgetId',
       as: 'urlSources'
+    });
+
+    // New association - unified content sources
+    Widget.hasMany(models.ContentSource, {
+      foreignKey: 'widgetId',
+      as: 'contentSources'
     });
   }
 }
@@ -70,14 +127,31 @@ Widget.init(
       type: DataTypes.STRING,
       allowNull: false,
     },
+    userId: {
+      type: DataTypes.UUID,
+      allowNull: true,  // Can be null for legacy widgets (derived from channel)
+      references: {
+        model: 'users',
+        key: 'id'
+      },
+      field: 'user_id'
+    },
     channelId: {
       type: DataTypes.UUID,
-      allowNull: false,
+      allowNull: true,  // Now optional - widgets can exist independently
       references: {
         model: 'channels',
         key: 'id'
       },
       field: 'channel_id'
+    },
+    slug: {
+      type: DataTypes.STRING(100),
+      allowNull: true,
+    },
+    description: {
+      type: DataTypes.TEXT,
+      allowNull: true,
     },
     config: {
       type: DataTypes.JSONB,
@@ -98,6 +172,58 @@ Widget.init(
     status: {
       type: DataTypes.ENUM('active', 'inactive', 'pending'),
       defaultValue: 'active',
+    },
+    // Kernel management fields
+    kernelStatus: {
+      type: DataTypes.ENUM('pending', 'creating', 'created', 'failed'),
+      defaultValue: 'pending',
+      field: 'kernel_status'
+    },
+    kernelError: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'kernel_error'
+    },
+    kernelCreatedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'kernel_created_at'
+    },
+    kernelLastUpdated: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'kernel_last_updated'
+    },
+    // Qdrant collection management fields
+    qdrantCollectionStatus: {
+      type: DataTypes.ENUM('pending', 'creating', 'created', 'failed'),
+      defaultValue: 'pending',
+      field: 'qdrant_collection_status'
+    },
+    qdrantCollectionError: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'qdrant_collection_error'
+    },
+    qdrantCollectionName: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      field: 'qdrant_collection_name'
+    },
+    qdrantCollectionCreatedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'qdrant_collection_created_at'
+    },
+    qdrantCollectionLastUpdated: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'qdrant_collection_last_updated'
+    },
+    retryCount: {
+      type: DataTypes.INTEGER,
+      defaultValue: 0,
+      field: 'retry_count'
     },
     createdAt: {
       type: DataTypes.DATE,

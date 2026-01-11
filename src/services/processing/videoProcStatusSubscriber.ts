@@ -3,6 +3,7 @@ import { EventEmitter } from 'events';
 import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Upload from '../../db/models/Upload';
+import ContentSource from '../../db/models/ContentSource';
 import { config } from '../../config/environment';
 
 /**
@@ -14,6 +15,24 @@ interface StatusMessage {
   status: 'started' | 'processing' | 'completed' | 'failed';
   progress: number;
   stage?: string;
+  error?: string;
+  timestamp: string;
+}
+
+/**
+ * Interface for widget-centric content source status messages
+ * Used for the unified widget content processing pipeline
+ */
+interface WidgetContentStatusMessage {
+  type: 'widget_content';
+  content_source_id: string;
+  widget_id: string;
+  user_id: string;
+  source_type: 'youtube' | 'upload' | 'url';
+  status: 'started' | 'processing' | 'completed' | 'failed';
+  progress: number;
+  stage?: string;
+  details?: string;
   error?: string;
   timestamp: string;
 }
@@ -109,6 +128,13 @@ export class VideoProcStatusSubscriber extends EventEmitter {
 
       // Log the exact structure of the incoming message for debugging
       logger.debug('Parsed message data structure:', JSON.stringify(data, null, 2));
+
+      // Check if this is a widget-centric content source message
+      if (data.type === 'widget_content' && data.content_source_id) {
+        await this.handleWidgetContentStatus(data as WidgetContentStatusMessage);
+        message.ack();
+        return;
+      }
 
       // Check if this is a document progress message
       if (data.type === 'document' && data.upload_id) {
@@ -216,7 +242,105 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       logger.error(`Error updating upload status: ${error.message}`);
     }
   }
-  
+
+  /**
+   * Handle widget-centric content source status messages
+   * Updates the ContentSource model directly using widget context
+   */
+  private async handleWidgetContentStatus(data: WidgetContentStatusMessage): Promise<void> {
+    const contentSourceId = data.content_source_id;
+    const widgetId = data.widget_id;
+    const status = data.status;
+    const progress = data.progress || 0;
+    const stage = data.stage;
+    const details = data.details;
+    const error = data.error;
+
+    logger.info(`Received widget content status update for ContentSource ${contentSourceId}:`, {
+      widgetId,
+      sourceType: data.source_type,
+      status,
+      progress,
+      stage
+    });
+
+    try {
+      // Find the content source
+      const contentSource = await ContentSource.findByPk(contentSourceId);
+      if (!contentSource) {
+        logger.warn(`ContentSource not found for status update: ${contentSourceId}`);
+        return;
+      }
+
+      // Verify widget ID matches
+      if (contentSource.widgetId !== widgetId) {
+        logger.warn(`Widget ID mismatch for ContentSource ${contentSourceId}: expected ${contentSource.widgetId}, got ${widgetId}`);
+        return;
+      }
+
+      // Map status to database enum
+      let processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+      switch (status) {
+        case 'started':
+          processingStatus = 'processing';
+          break;
+        case 'processing':
+          processingStatus = 'processing';
+          break;
+        case 'completed':
+          processingStatus = 'completed';
+          break;
+        case 'failed':
+          processingStatus = 'failed';
+          break;
+        default:
+          processingStatus = 'processing';
+      }
+
+      // Build update data
+      const updateData: any = {
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingLastUpdated: new Date()
+      };
+
+      // Handle error/details
+      if (processingStatus === 'failed') {
+        updateData.processingError = error || details || 'Unknown error';
+      } else {
+        updateData.processingError = null;
+      }
+
+      // Set timestamps based on status
+      if (processingStatus === 'processing' && !contentSource.processingStartedAt) {
+        updateData.processingStartedAt = new Date();
+      }
+      if (processingStatus === 'completed') {
+        updateData.processingCompletedAt = new Date();
+        updateData.lastProcessedAt = new Date();
+      }
+
+      await contentSource.update(updateData);
+
+      // Emit status update event for WebSocket broadcasting
+      this.emit('contentSourceStatusUpdate', {
+        contentSourceId,
+        widgetId,
+        sourceType: data.source_type,
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: updateData.processingError,
+        processingLastUpdated: new Date()
+      });
+
+      logger.info(`Updated status for ContentSource ${contentSourceId} (Widget: ${widgetId}) to ${processingStatus} (${progress}%) - ${stage || 'N/A'}`);
+    } catch (error: any) {
+      logger.error(`Error updating ContentSource status: ${error.message}`);
+    }
+  }
+
   /**
    * Update video status in database and emit event
    */
@@ -245,10 +369,31 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       if (!video) {
         try {
           video = await Video.findOne({ where: { youtubeId: videoId } });
-          
+
           if (video) {
             logger.info(`Found video by YouTube ID: ${videoId}, Database ID: ${video.id}`);
           } else {
+            // Fallback: Check if this is a widget-centric ContentSource
+            // ContentSource stores youtubeVideoId in metadata.youtubeVideoId
+            logger.debug(`Video not found, checking ContentSource for YouTube ID: ${videoId}`);
+
+            // Search through all YouTube content sources to find matching video ID
+            const allYouTubeContent = await ContentSource.findAll({
+              where: { sourceType: 'youtube' }
+            });
+
+            const matchingContent = allYouTubeContent.find(cs => {
+              const metadata = cs.metadata as any;
+              return metadata?.youtubeVideoId === videoId;
+            });
+
+            if (matchingContent) {
+              logger.info(`Found ContentSource by YouTube ID: ${videoId}, ContentSource ID: ${matchingContent.id}`);
+              // Route to widget content status handler
+              await this.updateContentSourceStatusFromVideo(matchingContent, statusUpdate);
+              return;
+            }
+
             logger.warn(`Video not found for status update. Tried YouTube ID: ${videoId}`);
             return;
           }
@@ -330,6 +475,76 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       logger.info(`Updated status for video ${videoId} (DB ID: ${video.id}, YouTube ID: ${video.youtubeId}) to ${processingStatus} (${progress}%)`);
     } catch (error) {
       logger.error(`Error updating video status in database:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Update ContentSource status from video processing status message
+   * Used when video processing updates are for widget-centric ContentSource entries
+   */
+  private async updateContentSourceStatusFromVideo(
+    contentSource: ContentSource,
+    statusUpdate: StatusMessage
+  ): Promise<void> {
+    try {
+      const { status, progress, stage, error } = statusUpdate;
+
+      // Map status to ContentSource processing status
+      let processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+      switch (status) {
+        case 'started':
+          processingStatus = 'processing';
+          break;
+        case 'processing':
+          processingStatus = 'processing';
+          break;
+        case 'completed':
+          processingStatus = 'completed';
+          break;
+        case 'failed':
+          processingStatus = 'failed';
+          break;
+        default:
+          processingStatus = 'processing';
+      }
+
+      // Update content source
+      const updateData: any = {
+        processingStatus,
+        processingProgress: progress,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      };
+
+      if (stage) {
+        updateData.processingStage = stage;
+      }
+
+      if (processingStatus === 'processing' && !contentSource.processingStartedAt) {
+        updateData.processingStartedAt = new Date();
+      }
+
+      if (processingStatus === 'completed') {
+        updateData.processingCompletedAt = new Date();
+      }
+
+      await contentSource.update(updateData);
+
+      // Emit event for WebSocket to broadcast
+      this.emit('contentSourceStatusUpdate', {
+        contentSourceId: contentSource.id,
+        widgetId: contentSource.widgetId,
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      });
+
+      logger.info(`Updated ContentSource ${contentSource.id} status from video processing: ${processingStatus} (${progress}%)`);
+    } catch (error: any) {
+      logger.error(`Error updating ContentSource status from video processing: ${error.message}`);
       throw error;
     }
   }

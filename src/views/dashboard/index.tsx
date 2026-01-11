@@ -581,6 +581,10 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
                 <HomeIcon />
                 <SidebarLabel>Dashboard</SidebarLabel>
               </SidebarItem>
+              <SidebarItem href="/widgets">
+                <CodeBracketIcon />
+                <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
               <SidebarItem href="/channels">
                 <VideoCameraIcon />
                 <SidebarLabel>YouTube</SidebarLabel>
@@ -592,10 +596,6 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
               <SidebarItem href="/library">
                 <FolderIcon />
                 <SidebarLabel>Library</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/widgets">
-                <CodeBracketIcon />
-                <SidebarLabel>Widgets</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/user-api-keys">
                 <KeyIcon />

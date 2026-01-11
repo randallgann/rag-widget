@@ -84,14 +84,18 @@ export const apiKeyAuth = async (
       throw new AppError('Widget not found or inactive', 404);
     }
 
-    // Get the associated channel
-    const channel = await Channel.findByPk(widget.channelId);
-    if (!channel || channel.status !== 'active') {
-      logger.warn('Widget references invalid or inactive channel', {
-        widgetId: widget.id,
-        channelId: widget.channelId
-      });
-      throw new AppError('Channel not found or inactive', 404);
+    // Get the associated channel (only if widget has one - legacy pattern)
+    // New widgets may not have a channelId and own their kernel directly
+    let channel: Channel | undefined = undefined;
+    if (widget.channelId) {
+      channel = await Channel.findByPk(widget.channelId) || undefined;
+      if (!channel || channel.status !== 'active') {
+        logger.warn('Widget references invalid or inactive channel', {
+          widgetId: widget.id,
+          channelId: widget.channelId
+        });
+        throw new AppError('Channel not found or inactive', 404);
+      }
     }
 
     // Update last used timestamp (non-blocking)
@@ -103,12 +107,13 @@ export const apiKeyAuth = async (
     req.apiKey = matchedKey;
     req.widget = widget;
     req.channel = channel;
-    req.widgetUserId = channel.userId;
+    // For new widgets, use widget.userId directly; for legacy, use channel.userId
+    req.widgetUserId = widget.userId || channel?.userId || undefined;
 
     logger.debug('API key authenticated successfully', {
       keyId: matchedKey.id,
       widgetId: widget.id,
-      channelId: channel.id
+      channelId: channel?.id
     });
 
     next();

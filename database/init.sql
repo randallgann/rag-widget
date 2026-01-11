@@ -575,3 +575,99 @@ CREATE INDEX IF NOT EXISTS idx_url_sources_widget_id ON url_sources(widget_id);
 CREATE INDEX IF NOT EXISTS idx_url_sources_user_id ON url_sources(user_id);
 CREATE INDEX IF NOT EXISTS idx_url_sources_status ON url_sources(processing_status);
 CREATE INDEX IF NOT EXISTS idx_url_sources_created_at ON url_sources(created_at DESC);
+
+-- ============================================================================
+-- WIDGET-CENTRIC CONTENT CONSOLIDATION
+-- Added as part of widget-centric refactor to make Widget the primary entity
+-- that owns kernels and Qdrant collections
+-- ============================================================================
+
+-- ENUM type for content source types
+CREATE TYPE content_source_type_enum AS ENUM ('youtube', 'upload', 'url');
+
+-- Add new columns to widgets table for kernel/collection management
+-- These columns allow widgets to own their own kernels independently of channels
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS user_id UUID REFERENCES users(id) ON DELETE CASCADE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS slug VARCHAR(100);
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS description TEXT;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS kernel_status VARCHAR(20) DEFAULT 'pending' CHECK (kernel_status IN ('pending', 'creating', 'created', 'failed'));
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS kernel_error TEXT;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS kernel_created_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS kernel_last_updated TIMESTAMP WITH TIME ZONE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS qdrant_collection_status VARCHAR(20) DEFAULT 'pending' CHECK (qdrant_collection_status IN ('pending', 'creating', 'created', 'failed'));
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS qdrant_collection_error TEXT;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS qdrant_collection_name VARCHAR(255);
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS qdrant_collection_created_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS qdrant_collection_last_updated TIMESTAMP WITH TIME ZONE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS retry_count INTEGER DEFAULT 0;
+
+-- Make channel_id nullable (widgets can now exist independently)
+ALTER TABLE widgets ALTER COLUMN channel_id DROP NOT NULL;
+
+-- Add unique constraint for user_id + slug combination
+-- Use DO block since ALTER TABLE ADD CONSTRAINT doesn't support IF NOT EXISTS
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'widgets_user_slug_unique') THEN
+        ALTER TABLE widgets ADD CONSTRAINT widgets_user_slug_unique UNIQUE (user_id, slug);
+    END IF;
+END $$;
+
+-- Unified content sources table
+-- This table consolidates videos, uploads, and url_sources into a single polymorphic model
+CREATE TABLE IF NOT EXISTS content_sources (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    widget_id UUID NOT NULL REFERENCES widgets(id) ON DELETE CASCADE,
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    source_type content_source_type_enum NOT NULL,
+
+    -- Common fields across all content types
+    title VARCHAR(500) NOT NULL,
+    description TEXT,
+
+    -- Processing status (matches existing pattern)
+    processing_status processing_status_enum DEFAULT 'pending',
+    processing_progress FLOAT DEFAULT 0 CHECK (processing_progress >= 0 AND processing_progress <= 100),
+    processing_stage VARCHAR(100),
+    processing_error TEXT,
+    processing_started_at TIMESTAMP WITH TIME ZONE,
+    processing_completed_at TIMESTAMP WITH TIME ZONE,
+    processing_last_updated TIMESTAMP WITH TIME ZONE,
+
+    -- Vector tracking
+    vector_count INTEGER DEFAULT 0,
+    last_processed_at TIMESTAMP WITH TIME ZONE,
+
+    -- Type-specific metadata stored as JSONB for flexibility
+    -- YouTube: { youtubeVideoId, youtubeChannelId, thumbnailUrl, duration, durationSeconds, viewCount, publishedAt, channelId }
+    -- Upload: { originalFilename, fileSize, mimeType, format, gcsPath, transcriptPath, pageCount, language }
+    -- URL: { url, normalizedUrl, crawlDepth, maxPages, pagesProcessed, contentHash, characterCount, chunkCount, lastCrawledAt }
+    metadata JSONB NOT NULL DEFAULT '{}',
+
+    -- Status and timestamps
+    status status_enum DEFAULT 'active',
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for content_sources table
+CREATE INDEX IF NOT EXISTS idx_content_sources_widget_id ON content_sources(widget_id);
+CREATE INDEX IF NOT EXISTS idx_content_sources_user_id ON content_sources(user_id);
+CREATE INDEX IF NOT EXISTS idx_content_sources_type ON content_sources(source_type);
+CREATE INDEX IF NOT EXISTS idx_content_sources_status ON content_sources(processing_status);
+CREATE INDEX IF NOT EXISTS idx_content_sources_widget_type ON content_sources(widget_id, source_type);
+CREATE INDEX IF NOT EXISTS idx_content_sources_metadata ON content_sources USING GIN(metadata);
+CREATE INDEX IF NOT EXISTS idx_content_sources_created_at ON content_sources(created_at DESC);
+
+-- Indexes for new widget columns
+CREATE INDEX IF NOT EXISTS idx_widgets_user_id ON widgets(user_id);
+CREATE INDEX IF NOT EXISTS idx_widgets_slug ON widgets(slug);
+CREATE INDEX IF NOT EXISTS idx_widgets_kernel_status ON widgets(kernel_status);
+CREATE INDEX IF NOT EXISTS idx_widgets_qdrant_status ON widgets(qdrant_collection_status);
+
+-- Backfill user_id from channel for existing widgets
+UPDATE widgets w
+SET user_id = c.user_id
+FROM channels c
+WHERE w.channel_id = c.id
+AND w.user_id IS NULL;

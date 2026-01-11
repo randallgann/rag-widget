@@ -10,12 +10,15 @@ import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
 import { firecrawlClient } from '../crawling/firecrawlClient';
 import { urlSourceService } from '../urlSource/urlSourceService';
+import Widget from '../../db/models/Widget';
+import ContentSource from '../../db/models/ContentSource';
 import { chunkText, getChunkStats } from './chunker';
 import {
   UrlProcessingRequest,
   UrlProcessingStatusUpdate,
   CrawlResult,
 } from '../../types/urlSource';
+import { UrlMetadata } from '../../types/contentSource';
 
 /**
  * Interface for chat-copilot import request (matching existing pattern)
@@ -34,7 +37,7 @@ interface ChatCopilotImportRequest {
 }
 
 /**
- * Interface for URL completion message (published to results topic)
+ * Interface for URL completion message (published to results topic) - legacy UrlSource-based
  */
 interface UrlCompletionMessage {
   message_id: string;
@@ -59,6 +62,44 @@ interface UrlCompletionMessage {
   };
   error?: string;
   timestamp: string;
+}
+
+/**
+ * Interface for widget content completion message (new widget_content type)
+ */
+interface WidgetContentCompletionMessage {
+  message_id: string;
+  type: 'widget_content';
+  content_source_id: string;
+  widget_id: string;
+  user_id: string;
+  source_type: 'url' | 'upload' | 'youtube';
+  status: 'completed' | 'failed';
+  segments: Array<{
+    text: string;
+    start_time: number;
+    end_time: number;
+  }>;
+  metadata: {
+    title: string;
+    chunkCount: number;
+    totalCharacters: number;
+    [key: string]: any;
+  };
+  error?: string;
+  timestamp: string;
+}
+
+/**
+ * Interface for widget-centric URL processing request
+ * Uses ContentSource model instead of UrlSource
+ */
+export interface WidgetUrlProcessingRequest {
+  contentSourceId: string;
+  widgetId: string;
+  userId: string;
+  url: string;
+  crawlDepth: number;
 }
 
 /**
@@ -460,7 +501,7 @@ export class UrlContentProcessorService extends EventEmitter {
   }
 
   /**
-   * Publish completion message to results topic
+   * Publish completion message to results topic (legacy UrlSource-based)
    */
   private async publishCompletionMessage(message: UrlCompletionMessage): Promise<void> {
     try {
@@ -471,6 +512,223 @@ export class UrlContentProcessorService extends EventEmitter {
       logger.debug(`Published URL completion message: ${message.url_source_id}`);
     } catch (error) {
       logger.error('Failed to publish URL completion message:', error);
+    }
+  }
+
+  /**
+   * Publish widget content completion message to results topic
+   */
+  private async publishWidgetContentCompletionMessage(message: WidgetContentCompletionMessage): Promise<void> {
+    try {
+      const topic = this.pubSubClient.topic(this.resultsTopic);
+      await topic.publishMessage({
+        json: message,
+      });
+      logger.debug(`Published widget content completion message: ${message.content_source_id}`);
+    } catch (error) {
+      logger.error('Failed to publish widget content completion message:', error);
+    }
+  }
+
+  /**
+   * Process a URL using widget-centric ContentSource model
+   * This is the new path for widget-based URL crawling
+   */
+  async processWidgetUrl(request: WidgetUrlProcessingRequest): Promise<void> {
+    const { contentSourceId, widgetId, userId, url, crawlDepth } = request;
+
+    try {
+      // Get content source and widget
+      const contentSource = await ContentSource.findByPk(contentSourceId);
+      if (!contentSource) {
+        throw new Error(`ContentSource not found: ${contentSourceId}`);
+      }
+
+      const widget = await Widget.findByPk(widgetId);
+      if (!widget) {
+        throw new Error(`Widget not found: ${widgetId}`);
+      }
+
+      // Get context ID from widget
+      const contextId = widget.slug || widget.id;
+
+      // Update status to processing
+      await contentSource.update({
+        processingStatus: 'processing',
+        processingProgress: 0,
+        processingStage: 'validating',
+        processingStartedAt: new Date(),
+        processingLastUpdated: new Date(),
+      });
+
+      // Crawl the URL
+      await contentSource.update({
+        processingProgress: 10,
+        processingStage: 'crawling',
+        processingLastUpdated: new Date(),
+      });
+
+      let crawlResults: CrawlResult[];
+      if (crawlDepth > 1) {
+        crawlResults = await firecrawlClient.crawlSite(url, {
+          maxDepth: crawlDepth,
+          limit: 100,
+        });
+      } else {
+        const result = await firecrawlClient.scrapeUrl(url);
+        crawlResults = [result];
+      }
+
+      if (crawlResults.length === 0) {
+        throw new Error('No content extracted from URL');
+      }
+
+      // Update status - extracting
+      await contentSource.update({
+        processingProgress: 40,
+        processingStage: 'extracting',
+        processingLastUpdated: new Date(),
+      });
+
+      // Combine all page content
+      const allContent = crawlResults.map((r) => r.markdown || r.content).join('\n\n');
+      const mainTitle = crawlResults[0].title || url;
+
+      // Calculate content hash for change detection
+      const contentHash = crypto.createHash('sha256').update(allContent).digest('hex');
+
+      // Update status - chunking
+      await contentSource.update({
+        processingProgress: 60,
+        processingStage: 'chunking',
+        processingLastUpdated: new Date(),
+      });
+
+      // Chunk the content
+      const chunks = chunkText(allContent, {
+        targetChars: 1000,
+        overlapChars: 200,
+        maxChars: 2000,
+      });
+
+      const stats = getChunkStats(chunks);
+
+      // Convert chunks to segments format for chat-copilot
+      const segments = chunks.map((chunk, index) => ({
+        text: chunk.text,
+        startTime: index,
+        endTime: index + 1,
+      }));
+
+      // Update status - embedding
+      await contentSource.update({
+        processingProgress: 80,
+        processingStage: 'embedding',
+        processingLastUpdated: new Date(),
+      });
+
+      // Import to chat-copilot for embedding
+      await this.importToChatCopilot({
+        userId,
+        channelId: contextId,
+        videoId: contentSourceId,
+        videoTitle: mainTitle,
+        videoUrl: `url://${contentSourceId}/${encodeURIComponent(url)}`,
+        segments: segments.map((s) => ({
+          text: s.text,
+          startTime: s.startTime,
+          endTime: s.endTime,
+        })),
+      });
+
+      // Update ContentSource with metadata
+      const urlMetadata: UrlMetadata = {
+        url,
+        normalizedUrl: url.toLowerCase().replace(/\/$/, ''),
+        crawlDepth,
+        contentHash,
+        characterCount: stats.totalCharacters,
+        chunkCount: stats.totalChunks,
+      };
+
+      await contentSource.update({
+        title: mainTitle,
+        description: crawlResults[0].metadata?.description || null,
+        processingStatus: 'completed',
+        processingProgress: 100,
+        processingStage: 'completed',
+        processingCompletedAt: new Date(),
+        processingLastUpdated: new Date(),
+        vectorCount: segments.length,
+        lastProcessedAt: new Date(),
+        metadata: urlMetadata,
+      });
+
+      // Publish completion message using widget_content type
+      await this.publishWidgetContentCompletionMessage({
+        message_id: `widget-url-${contentSourceId}-${Date.now()}`,
+        type: 'widget_content',
+        content_source_id: contentSourceId,
+        widget_id: widgetId,
+        user_id: userId,
+        source_type: 'url',
+        status: 'completed',
+        segments: segments.map((s) => ({
+          text: s.text,
+          start_time: s.startTime,
+          end_time: s.endTime,
+        })),
+        metadata: {
+          title: mainTitle,
+          url,
+          pageCount: crawlResults.length,
+          chunkCount: stats.totalChunks,
+          totalCharacters: stats.totalCharacters,
+          contentHash,
+        },
+        timestamp: new Date().toISOString(),
+      });
+
+      logger.info(`Widget URL processing completed: ${contentSourceId}`);
+
+    } catch (error: any) {
+      logger.error(`Widget URL processing error for ${contentSourceId}:`, error);
+
+      // Update status to failed
+      try {
+        await ContentSource.update(
+          {
+            processingStatus: 'failed',
+            processingError: error.message || 'Unknown error',
+            processingLastUpdated: new Date(),
+          },
+          { where: { id: contentSourceId } }
+        );
+      } catch (updateError: any) {
+        logger.error(`Failed to update content source status: ${updateError.message}`);
+      }
+
+      // Publish failure message
+      await this.publishWidgetContentCompletionMessage({
+        message_id: `widget-url-${contentSourceId}-${Date.now()}`,
+        type: 'widget_content',
+        content_source_id: contentSourceId,
+        widget_id: widgetId,
+        user_id: userId,
+        source_type: 'url',
+        status: 'failed',
+        segments: [],
+        metadata: {
+          title: '',
+          url,
+          chunkCount: 0,
+          totalCharacters: 0,
+        },
+        error: error.message || 'Unknown error',
+        timestamp: new Date().toISOString(),
+      });
+
+      throw error;
     }
   }
 

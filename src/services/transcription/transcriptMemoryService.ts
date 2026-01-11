@@ -6,6 +6,8 @@ import Video from '../../db/models/Video';
 import Channel from '../../db/models/Channel';
 import Upload from '../../db/models/Upload';
 import Folder from '../../db/models/Folder';
+import Widget from '../../db/models/Widget';
+import ContentSource from '../../db/models/ContentSource';
 import { config } from '../../config/environment';
 
 /**
@@ -55,9 +57,37 @@ interface DocumentCompletionMessage {
 }
 
 /**
+ * Interface for widget-centric content completion messages
+ * Used by the new widget-based content processing pipeline
+ */
+interface WidgetContentCompletionMessage {
+  message_id: string;
+  type: 'widget_content';
+  content_source_id: string;
+  widget_id: string;
+  user_id: string;
+  source_type: 'youtube' | 'upload' | 'url';
+  status: 'completed' | 'failed';
+  segments: Array<{
+    text: string;
+    start_time: number;
+    end_time: number;
+  }>;
+  metadata: {
+    title: string;
+    description?: string;
+    chunkCount: number;
+    totalCharacters: number;
+    [key: string]: any;  // Type-specific metadata
+  };
+  error?: string;
+  timestamp: string;
+}
+
+/**
  * Union type for completion messages
  */
-type _CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage;
+type _CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage | WidgetContentCompletionMessage;
 
 /**
  * Interface for transcript JSON structure from GCS
@@ -201,7 +231,9 @@ export class TranscriptMemoryService extends EventEmitter {
       const data = JSON.parse(messageStr);
 
       // Route based on message type
-      if (data.type === 'document') {
+      if (data.type === 'widget_content') {
+        await this.handleWidgetContentCompletion(data as WidgetContentCompletionMessage, message);
+      } else if (data.type === 'document') {
         await this.handleDocumentCompletion(data as DocumentCompletionMessage, message);
       } else {
         // Default to video for backward compatibility
@@ -265,7 +297,204 @@ export class TranscriptMemoryService extends EventEmitter {
     await this.processDocument(data);
     message.ack();
   }
-  
+
+  /**
+   * Handle widget content completion messages (new widget-centric pipeline)
+   * This is the new unified content processing path for widget-based content
+   */
+  private async handleWidgetContentCompletion(data: WidgetContentCompletionMessage, message: Message) {
+    logger.info(`Received widget content completion for ${data.content_source_id}:`, {
+      messageId: data.message_id,
+      widgetId: data.widget_id,
+      sourceType: data.source_type,
+      status: data.status,
+      chunkCount: data.metadata?.chunkCount
+    });
+
+    // Handle failed content
+    if (data.status !== 'completed') {
+      logger.error(`Widget content processing failed for ${data.content_source_id}: ${data.error}`);
+      await this.updateContentSourceStatus(
+        data.content_source_id,
+        'failed',
+        0,
+        'failed',
+        data.error
+      );
+      message.ack();
+      return;
+    }
+
+    // Validate required fields
+    if (!data.segments || data.segments.length === 0) {
+      logger.error(`No segments found in widget content completion for ${data.content_source_id}`);
+      await this.updateContentSourceStatus(
+        data.content_source_id,
+        'failed',
+        0,
+        'failed',
+        'No content segments found'
+      );
+      message.ack();
+      return;
+    }
+
+    await this.processWidgetContent(data);
+    message.ack();
+  }
+
+  /**
+   * Process widget content by importing to chat-copilot
+   * Uses widget context directly instead of going through channel → folder chain
+   */
+  private async processWidgetContent(completionData: WidgetContentCompletionMessage) {
+    const { content_source_id, widget_id, user_id, segments, metadata, message_id, source_type } = completionData;
+
+    try {
+      logger.info(`Processing widget content for ${content_source_id} (${source_type})`);
+
+      // Get the widget for context
+      const widget = await Widget.findByPk(widget_id);
+      if (!widget) {
+        logger.error(`Widget not found for content ${content_source_id}`);
+        await this.updateContentSourceStatus(content_source_id, 'failed', 0, 'failed', 'Widget not found');
+        return;
+      }
+
+      // Update content source status to indicate memory import is starting
+      await this.updateContentSourceStatus(content_source_id, 'processing', 90, 'memory_import');
+
+      // Determine the collection identifier for Qdrant naming
+      // New pattern: Use widget.slug directly, or widget.id as fallback
+      const collectionIdentifier = widget.slug || widget.id;
+      logger.info(`[COLLECTION_DEBUG] Using widget context for content ${content_source_id}: ${collectionIdentifier}`);
+
+      // Prepare import request for chat-copilot
+      const importRequest: ChatCopilotImportRequest = {
+        userId: user_id,
+        channelId: collectionIdentifier,  // contextId for chat-copilot collection naming
+        videoId: content_source_id,       // content source identifier
+        videoTitle: metadata.title,
+        videoUrl: `content://${source_type}/${content_source_id}`,
+        segments: segments.map(segment => ({
+          text: segment.text,
+          startTime: segment.start_time,
+          endTime: segment.end_time
+        }))
+      };
+
+      logger.info(`Importing ${importRequest.segments.length} segments to chat-copilot for content ${content_source_id}`);
+
+      // Update progress
+      await this.updateContentSourceStatus(content_source_id, 'processing', 95, 'generating_embeddings');
+
+      // Import to chat-copilot
+      const importResponse = await this.importToChatCopilot(importRequest);
+
+      if (importResponse.status === 'success') {
+        // Update content source status to completed
+        await this.updateContentSourceStatus(content_source_id, 'completed', 100, 'completed');
+
+        // Update vector count
+        await ContentSource.update(
+          {
+            vectorCount: importResponse.segmentsImported,
+            lastProcessedAt: new Date()
+          },
+          { where: { id: content_source_id } }
+        );
+
+        logger.info(`Successfully imported content for ${content_source_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
+
+        // Emit success event
+        this.emit('widgetContentImported', {
+          contentSourceId: content_source_id,
+          widgetId: widget_id,
+          messageId: message_id,
+          sourceType: source_type,
+          collectionName: importResponse.collectionName,
+          segmentsImported: importResponse.segmentsImported
+        });
+      } else {
+        throw new Error(importResponse.error || 'Unknown import error');
+      }
+
+    } catch (error: any) {
+      logger.error(`Error processing widget content for ${content_source_id}:`, error);
+
+      // Update status to failed
+      await this.updateContentSourceStatus(content_source_id, 'failed', 90, 'memory_import', error.message);
+
+      // Emit error event
+      this.emit('widgetContentImportError', {
+        contentSourceId: content_source_id,
+        widgetId: widget_id,
+        sourceType: source_type,
+        messageId: message_id,
+        error: error.message
+      });
+    }
+  }
+
+  /**
+   * Update content source status in database (for widget-centric pipeline)
+   */
+  private async updateContentSourceStatus(
+    contentSourceId: string,
+    status: 'processing' | 'completed' | 'failed',
+    progress: number,
+    stage?: string,
+    error?: string
+  ) {
+    try {
+      const updateData: Record<string, any> = {
+        processingStatus: status,
+        processingProgress: progress,
+        processingLastUpdated: new Date()
+      };
+
+      if (stage !== undefined) {
+        updateData.processingStage = stage;
+      }
+      if (error !== undefined) {
+        updateData.processingError = error;
+      }
+      if (status === 'processing' && stage === 'memory_import') {
+        // First time entering processing stage
+        const contentSource = await ContentSource.findByPk(contentSourceId);
+        if (contentSource && !contentSource.processingStartedAt) {
+          updateData.processingStartedAt = new Date();
+        }
+      }
+      if (status === 'completed') {
+        updateData.processingCompletedAt = new Date();
+      }
+
+      await ContentSource.update(updateData, {
+        where: { id: contentSourceId }
+      });
+
+      logger.debug(`Updated content source ${contentSourceId} status: ${status} (${progress}%) - ${stage}`);
+
+      // Get content source to emit proper event with widgetId
+      const contentSource = await ContentSource.findByPk(contentSourceId);
+
+      // Emit status update event for WebSocket broadcasting
+      this.emit('contentSourceStatusUpdate', {
+        contentSourceId: contentSourceId,
+        widgetId: contentSource?.widgetId,
+        processingStatus: status,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      });
+
+    } catch (updateError: any) {
+      logger.error(`Error updating content source status: ${updateError.message}`);
+    }
+  }
+
   /**
    * Process a completed transcript by downloading from GCS and importing to chat-copilot
    */

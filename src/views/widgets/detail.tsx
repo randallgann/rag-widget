@@ -20,7 +20,9 @@ import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
+import { Input } from '../../components/input';
 import { UrlManager } from './components/UrlManager';
+import { ContentManager } from './components/ContentManager';
 import {
   ArrowRightStartOnRectangleIcon,
   ChevronDownIcon,
@@ -34,7 +36,10 @@ import {
   ChatBubbleLeftRightIcon,
   GlobeAltIcon,
   Cog6ToothIcon as CogIcon,
-  CodeBracketIcon
+  CodeBracketIcon,
+  DocumentDuplicateIcon,
+  ClipboardDocumentIcon,
+  CheckIcon
 } from '@heroicons/react/16/solid';
 import {
   Cog6ToothIcon,
@@ -46,7 +51,9 @@ import {
 interface WidgetData {
   id: string;
   name: string;
-  channelId: string;
+  slug?: string;
+  channelId?: string;  // Optional for widget-centric mode
+  userId?: string;
   config: {
     greeting?: string;
     systemPrompt?: string;
@@ -60,10 +67,13 @@ interface WidgetData {
   };
   showPoweredBy: boolean;
   status: 'active' | 'inactive' | 'pending';
+  kernelStatus?: 'pending' | 'creating' | 'created' | 'failed';
+  qdrantCollectionName?: string;
   channel?: {
     id: string;
     name: string;
   };
+  contentSources?: any[];
   createdAt: string;
 }
 
@@ -117,7 +127,9 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
-  const [activeTab, setActiveTab] = useState<'urls' | 'settings' | 'embed'>('urls');
+  const [activeTab, setActiveTab] = useState<'content' | 'urls' | 'settings' | 'embed'>('content');
+  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [embedCode, setEmbedCode] = useState<any>(null);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -136,10 +148,20 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
     throw new Error('Invalid user profile data structure');
   };
 
-  // Fetch widget details
+  // Fetch widget details - try widget-centric API first, then fall back
   const fetchWidget = async () => {
     try {
-      const response = await authenticatedFetch(`/api/widgets/${widgetId}`);
+      // Try widget-centric API first (for new widgets with content sources)
+      let response = await authenticatedFetch(`/api/widgets/centric/${widgetId}`);
+
+      if (response.ok) {
+        const data = await response.json();
+        setWidget(data.data?.widget || null);
+        return;
+      }
+
+      // Fall back to regular API (for legacy channel-based widgets)
+      response = await authenticatedFetch(`/api/widgets/${widgetId}`);
       if (!response.ok) {
         throw new Error('Failed to fetch widget');
       }
@@ -151,6 +173,31 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
     }
   };
 
+  // Fetch embed code
+  const fetchEmbedCode = async () => {
+    try {
+      const response = await authenticatedFetch(`/api/widgets/${widgetId}/embed-code`);
+      if (!response.ok) {
+        throw new Error('Failed to get embed code');
+      }
+      const data = await response.json();
+      setEmbedCode(data.data);
+    } catch (err: any) {
+      console.error('Error fetching embed code:', err);
+    }
+  };
+
+  // Copy to clipboard helper
+  const copyToClipboard = async (text: string, field: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedField(field);
+      setTimeout(() => setCopiedField(null), 2000);
+    } catch (err) {
+      console.error('Failed to copy:', err);
+    }
+  };
+
   useEffect(() => {
     const initialize = async () => {
       setLoading(true);
@@ -159,7 +206,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
           const userData = await fetchUserProfile();
           setUser(userData);
         }
-        await fetchWidget();
+        await Promise.all([fetchWidget(), fetchEmbedCode()]);
       } catch (err: any) {
         setError(err.message);
       } finally {
@@ -240,13 +287,13 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 <HomeIcon />
                 <SidebarLabel>Home</SidebarLabel>
               </SidebarItem>
-              <SidebarItem href="/channels">
-                <SparklesIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
               <SidebarItem href="/widgets" current>
                 <ChatBubbleLeftRightIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/channels">
+                <SparklesIcon />
+                <SidebarLabel>Channels</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/api-keys">
                 <KeyIcon />
@@ -296,9 +343,15 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               <Badge color={widget.status === 'active' ? 'green' : widget.status === 'inactive' ? 'red' : 'yellow'}>
                 {widget.status}
               </Badge>
+              {widget.kernelStatus && (
+                <Badge color={widget.kernelStatus === 'created' ? 'green' : widget.kernelStatus === 'failed' ? 'red' : 'yellow'}>
+                  Kernel: {widget.kernelStatus}
+                </Badge>
+              )}
             </div>
             <Text className="text-gray-500">
-              Channel: {widget.channel?.name || 'Unknown'}
+              {widget.channel?.name ? `Channel: ${widget.channel.name}` : 'Widget-centric mode'}
+              {widget.slug && <span className="ml-2 text-xs font-mono">({widget.slug})</span>}
             </Text>
           </div>
         </div>
@@ -314,6 +367,17 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
         <div className="border-b border-gray-200 mb-6">
           <nav className="flex gap-6">
             <button
+              onClick={() => setActiveTab('content')}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                activeTab === 'content'
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+              }`}
+            >
+              <DocumentDuplicateIcon className="h-4 w-4" />
+              Content
+            </button>
+            <button
               onClick={() => setActiveTab('urls')}
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'urls'
@@ -322,7 +386,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               }`}
             >
               <GlobeAltIcon className="h-4 w-4" />
-              URL Content
+              URLs (Legacy)
             </button>
             <button
               onClick={() => setActiveTab('settings')}
@@ -351,11 +415,25 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
 
         {/* Tab content */}
         <div className="pb-8">
-          {activeTab === 'urls' && (
-            <UrlManager
+          {activeTab === 'content' && (
+            <ContentManager
               widgetId={widgetId}
               authenticatedFetch={authenticatedFetch}
             />
+          )}
+
+          {activeTab === 'urls' && (
+            <div>
+              <div className="mb-4 p-3 bg-yellow-50 border border-yellow-200 rounded-lg">
+                <Text className="text-yellow-700 text-sm">
+                  This is the legacy URL management tab. Use the "Content" tab for the new unified content management experience.
+                </Text>
+              </div>
+              <UrlManager
+                widgetId={widgetId}
+                authenticatedFetch={authenticatedFetch}
+              />
+            </div>
           )}
 
           {activeTab === 'settings' && (
@@ -366,6 +444,12 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   <Text className="font-medium">Name</Text>
                   <Text className="text-gray-600">{widget.name}</Text>
                 </div>
+                {widget.slug && (
+                  <div>
+                    <Text className="font-medium">Slug</Text>
+                    <Text className="text-gray-600 font-mono">{widget.slug}</Text>
+                  </div>
+                )}
                 <div>
                   <Text className="font-medium">Greeting</Text>
                   <Text className="text-gray-600">{widget.config?.greeting || 'Default greeting'}</Text>
@@ -394,6 +478,12 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   <Text className="font-medium">Show Powered By</Text>
                   <Text className="text-gray-600">{widget.showPoweredBy ? 'Yes' : 'No'}</Text>
                 </div>
+                {widget.qdrantCollectionName && (
+                  <div>
+                    <Text className="font-medium">Qdrant Collection</Text>
+                    <Text className="text-gray-600 font-mono text-sm">{widget.qdrantCollectionName}</Text>
+                  </div>
+                )}
               </div>
               <div className="mt-6">
                 <Button onClick={() => history.push('/widgets')}>
@@ -406,12 +496,87 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
           {activeTab === 'embed' && (
             <div className="bg-white rounded-lg border border-gray-200 p-6">
               <Heading level={3} className="mb-4">Embed Code</Heading>
-              <Text className="text-gray-600 mb-4">
-                Get the embed code from the Widgets list page.
-              </Text>
-              <Button onClick={() => history.push('/widgets')}>
-                View Embed Code
-              </Button>
+
+              {embedCode?.apiKeys?.length === 0 && (
+                <div className="mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
+                  <Text className="text-yellow-700">
+                    No API keys found. Create an API key for this widget to enable public access.
+                  </Text>
+                </div>
+              )}
+
+              {embedCode?.embedCode?.scriptTag ? (
+                <div className="space-y-6">
+                  {/* Script Tag */}
+                  <div>
+                    <div className="flex items-center justify-between mb-2">
+                      <Text className="font-medium">Script Tag (add to your website)</Text>
+                      <button
+                        onClick={() => copyToClipboard(embedCode.embedCode.scriptTag, 'script')}
+                        className="flex items-center gap-1 text-sm text-blue-600 hover:text-blue-800"
+                      >
+                        {copiedField === 'script' ? (
+                          <>
+                            <CheckIcon className="h-4 w-4" />
+                            Copied!
+                          </>
+                        ) : (
+                          <>
+                            <ClipboardDocumentIcon className="h-4 w-4" />
+                            Copy
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <pre className="p-4 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                      {embedCode.embedCode.scriptTag}
+                    </pre>
+                  </div>
+
+                  {/* React / npm */}
+                  {embedCode.embedCode.npmInstall && (
+                    <div>
+                      <Text className="font-medium mb-2">React / npm</Text>
+                      <div className="mb-2">
+                        <div className="flex items-center justify-between mb-1">
+                          <Text className="text-sm text-gray-500">Install package:</Text>
+                          <button
+                            onClick={() => copyToClipboard(embedCode.embedCode.npmInstall, 'npm')}
+                            className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800"
+                          >
+                            {copiedField === 'npm' ? 'Copied!' : 'Copy'}
+                          </button>
+                        </div>
+                        <pre className="p-3 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                          {embedCode.embedCode.npmInstall}
+                        </pre>
+                      </div>
+                      {embedCode.embedCode.react && (
+                        <div>
+                          <div className="flex items-center justify-between mb-1">
+                            <Text className="text-sm text-gray-500">Component usage:</Text>
+                            <button
+                              onClick={() => copyToClipboard(embedCode.embedCode.react, 'react')}
+                              className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800"
+                            >
+                              {copiedField === 'react' ? 'Copied!' : 'Copy'}
+                            </button>
+                          </div>
+                          <pre className="p-3 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                            {embedCode.embedCode.react}
+                          </pre>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="text-center py-8">
+                  <Text className="text-gray-500">
+                    Unable to load embed code. Please try refreshing the page.
+                  </Text>
+                </div>
+              )}
             </div>
           )}
         </div>
