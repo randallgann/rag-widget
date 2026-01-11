@@ -51,7 +51,9 @@ import {
 interface WidgetData {
   id: string;
   name: string;
-  channelId: string;
+  slug?: string;
+  channelId?: string;  // Optional for widget-centric mode
+  userId?: string;
   config: {
     greeting?: string;
     systemPrompt?: string;
@@ -65,10 +67,12 @@ interface WidgetData {
   };
   showPoweredBy: boolean;
   status: 'active' | 'inactive' | 'pending';
+  kernelStatus?: 'pending' | 'creating' | 'created' | 'failed';
   channel?: {
     id: string;
     name: string;
   };
+  contentSources?: any[];
   apiKeys?: Array<{
     id: string;
     keyPrefix: string;
@@ -164,6 +168,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [formPosition, setFormPosition] = useState<'bottom-right' | 'bottom-left' | 'top-right' | 'top-left'>('bottom-right');
   const [formShowPoweredBy, setFormShowPoweredBy] = useState(true);
   const [submitting, setSubmitting] = useState(false);
+  const [createMode, setCreateMode] = useState<'widget-centric' | 'channel-based'>('widget-centric');
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -182,15 +187,29 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     throw new Error('Invalid user profile data structure');
   };
 
-  // Fetch widgets
+  // Fetch widgets - merge both regular and widget-centric widgets
   const fetchWidgets = async () => {
     try {
-      const response = await authenticatedFetch('/api/widgets');
-      if (!response.ok) {
-        throw new Error('Failed to fetch widgets');
-      }
-      const data = await response.json();
-      setWidgets(data.data?.widgets || []);
+      // Fetch from both endpoints and merge results
+      const [legacyResponse, centricResponse] = await Promise.all([
+        authenticatedFetch('/api/widgets'),
+        authenticatedFetch('/api/widgets/centric')
+      ]);
+
+      const legacyWidgets = legacyResponse.ok
+        ? (await legacyResponse.json()).data?.widgets || []
+        : [];
+
+      const centricWidgets = centricResponse.ok
+        ? (await centricResponse.json()).data?.widgets || []
+        : [];
+
+      // Merge and dedupe by ID (widget-centric widgets take priority)
+      const widgetMap = new Map<string, WidgetData>();
+      legacyWidgets.forEach((w: WidgetData) => widgetMap.set(w.id, w));
+      centricWidgets.forEach((w: WidgetData) => widgetMap.set(w.id, w));
+
+      setWidgets(Array.from(widgetMap.values()));
     } catch (err: any) {
       console.error('Error fetching widgets:', err);
       setError(err.message);
@@ -241,35 +260,67 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     setFormPrimaryColor('#3B82F6');
     setFormPosition('bottom-right');
     setFormShowPoweredBy(true);
+    setCreateMode('widget-centric');
   };
 
   const handleCreateWidget = async () => {
-    if (!formName.trim() || !formChannelId) {
-      setError('Please provide a name and select a channel');
-      return;
+    // Validation depends on mode
+    if (createMode === 'widget-centric') {
+      if (!formName.trim()) {
+        setError('Please provide a name for the widget');
+        return;
+      }
+    } else {
+      if (!formName.trim() || !formChannelId) {
+        setError('Please provide a name and select a channel');
+        return;
+      }
     }
 
     setSubmitting(true);
     setError(null);
 
     try {
-      const response = await authenticatedFetch('/api/widgets', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: formName.trim(),
-          channelId: formChannelId,
-          config: {
-            greeting: formGreeting || undefined,
-            placeholder: formPlaceholder || undefined
-          },
-          branding: {
-            primaryColor: formPrimaryColor,
-            position: formPosition
-          },
-          showPoweredBy: formShowPoweredBy
-        })
-      });
+      let response: Response;
+
+      if (createMode === 'widget-centric') {
+        // Create widget-centric widget (no channel required)
+        response = await authenticatedFetch('/api/widgets/centric', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: formName.trim(),
+            config: {
+              greeting: formGreeting || undefined,
+              placeholder: formPlaceholder || undefined
+            },
+            branding: {
+              primaryColor: formPrimaryColor,
+              position: formPosition
+            },
+            showPoweredBy: formShowPoweredBy
+          })
+        });
+      } else {
+        // Create channel-based widget (legacy mode)
+        response = await authenticatedFetch('/api/widgets', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: formName.trim(),
+            channelId: formChannelId,
+            config: {
+              greeting: formGreeting || undefined,
+              placeholder: formPlaceholder || undefined
+            },
+            branding: {
+              primaryColor: formPrimaryColor,
+              position: formPosition
+            },
+            showPoweredBy: formShowPoweredBy
+          })
+        });
+      }
 
       if (!response.ok) {
         const data = await response.json();
@@ -352,7 +403,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const openEditModal = (widget: WidgetData) => {
     setSelectedWidget(widget);
     setFormName(widget.name);
-    setFormChannelId(widget.channelId);
+    setFormChannelId(widget.channelId || '');
     setFormGreeting(widget.config?.greeting || '');
     setFormPlaceholder(widget.config?.placeholder || '');
     setFormPrimaryColor(widget.branding?.primaryColor || '#3B82F6');
@@ -440,13 +491,13 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 <HomeIcon />
                 <SidebarLabel>Home</SidebarLabel>
               </SidebarItem>
-              <SidebarItem href="/channels">
-                <SparklesIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
               <SidebarItem href="/widgets" current>
                 <ChatBubbleLeftRightIcon />
                 <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
+              <SidebarItem href="/channels">
+                <SparklesIcon />
+                <SidebarLabel>Channels</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/api-keys">
                 <KeyIcon />
@@ -511,6 +562,41 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
               </div>
 
               <div className="space-y-4">
+                {/* Creation Mode Toggle */}
+                <div>
+                  <label className="block text-sm font-medium text-gray-700 mb-2">Widget Type</label>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('widget-centric')}
+                      className={`p-3 border rounded-lg text-left ${
+                        createMode === 'widget-centric'
+                          ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
+                          : 'border-gray-300 hover:border-gray-400'
+                      }`}
+                    >
+                      <Strong className="block text-sm">Standalone Widget</Strong>
+                      <Text className="text-xs text-gray-500">
+                        Add content directly to this widget
+                      </Text>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setCreateMode('channel-based')}
+                      className={`p-3 border rounded-lg text-left ${
+                        createMode === 'channel-based'
+                          ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
+                          : 'border-gray-300 hover:border-gray-400'
+                      }`}
+                    >
+                      <Strong className="block text-sm">Channel-based</Strong>
+                      <Text className="text-xs text-gray-500">
+                        Connect to an existing channel
+                      </Text>
+                    </button>
+                  </div>
+                </div>
+
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
                   <Input
@@ -520,24 +606,27 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                   />
                 </div>
 
-                <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Channel</label>
-                  <select
-                    value={formChannelId}
-                    onChange={(e) => setFormChannelId(e.target.value)}
-                    className="w-full rounded-lg border border-gray-300 px-3 py-2"
-                  >
-                    <option value="">Select a channel...</option>
-                    {channels.map(channel => (
-                      <option key={channel.id} value={channel.id}>{channel.name}</option>
-                    ))}
-                  </select>
-                  {channels.length === 0 && (
-                    <Text className="text-sm text-gray-500 mt-1">
-                      No channels found. Create a channel first.
-                    </Text>
-                  )}
-                </div>
+                {/* Only show channel selection in channel-based mode */}
+                {createMode === 'channel-based' && (
+                  <div>
+                    <label className="block text-sm font-medium text-gray-700 mb-1">Channel</label>
+                    <select
+                      value={formChannelId}
+                      onChange={(e) => setFormChannelId(e.target.value)}
+                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
+                    >
+                      <option value="">Select a channel...</option>
+                      {channels.map(channel => (
+                        <option key={channel.id} value={channel.id}>{channel.name}</option>
+                      ))}
+                    </select>
+                    {channels.length === 0 && (
+                      <Text className="text-sm text-gray-500 mt-1">
+                        No channels found. Create a channel first.
+                      </Text>
+                    )}
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-sm font-medium text-gray-700 mb-1">Greeting Message</label>
@@ -605,7 +694,10 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
               <div className="flex justify-end gap-2 mt-6">
                 <Button outline onClick={() => setShowCreateModal(false)}>Cancel</Button>
-                <Button onClick={handleCreateWidget} disabled={submitting || !formName || !formChannelId}>
+                <Button
+                  onClick={handleCreateWidget}
+                  disabled={submitting || !formName || (createMode === 'channel-based' && !formChannelId)}
+                >
                   {submitting ? 'Creating...' : 'Create Widget'}
                 </Button>
               </div>
@@ -850,9 +942,9 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
               <TableHead>
                 <TableRow>
                   <TableHeader>Name</TableHeader>
-                  <TableHeader>Channel</TableHeader>
+                  <TableHeader>Source</TableHeader>
                   <TableHeader>Status</TableHeader>
-                  <TableHeader>Appearance</TableHeader>
+                  <TableHeader>Content</TableHeader>
                   <TableHeader>Actions</TableHeader>
                 </TableRow>
               </TableHead>
@@ -862,32 +954,39 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     <TableCell>
                       <Strong>{widget.name}</Strong>
                       <div className="text-xs text-gray-500 font-mono">
-                        {widget.id.substring(0, 8)}...
+                        {widget.slug || widget.id.substring(0, 8) + '...'}
                       </div>
                     </TableCell>
                     <TableCell>
-                      {widget.channel?.name || 'Unknown'}
+                      {widget.channel?.name ? (
+                        <Badge color="purple">{widget.channel.name}</Badge>
+                      ) : (
+                        <Badge color="blue">Standalone</Badge>
+                      )}
                     </TableCell>
                     <TableCell>
-                      <Badge color={widget.status === 'active' ? 'green' : widget.status === 'inactive' ? 'red' : 'yellow'}>
-                        {widget.status}
-                      </Badge>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex items-center gap-2">
-                        <div
-                          className="w-6 h-6 rounded border border-gray-300"
-                          style={{ backgroundColor: widget.branding?.primaryColor || '#3B82F6' }}
-                        />
-                        <Text className="text-sm">{widget.branding?.position || 'bottom-right'}</Text>
+                      <div className="flex flex-col gap-1">
+                        <Badge color={widget.status === 'active' ? 'green' : widget.status === 'inactive' ? 'red' : 'yellow'}>
+                          {widget.status}
+                        </Badge>
+                        {widget.kernelStatus && widget.kernelStatus !== 'created' && (
+                          <Badge color={widget.kernelStatus === 'failed' ? 'red' : 'yellow'}>
+                            Kernel: {widget.kernelStatus}
+                          </Badge>
+                        )}
                       </div>
+                    </TableCell>
+                    <TableCell>
+                      <Text className="text-sm">
+                        {widget.contentSources?.length || 0} sources
+                      </Text>
                     </TableCell>
                     <TableCell>
                       <div className="flex items-center gap-1">
                         <a
                           href={`/widgets/${widget.id}`}
                           className="p-1 hover:bg-gray-100 rounded"
-                          title="Manage URL content"
+                          title="Manage widget content"
                         >
                           <GlobeAltIcon className="h-4 w-4 text-green-500" />
                         </a>

@@ -41,36 +41,10 @@ router.get('/', validateAuth0Token, requireAuth, getWidgets);
  */
 router.post('/', validateAuth0Token, requireAuth, createWidget);
 
-/**
- * @route   GET /api/widgets/:id
- * @desc    Get a widget by ID
- * @access  Private
- */
-router.get('/:id', validateAuth0Token, requireAuth, getWidget);
-
-/**
- * @route   GET /api/widgets/:id/embed-code
- * @desc    Get embed code for a widget
- * @access  Private
- */
-router.get('/:id/embed-code', validateAuth0Token, requireAuth, getEmbedCode);
-
-/**
- * @route   PUT /api/widgets/:id
- * @desc    Update a widget
- * @access  Private
- */
-router.put('/:id', validateAuth0Token, requireAuth, updateWidget);
-
-/**
- * @route   DELETE /api/widgets/:id
- * @desc    Delete a widget
- * @access  Private
- */
-router.delete('/:id', validateAuth0Token, requireAuth, deleteWidget);
-
 // ============================================================================
 // Widget-Centric Routes (Phase 4)
+// IMPORTANT: These routes MUST be defined BEFORE the /:id routes to prevent
+// "centric" from being interpreted as a widget ID parameter.
 // These routes support the new widget-centric architecture where widgets
 // own kernels and content sources directly, without requiring a channel.
 // ============================================================================
@@ -102,6 +76,39 @@ router.get('/centric/:id', validateAuth0Token, requireAuth, getWidgetCentric);
  * @access  Private
  */
 router.delete('/centric/:id', validateAuth0Token, requireAuth, deleteWidgetCentric);
+
+// ============================================================================
+// Legacy Widget Routes (channel-based)
+// These routes use :id parameter and must come AFTER literal path routes
+// ============================================================================
+
+/**
+ * @route   GET /api/widgets/:id
+ * @desc    Get a widget by ID
+ * @access  Private
+ */
+router.get('/:id', validateAuth0Token, requireAuth, getWidget);
+
+/**
+ * @route   GET /api/widgets/:id/embed-code
+ * @desc    Get embed code for a widget
+ * @access  Private
+ */
+router.get('/:id/embed-code', validateAuth0Token, requireAuth, getEmbedCode);
+
+/**
+ * @route   PUT /api/widgets/:id
+ * @desc    Update a widget
+ * @access  Private
+ */
+router.put('/:id', validateAuth0Token, requireAuth, updateWidget);
+
+/**
+ * @route   DELETE /api/widgets/:id
+ * @desc    Delete a widget
+ * @access  Private
+ */
+router.delete('/:id', validateAuth0Token, requireAuth, deleteWidget);
 
 /**
  * @route   POST /api/widgets/:widgetId/kernel

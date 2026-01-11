@@ -9,7 +9,7 @@ import http from 'http';
 import { config } from './config/environment';
 import { logger } from './config/logger';
 import { errorHandler } from './api/middlewares/errorHandler';
-import { sessionStore } from './config/sessionStore';
+import { sessionStore, initializeSessionStore } from './config/sessionStore';
 import { testDbConnection } from './config/db';
 import fs from 'fs';
 import { videoProcStatusSubscriber } from './services/processing/videoProcStatusSubscriber';
@@ -65,6 +65,7 @@ import Transcript from './db/models/Transcript';
 import ApiKey from './db/models/ApiKey';
 import UserApiKey from './db/models/UserApiKey';
 import UrlSource from './db/models/UrlSource';
+import ContentSource from './db/models/ContentSource';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -296,7 +297,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource, ContentSource };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
@@ -311,7 +312,16 @@ if (process.env.NODE_ENV !== 'test') {
   // Test database connection before starting server - no migrations needed as init.sql handles table creation
   testDbConnection()
     .then(async () => {
-      // Start the server after successful database connection
+      // Initialize session store (creates express_sessions table if needed)
+      // This must succeed before the server can accept requests
+      try {
+        await initializeSessionStore();
+      } catch (error) {
+        logger.error('Application startup failed due to session store initialization error');
+        process.exit(1);
+      }
+
+      // Start the server after successful database connection and session store init
       server.listen(PORT, () => {
         logger.info(`Server running on port ${PORT}`);
         logger.info(`Auth routes enabled - Auth0 integration active`);

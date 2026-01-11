@@ -605,7 +605,13 @@ ALTER TABLE widgets ADD COLUMN IF NOT EXISTS retry_count INTEGER DEFAULT 0;
 ALTER TABLE widgets ALTER COLUMN channel_id DROP NOT NULL;
 
 -- Add unique constraint for user_id + slug combination
-ALTER TABLE widgets ADD CONSTRAINT IF NOT EXISTS widgets_user_slug_unique UNIQUE (user_id, slug);
+-- Use DO block since ALTER TABLE ADD CONSTRAINT doesn't support IF NOT EXISTS
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'widgets_user_slug_unique') THEN
+        ALTER TABLE widgets ADD CONSTRAINT widgets_user_slug_unique UNIQUE (user_id, slug);
+    END IF;
+END $$;
 
 -- Unified content sources table
 -- This table consolidates videos, uploads, and url_sources into a single polymorphic model

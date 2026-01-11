@@ -111,12 +111,16 @@ class ContentSourceService {
     logger.info(`Created YouTube content source ${contentSource.id} for widget ${widgetId}`);
 
     // Publish processing job
+    // Include video_id for compatibility with YouTube transcriptor service
     await this.publishProcessingJob({
       contentSourceId: contentSource.id,
       widgetId,
       userId,
       sourceType: 'youtube',
-      youtubeVideoId: dto.youtubeVideoId
+      youtubeVideoId: dto.youtubeVideoId,
+      // Legacy fields for transcriptor compatibility
+      video_id: dto.youtubeVideoId,  // Transcriptor uses this to download video
+      content_source_id: contentSource.id  // For status update routing
     });
 
     return contentSource;
@@ -425,10 +429,21 @@ class ContentSourceService {
 
   /**
    * Publish a processing job to Pub/Sub
+   * Routes to the appropriate topic based on source type:
+   * - YouTube videos → video-processing-requests (handled by YouTube transcriptor)
+   * - Documents → upload-processing-requests (handled by document processor)
+   * - URLs → upload-processing-requests (handled by URL processor)
    */
   private async publishProcessingJob(jobData: any): Promise<void> {
     try {
-      const topicName = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-processing-requests';
+      // Route YouTube content to video processing topic, others to upload processing topic
+      let topicName: string;
+      if (jobData.sourceType === 'youtube') {
+        topicName = process.env.GCP_PUBSUB_TOPIC || 'video-processing-requests';
+      } else {
+        topicName = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-processing-requests';
+      }
+
       const topic = this.pubSubClient.topic(topicName);
 
       const messageData = {
@@ -440,7 +455,7 @@ class ContentSourceService {
       const messageBuffer = Buffer.from(JSON.stringify(messageData));
       await topic.publishMessage({ data: messageBuffer });
 
-      logger.debug(`Published processing job for content source ${jobData.contentSourceId}`);
+      logger.debug(`Published processing job for content source ${jobData.contentSourceId} to topic ${topicName}`);
     } catch (error: any) {
       logger.error(`Failed to publish processing job:`, error);
       throw error;

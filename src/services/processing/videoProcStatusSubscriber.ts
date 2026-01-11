@@ -369,10 +369,31 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       if (!video) {
         try {
           video = await Video.findOne({ where: { youtubeId: videoId } });
-          
+
           if (video) {
             logger.info(`Found video by YouTube ID: ${videoId}, Database ID: ${video.id}`);
           } else {
+            // Fallback: Check if this is a widget-centric ContentSource
+            // ContentSource stores youtubeVideoId in metadata.youtubeVideoId
+            logger.debug(`Video not found, checking ContentSource for YouTube ID: ${videoId}`);
+
+            // Search through all YouTube content sources to find matching video ID
+            const allYouTubeContent = await ContentSource.findAll({
+              where: { sourceType: 'youtube' }
+            });
+
+            const matchingContent = allYouTubeContent.find(cs => {
+              const metadata = cs.metadata as any;
+              return metadata?.youtubeVideoId === videoId;
+            });
+
+            if (matchingContent) {
+              logger.info(`Found ContentSource by YouTube ID: ${videoId}, ContentSource ID: ${matchingContent.id}`);
+              // Route to widget content status handler
+              await this.updateContentSourceStatusFromVideo(matchingContent, statusUpdate);
+              return;
+            }
+
             logger.warn(`Video not found for status update. Tried YouTube ID: ${videoId}`);
             return;
           }
@@ -454,6 +475,76 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       logger.info(`Updated status for video ${videoId} (DB ID: ${video.id}, YouTube ID: ${video.youtubeId}) to ${processingStatus} (${progress}%)`);
     } catch (error) {
       logger.error(`Error updating video status in database:`, error);
+      throw error;
+    }
+  }
+
+  /**
+   * Update ContentSource status from video processing status message
+   * Used when video processing updates are for widget-centric ContentSource entries
+   */
+  private async updateContentSourceStatusFromVideo(
+    contentSource: ContentSource,
+    statusUpdate: StatusMessage
+  ): Promise<void> {
+    try {
+      const { status, progress, stage, error } = statusUpdate;
+
+      // Map status to ContentSource processing status
+      let processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
+      switch (status) {
+        case 'started':
+          processingStatus = 'processing';
+          break;
+        case 'processing':
+          processingStatus = 'processing';
+          break;
+        case 'completed':
+          processingStatus = 'completed';
+          break;
+        case 'failed':
+          processingStatus = 'failed';
+          break;
+        default:
+          processingStatus = 'processing';
+      }
+
+      // Update content source
+      const updateData: any = {
+        processingStatus,
+        processingProgress: progress,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      };
+
+      if (stage) {
+        updateData.processingStage = stage;
+      }
+
+      if (processingStatus === 'processing' && !contentSource.processingStartedAt) {
+        updateData.processingStartedAt = new Date();
+      }
+
+      if (processingStatus === 'completed') {
+        updateData.processingCompletedAt = new Date();
+      }
+
+      await contentSource.update(updateData);
+
+      // Emit event for WebSocket to broadcast
+      this.emit('contentSourceStatusUpdate', {
+        contentSourceId: contentSource.id,
+        widgetId: contentSource.widgetId,
+        processingStatus,
+        processingProgress: progress,
+        processingStage: stage || null,
+        processingError: error || null,
+        processingLastUpdated: new Date()
+      });
+
+      logger.info(`Updated ContentSource ${contentSource.id} status from video processing: ${processingStatus} (${progress}%)`);
+    } catch (error: any) {
+      logger.error(`Error updating ContentSource status from video processing: ${error.message}`);
       throw error;
     }
   }

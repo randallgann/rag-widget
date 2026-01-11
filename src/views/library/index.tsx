@@ -200,6 +200,10 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
                 <HomeIcon />
                 <SidebarLabel>Dashboard</SidebarLabel>
               </SidebarItem>
+              <SidebarItem href="/widgets">
+                <CodeBracketIcon />
+                <SidebarLabel>Widgets</SidebarLabel>
+              </SidebarItem>
               <SidebarItem href="/channels">
                 <VideoCameraIcon />
                 <SidebarLabel>YouTube</SidebarLabel>
@@ -211,10 +215,6 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
               <SidebarItem current href="/library">
                 <FolderIcon />
                 <SidebarLabel>Library</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/widgets">
-                <CodeBracketIcon />
-                <SidebarLabel>Widgets</SidebarLabel>
               </SidebarItem>
               <SidebarItem href="/settings/billing">
                 <TicketIcon />

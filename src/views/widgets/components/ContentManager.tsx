@@ -1,0 +1,342 @@
+import React, { useState, useEffect, useCallback } from 'react';
+import { Heading } from '../../../components/heading';
+import { Text } from '../../../components/text';
+import { Button } from '../../../components/button';
+import { Badge } from '../../../components/badge';
+import { ContentList, ContentSourceItem } from './ContentList';
+import { AddContentModal, AddYouTubeData, AddDocumentData, AddUrlData } from './AddContentModal';
+import {
+  PlusIcon,
+  FunnelIcon,
+  VideoCameraIcon,
+  DocumentTextIcon,
+  GlobeAltIcon,
+  DocumentDuplicateIcon
+} from '@heroicons/react/16/solid';
+import { ContentSourceType } from '../../../types/contentSource';
+
+interface ContentManagerProps {
+  widgetId: string;
+  authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
+}
+
+interface ContentStats {
+  total: number;
+  byType: {
+    youtube: number;
+    upload: number;
+    url: number;
+  };
+  byStatus: {
+    pending: number;
+    processing: number;
+    completed: number;
+    failed: number;
+  };
+}
+
+/**
+ * Main component for managing all content sources in a widget
+ */
+export const ContentManager: React.FC<ContentManagerProps> = ({
+  widgetId,
+  authenticatedFetch
+}) => {
+  const [content, setContent] = useState<ContentSourceItem[]>([]);
+  const [stats, setStats] = useState<ContentStats | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [showAddModal, setShowAddModal] = useState(false);
+  const [filterType, setFilterType] = useState<ContentSourceType | 'all'>('all');
+
+  /**
+   * Fetch all content sources for the widget
+   */
+  const fetchContent = useCallback(async () => {
+    try {
+      const response = await authenticatedFetch(`/api/widgets/${widgetId}/content`);
+      if (!response.ok) {
+        throw new Error('Failed to fetch content');
+      }
+      const data = await response.json();
+      const contentSources = data.data?.contentSources || [];
+      setContent(contentSources);
+
+      // Calculate stats locally
+      const calculatedStats: ContentStats = {
+        total: contentSources.length,
+        byType: {
+          youtube: contentSources.filter((c: ContentSourceItem) => c.sourceType === 'youtube').length,
+          upload: contentSources.filter((c: ContentSourceItem) => c.sourceType === 'upload').length,
+          url: contentSources.filter((c: ContentSourceItem) => c.sourceType === 'url').length
+        },
+        byStatus: {
+          pending: contentSources.filter((c: ContentSourceItem) => c.processingStatus === 'pending').length,
+          processing: contentSources.filter((c: ContentSourceItem) => c.processingStatus === 'processing').length,
+          completed: contentSources.filter((c: ContentSourceItem) => c.processingStatus === 'completed').length,
+          failed: contentSources.filter((c: ContentSourceItem) => c.processingStatus === 'failed').length
+        }
+      };
+      setStats(calculatedStats);
+    } catch (err: any) {
+      console.error('Error fetching content:', err);
+      setError(err.message);
+    }
+  }, [widgetId, authenticatedFetch]);
+
+  // Initial load
+  useEffect(() => {
+    const loadData = async () => {
+      setIsLoading(true);
+      await fetchContent();
+      setIsLoading(false);
+    };
+    loadData();
+  }, [fetchContent]);
+
+  // Polling for processing updates
+  useEffect(() => {
+    const hasProcessingContent = content.some(
+      c => c.processingStatus === 'pending' || c.processingStatus === 'processing'
+    );
+
+    if (!hasProcessingContent) return;
+
+    const pollInterval = setInterval(() => {
+      fetchContent();
+    }, 5000);
+
+    return () => clearInterval(pollInterval);
+  }, [content, fetchContent]);
+
+  /**
+   * Add YouTube video
+   */
+  const handleAddYouTube = async (data: AddYouTubeData) => {
+    const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/youtube`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.message || 'Failed to add YouTube video');
+    }
+
+    await fetchContent();
+  };
+
+  /**
+   * Add document (upload flow)
+   */
+  const handleAddDocument = async (data: AddDocumentData) => {
+    // First, upload the file to get GCS path
+    const formData = new FormData();
+    formData.append('file', data.file);
+
+    const uploadResponse = await authenticatedFetch('/api/upload', {
+      method: 'POST',
+      body: formData
+    });
+
+    if (!uploadResponse.ok) {
+      throw new Error('Failed to upload file');
+    }
+
+    const uploadResult = await uploadResponse.json();
+    const gcsPath = uploadResult.data?.gcsPath || uploadResult.data?.path;
+
+    if (!gcsPath) {
+      throw new Error('Upload succeeded but no GCS path returned');
+    }
+
+    // Then create the content source
+    const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/upload`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: data.title,
+        description: data.description,
+        originalFilename: data.file.name,
+        fileSize: data.file.size,
+        mimeType: data.file.type,
+        format: data.file.name.split('.').pop()?.toLowerCase() || 'unknown',
+        gcsPath
+      })
+    });
+
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.message || 'Failed to create content source');
+    }
+
+    await fetchContent();
+  };
+
+  /**
+   * Add URL for crawling
+   */
+  const handleAddUrl = async (data: AddUrlData) => {
+    const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/url`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data)
+    });
+
+    if (!response.ok) {
+      const result = await response.json();
+      throw new Error(result.message || 'Failed to add URL');
+    }
+
+    await fetchContent();
+  };
+
+  /**
+   * Delete content source
+   */
+  const handleDelete = async (contentId: string) => {
+    if (!confirm('Are you sure you want to delete this content? The vectors will be removed from the knowledge base.')) {
+      return;
+    }
+
+    try {
+      const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/${contentId}`, {
+        method: 'DELETE'
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to delete content');
+      }
+
+      await fetchContent();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  /**
+   * Retry failed content processing
+   */
+  const handleRetry = async (contentId: string) => {
+    try {
+      const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/${contentId}/retry`, {
+        method: 'POST'
+      });
+
+      if (!response.ok) {
+        throw new Error('Failed to retry processing');
+      }
+
+      await fetchContent();
+    } catch (err: any) {
+      setError(err.message);
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-center justify-between">
+        <div className="flex items-center gap-3">
+          <DocumentDuplicateIcon className="h-6 w-6 text-blue-600" />
+          <div>
+            <Heading level={3}>Content Sources</Heading>
+            <Text className="text-gray-500 text-sm">
+              Manage the knowledge base content for your widget.
+            </Text>
+          </div>
+        </div>
+        <Button onClick={() => setShowAddModal(true)}>
+          <PlusIcon className="h-4 w-4 mr-1" />
+          Add Content
+        </Button>
+      </div>
+
+      {/* Stats */}
+      {stats && stats.total > 0 && (
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+          <div className="bg-gray-50 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-gray-900">{stats.total}</div>
+            <div className="text-xs text-gray-500">Total Sources</div>
+          </div>
+          <div className="bg-red-50 rounded-lg p-4 text-center cursor-pointer hover:bg-red-100" onClick={() => setFilterType(filterType === 'youtube' ? 'all' : 'youtube')}>
+            <div className="text-2xl font-bold text-red-600">{stats.byType.youtube}</div>
+            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+              <VideoCameraIcon className="h-3 w-3" />
+              YouTube
+            </div>
+          </div>
+          <div className="bg-blue-50 rounded-lg p-4 text-center cursor-pointer hover:bg-blue-100" onClick={() => setFilterType(filterType === 'upload' ? 'all' : 'upload')}>
+            <div className="text-2xl font-bold text-blue-600">{stats.byType.upload}</div>
+            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+              <DocumentTextIcon className="h-3 w-3" />
+              Documents
+            </div>
+          </div>
+          <div className="bg-green-50 rounded-lg p-4 text-center cursor-pointer hover:bg-green-100" onClick={() => setFilterType(filterType === 'url' ? 'all' : 'url')}>
+            <div className="text-2xl font-bold text-green-600">{stats.byType.url}</div>
+            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+              <GlobeAltIcon className="h-3 w-3" />
+              URLs
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Processing status alert */}
+      {stats && (stats.byStatus.pending > 0 || stats.byStatus.processing > 0) && (
+        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-center gap-3">
+          <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
+          <Text className="text-blue-700 text-sm">
+            {stats.byStatus.processing} processing, {stats.byStatus.pending} pending
+          </Text>
+        </div>
+      )}
+
+      {/* Filter indicator */}
+      {filterType !== 'all' && (
+        <div className="flex items-center gap-2">
+          <FunnelIcon className="h-4 w-4 text-gray-400" />
+          <Text className="text-sm text-gray-600">
+            Filtering by: <Badge color="blue">{filterType}</Badge>
+          </Text>
+          <button
+            onClick={() => setFilterType('all')}
+            className="text-sm text-blue-600 hover:underline"
+          >
+            Clear filter
+          </button>
+        </div>
+      )}
+
+      {/* Error display */}
+      {error && (
+        <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
+          <Text className="text-red-700">{error}</Text>
+        </div>
+      )}
+
+      {/* Content List */}
+      <ContentList
+        content={content}
+        onDelete={handleDelete}
+        onRetry={handleRetry}
+        isLoading={isLoading}
+        filterType={filterType}
+      />
+
+      {/* Add Content Modal */}
+      <AddContentModal
+        isOpen={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        widgetId={widgetId}
+        onAddYouTube={handleAddYouTube}
+        onAddDocument={handleAddDocument}
+        onAddUrl={handleAddUrl}
+      />
+    </div>
+  );
+};
+
+export default ContentManager;
