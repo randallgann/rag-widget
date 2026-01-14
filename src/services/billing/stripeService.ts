@@ -249,3 +249,49 @@ export class StripeService {
 }
 
 export const stripeService = new StripeService();
+
+/**
+ * Seed Stripe price IDs from environment variables into the database.
+ * This should be called at app startup to ensure subscription plans have their price IDs.
+ *
+ * Environment variables:
+ * - STRIPE_PRICE_STARTER_MONTHLY: Price ID for Starter plan
+ * - STRIPE_PRICE_PRO_MONTHLY: Price ID for Pro plan
+ * - STRIPE_PRICE_BUSINESS_MONTHLY: Price ID for Business plan
+ */
+export async function seedStripePriceIds(): Promise<void> {
+  const priceMapping: Record<string, string | undefined> = {
+    'Starter': process.env.STRIPE_PRICE_STARTER_MONTHLY,
+    'Pro': process.env.STRIPE_PRICE_PRO_MONTHLY,
+    'Business': process.env.STRIPE_PRICE_BUSINESS_MONTHLY,
+  };
+
+  let updated = 0;
+  let skipped = 0;
+
+  for (const [planName, priceId] of Object.entries(priceMapping)) {
+    if (!priceId) {
+      logger.warn(`No Stripe price ID configured for ${planName} plan (STRIPE_PRICE_${planName.toUpperCase()}_MONTHLY)`);
+      skipped++;
+      continue;
+    }
+
+    try {
+      const [affectedRows] = await SubscriptionPlan.update(
+        { stripePriceId: priceId },
+        { where: { name: planName } }
+      );
+
+      if (affectedRows > 0) {
+        logger.info(`Updated ${planName} plan with Stripe price ID: ${priceId}`);
+        updated++;
+      } else {
+        logger.warn(`No subscription plan found with name: ${planName}`);
+      }
+    } catch (error: any) {
+      logger.error(`Failed to update Stripe price ID for ${planName}:`, error);
+    }
+  }
+
+  logger.info(`Stripe price ID seeding complete: ${updated} updated, ${skipped} skipped`);
+}

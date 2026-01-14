@@ -160,6 +160,41 @@ spec:
             secretKeyRef:
               name: stripe-secret
               key: STRIPE_WEBHOOK_SECRET
+        - name: STRIPE_PRICE_STARTER_MONTHLY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PRICE_STARTER_MONTHLY
+              optional: true
+        - name: STRIPE_PRICE_PRO_MONTHLY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PRICE_PRO_MONTHLY
+              optional: true
+        - name: STRIPE_PRICE_BUSINESS_MONTHLY
+          valueFrom:
+            secretKeyRef:
+              name: stripe-secret
+              key: STRIPE_PRICE_BUSINESS_MONTHLY
+              optional: true
+        # Firecrawl Web Crawling Configuration
+        - name: FIRECRAWL_API_KEY
+          valueFrom:
+            secretKeyRef:
+              name: api-keys-secret
+              key: FIRECRAWL_API_KEY
+        # URL Content Crawling Pub/Sub Configuration
+        - name: URL_PROCESSING_TOPIC
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: URL_PROCESSING_TOPIC
+        - name: URL_PROCESSING_SUBSCRIPTION
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: URL_PROCESSING_SUBSCRIPTION
         resources:
           requests:
             memory: "512Mi"

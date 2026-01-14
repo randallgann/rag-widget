@@ -18,6 +18,7 @@ import { documentProcessorService } from './services/processing/documentPubSubHa
 import { urlContentProcessorService } from './services/processing/urlContentProcessor';
 import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
+import { seedStripePriceIds } from './services/billing/stripeService';
 
 // Initialize GCP environment for authentication
 try {
@@ -319,6 +320,14 @@ if (process.env.NODE_ENV !== 'test') {
       } catch (error) {
         logger.error('Application startup failed due to session store initialization error');
         process.exit(1);
+      }
+
+      // Seed Stripe price IDs from environment variables (non-blocking)
+      try {
+        await seedStripePriceIds();
+      } catch (error) {
+        logger.error('Failed to seed Stripe price IDs:', error);
+        // Continue application execution - Stripe price IDs can be configured manually
       }
 
       // Start the server after successful database connection and session store init
