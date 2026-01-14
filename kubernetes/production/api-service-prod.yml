@@ -103,6 +103,11 @@ spec:
             secretKeyRef:
               name: auth0-secret
               key: SESSION_KEY
+        - name: API_KEY_ENCRYPTION_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: auth0-secret
+              key: API_KEY_ENCRYPTION_SECRET
         - name: YOUTUBE_API_KEY
           valueFrom:
             secretKeyRef:
