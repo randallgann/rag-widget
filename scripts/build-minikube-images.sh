@@ -34,9 +34,10 @@ usage() {
     echo "Usage: $0 [OPTIONS] [IMAGE...]"
     echo ""
     echo "Options:"
-    echo "  -h, --help     Show this help message"
-    echo "  -l, --list     List available images"
-    echo "  -s, --skip-npm Skip npm build step"
+    echo "  -h, --help       Show this help message"
+    echo "  -l, --list       List available images"
+    echo "  -s, --skip-npm   Skip npm build step"
+    echo "  -t, --tag TAG    Use custom tag instead of 'latest' (e.g., feature-name)"
     echo ""
     echo "Images:"
     echo "  api-service    Main API service (rag-widget-api-service)"
@@ -46,16 +47,17 @@ usage() {
     echo "  transcriptor   YouTube transcription service (youtube-video-transcriptor)"
     echo ""
     echo "Examples:"
-    echo "  $0                    # Build all images"
-    echo "  $0 api-service        # Build only api-service"
-    echo "  $0 api-service postgres  # Build api-service and postgres"
-    echo "  $0 -s api-service     # Build api-service, skip npm build"
+    echo "  $0                           # Build all images with :latest tag"
+    echo "  $0 api-service               # Build only api-service"
+    echo "  $0 -t unified-sidebar api-service  # Build api-service with custom tag"
+    echo "  $0 -s api-service            # Build api-service, skip npm build"
     echo ""
     exit 0
 }
 
 # Parse arguments
 SKIP_NPM=false
+IMAGE_TAG="latest"
 IMAGES_TO_BUILD=()
 
 while [[ $# -gt 0 ]]; do
@@ -70,6 +72,10 @@ while [[ $# -gt 0 ]]; do
         -s|--skip-npm)
             SKIP_NPM=true
             shift
+            ;;
+        -t|--tag)
+            IMAGE_TAG="$2"
+            shift 2
             ;;
         api-service|frontend|postgres|chat-copilot|transcriptor)
             IMAGES_TO_BUILD+=("$1")
@@ -91,6 +97,7 @@ fi
 echo -e "${BLUE}🏗️  Building Docker Images for Minikube${NC}"
 echo ""
 print_status "Images to build: ${IMAGES_TO_BUILD[*]}"
+print_status "Image tag: ${IMAGE_TAG}"
 echo ""
 
 # Check if we need npm build (only for api-service)
@@ -144,10 +151,10 @@ should_build() {
 
 # Build api-service image
 if should_build "api-service"; then
-    print_status "Building api-service image..."
-    docker build -t rag-widget-api-service:latest --build-arg PORT=3001 --build-arg APP_TYPE=api-service -f Dockerfile . >/dev/null 2>&1
+    print_status "Building api-service image (tag: ${IMAGE_TAG})..."
+    docker build -t rag-widget-api-service:${IMAGE_TAG} --build-arg PORT=3001 --build-arg APP_TYPE=api-service -f Dockerfile . >/dev/null 2>&1
     if [[ $? -eq 0 ]]; then
-        print_success "api-service image built successfully"
+        print_success "api-service image built successfully (rag-widget-api-service:${IMAGE_TAG})"
     else
         print_error "Failed to build api-service image"
         exit 1
@@ -157,10 +164,10 @@ fi
 # Build frontend image
 if should_build "frontend"; then
     if [ -d "/home/rgann/rag-widget-minikube-cluster/test-landing-page" ]; then
-      print_status "Building frontend image..."
-      docker build -t rag-widget-frontend:latest -f /home/rgann/rag-widget-minikube-cluster/test-landing-page/Dockerfile /home/rgann/rag-widget-minikube-cluster/test-landing-page >/dev/null 2>&1
+      print_status "Building frontend image (tag: ${IMAGE_TAG})..."
+      docker build -t rag-widget-frontend:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/test-landing-page/Dockerfile /home/rgann/rag-widget-minikube-cluster/test-landing-page >/dev/null 2>&1
       if [[ $? -eq 0 ]]; then
-          print_success "frontend image built successfully"
+          print_success "frontend image built successfully (rag-widget-frontend:${IMAGE_TAG})"
       else
           print_error "Failed to build frontend image"
           exit 1
@@ -173,10 +180,10 @@ fi
 
 # Build postgres image
 if should_build "postgres"; then
-    print_status "Building postgres image..."
-    docker build -t rag-widget-postgres:latest -f database/Dockerfile database >/dev/null 2>&1
+    print_status "Building postgres image (tag: ${IMAGE_TAG})..."
+    docker build -t rag-widget-postgres:${IMAGE_TAG} -f database/Dockerfile database >/dev/null 2>&1
     if [[ $? -eq 0 ]]; then
-        print_success "postgres image built successfully"
+        print_success "postgres image built successfully (rag-widget-postgres:${IMAGE_TAG})"
     else
         print_error "Failed to build postgres image"
         exit 1
@@ -186,10 +193,10 @@ fi
 # Build chat-copilot-webapi image
 if should_build "chat-copilot"; then
     if [ -d "/home/rgann/rag-widget-minikube-cluster/chat-copilot" ]; then
-      print_status "Building chat-copilot-webapi image..."
-      docker build -t chat-copilot-webapi:latest -f /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/Dockerfile /home/rgann/rag-widget-minikube-cluster/chat-copilot >/dev/null 2>&1
+      print_status "Building chat-copilot-webapi image (tag: ${IMAGE_TAG})..."
+      docker build -t chat-copilot-webapi:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/Dockerfile /home/rgann/rag-widget-minikube-cluster/chat-copilot >/dev/null 2>&1
       if [[ $? -eq 0 ]]; then
-          print_success "chat-copilot-webapi image built successfully"
+          print_success "chat-copilot-webapi image built successfully (chat-copilot-webapi:${IMAGE_TAG})"
       else
           print_error "Failed to build chat-copilot-webapi image"
           exit 1
@@ -203,13 +210,19 @@ fi
 # Build youtube-video-transcriptor image
 if should_build "transcriptor"; then
     if [ -d "/home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor" ]; then
-      print_status "Building youtube-video-transcriptor image..."
+      # Transcriptor uses 'optimized' as base, append custom tag if not 'latest'
+      if [[ "$IMAGE_TAG" == "latest" ]]; then
+          TRANSCRIPTOR_TAG="optimized"
+      else
+          TRANSCRIPTOR_TAG="${IMAGE_TAG}"
+      fi
+      print_status "Building youtube-video-transcriptor image (tag: ${TRANSCRIPTOR_TAG})..."
       cd /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor
-      docker build -t youtube-video-transcriptor:optimized -f Dockerfile.optimized . >/dev/null 2>&1
+      docker build -t youtube-video-transcriptor:${TRANSCRIPTOR_TAG} -f Dockerfile.optimized . >/dev/null 2>&1
       build_result=$?
       cd /home/rgann/rag-widget-minikube-cluster/rag-widget  # Return to main directory
       if [[ $build_result -eq 0 ]]; then
-          print_success "youtube-video-transcriptor image built successfully"
+          print_success "youtube-video-transcriptor image built successfully (youtube-video-transcriptor:${TRANSCRIPTOR_TAG})"
       else
           print_error "Failed to build youtube-video-transcriptor image"
           exit 1
@@ -228,11 +241,26 @@ echo ""
 print_status "Images available in Minikube's Docker:"
 docker images --format "table {{.Repository}}\t{{.Tag}}\t{{.Size}}" | grep -E "REPOSITORY|rag-widget|chat-copilot|youtube-video"
 echo ""
-echo "To restart a deployment with the new image:"
-echo "  kubectl rollout restart deployment/<deployment-name>"
-echo ""
-echo "Quick restart commands:"
-echo "  kubectl rollout restart deployment/api-service"
-echo "  kubectl rollout restart deployment/frontend"
-echo "  kubectl rollout restart deployment/chat-copilot-webapi"
+
+if [[ "$IMAGE_TAG" != "latest" ]]; then
+    echo -e "${YELLOW}📦 Custom tag '${IMAGE_TAG}' was used.${NC}"
+    echo ""
+    echo "To deploy with this tag, update your kubernetes deployment:"
+    echo "  kubectl set image deployment/api-service api-service=rag-widget-api-service:${IMAGE_TAG}"
+    echo ""
+    echo "Or edit the deployment directly:"
+    echo "  kubectl edit deployment/api-service"
+    echo "  # Change image: rag-widget-api-service:latest to rag-widget-api-service:${IMAGE_TAG}"
+    echo ""
+    echo "To revert to latest:"
+    echo "  kubectl set image deployment/api-service api-service=rag-widget-api-service:latest"
+else
+    echo "To restart a deployment with the new image:"
+    echo "  kubectl rollout restart deployment/<deployment-name>"
+    echo ""
+    echo "Quick restart commands:"
+    echo "  kubectl rollout restart deployment/api-service"
+    echo "  kubectl rollout restart deployment/frontend"
+    echo "  kubectl rollout restart deployment/chat-copilot-webapi"
+fi
 echo ""

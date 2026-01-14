@@ -1,44 +1,11 @@
 import React, { useState, useEffect } from 'react';
-// Link component not currently used
-import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
-import { SidebarLayout } from '../../components/sidebar-layout';
-import {
-  Sidebar,
-  SidebarHeader,
-  SidebarBody,
-  SidebarFooter,
-  SidebarItem,
-  SidebarLabel,
-  SidebarSection,
-  SidebarSpacer
-} from '../../components/sidebar';
-import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
-import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
-import { TokenBalance } from '../../components/token-balance';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
 import { UserProfileResponse } from '../../types/api';
-import {
-  ArrowRightStartOnRectangleIcon,
-  ChevronUpIcon,
-  Cog8ToothIcon,
-  ShieldCheckIcon,
-  UserCircleIcon,
-  LightBulbIcon,
-} from '@heroicons/react/16/solid';
-import {
-  Cog6ToothIcon,
-  HomeIcon,
-  QuestionMarkCircleIcon,
-  SparklesIcon,
-  VideoCameraIcon,
-  CodeBracketIcon,
-  TicketIcon,
-} from '@heroicons/react/20/solid';
 
 interface BillingSettingsProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -66,44 +33,6 @@ interface SubscriptionDetails {
     currentPeriodEnd: string;
     cancelAtPeriodEnd: boolean;
   } | null;
-}
-
-function AccountDropdownMenu({
-  anchor,
-  userName: _userName,
-  onLogout
-}: {
-  anchor: 'top start' | 'bottom end';
-  userName?: string;
-  onLogout?: () => void;
-}) {
-  return (
-    <DropdownMenu className="min-w-64" anchor={anchor}>
-      <DropdownItem href="/settings/account">
-        <UserCircleIcon />
-        <DropdownLabel>My Account</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="/settings/preferences">
-        <Cog8ToothIcon />
-        <DropdownLabel>Preferences</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="#">
-        <ShieldCheckIcon />
-        <DropdownLabel>Privacy policy</DropdownLabel>
-      </DropdownItem>
-      <DropdownItem href="#">
-        <LightBulbIcon />
-        <DropdownLabel>Share feedback</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem onClick={onLogout}>
-        <ArrowRightStartOnRectangleIcon />
-        <DropdownLabel>Sign out</DropdownLabel>
-      </DropdownItem>
-    </DropdownMenu>
-  );
 }
 
 export default function BillingSettings({ authenticatedFetch, user: initialUser }: BillingSettingsProps) {
@@ -344,111 +273,8 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     }
   }, []);
 
-  const handleLogout = () => {
-    window.location.href = '/api/auth/logout';
-  };
-
   return (
-    <SidebarLayout
-      sidebar={
-        <Sidebar>
-          <SidebarHeader>
-            <div className="flex items-center">
-              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">llmexpert.io</span>
-            </div>
-          </SidebarHeader>
-
-          <SidebarBody>
-            <SidebarSection>
-              <SidebarItem href="/dashboard">
-                <HomeIcon />
-                <SidebarLabel>Dashboard</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/channels">
-                <VideoCameraIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/widgets">
-                <CodeBracketIcon />
-                <SidebarLabel>Widgets</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem current href="/settings/billing">
-                <TicketIcon />
-                <SidebarLabel>Billing</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/settings/account">
-                <Cog6ToothIcon />
-                <SidebarLabel>Settings</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-
-            <SidebarSpacer />
-
-            <SidebarSection>
-              <SidebarItem href="#">
-                <QuestionMarkCircleIcon />
-                <SidebarLabel>Support</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="#">
-                <SparklesIcon />
-                <SidebarLabel>Changelog</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-          </SidebarBody>
-
-          <SidebarFooter className="max-lg:hidden">
-            <Dropdown>
-              <DropdownButton as={SidebarItem}>
-                <span className="flex min-w-0 items-center gap-3">
-                  <Avatar 
-                    src={user?.picture}
-                    className="size-6"
-                  />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm/5 font-medium text-zinc-950 dark:text-white">{user?.name}</span>
-                    <span className="block truncate text-xs/5 font-normal text-zinc-500 dark:text-zinc-400">
-                      {user?.email}
-                    </span>
-                  </span>
-                </span>
-                <ChevronUpIcon />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="top start" onLogout={handleLogout} />
-            </Dropdown>
-          </SidebarFooter>
-        </Sidebar>
-      }
-      navbar={
-        <Navbar>
-          <NavbarSection>
-            <Heading level={1} className="text-lg font-medium">Billing & Usage</Heading>
-          </NavbarSection>
-          <NavbarSpacer />
-          <NavbarSection>
-            <TokenBalance
-              balance={tokenBalance}
-              trialTokens={trialStatus?.trialTokensRemaining || 0}
-              subscriptionStatus={trialStatus?.subscriptionStatus || 'active'}
-              showAddButton={false}
-              loading={loading}
-              error={error}
-              className="mr-4"
-            />
-            <Dropdown>
-              <DropdownButton as={NavbarItem}>
-                <Avatar 
-                  src={user?.picture}
-                  className="size-6" 
-                />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="bottom end" userName={user?.name} onLogout={handleLogout} />
-            </Dropdown>
-          </NavbarSection>
-        </Navbar>
-      }
-    >
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
+    <>
         {/* Page Header */}
         <div className="mb-8">
           <Heading>Billing & Usage</Heading>
@@ -614,7 +440,6 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
             </div>
           </>
         )}
-      </div>
-    </SidebarLayout>
+    </>
   );
 }

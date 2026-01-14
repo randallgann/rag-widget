@@ -4,6 +4,7 @@ import { UserProfileResponse } from '@/types/api';
 import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
 import { UploadProvider } from '../contexts/UploadContext';
+import { DashboardLayout } from '../components/DashboardLayout';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
 
@@ -558,7 +559,7 @@ const App: React.FC = () => {
       hasAccessToken: !!authState.accessToken,
       accessTokenLength: authState.accessToken ? authState.accessToken.length : 0
     });
-    
+
     return (
       <Route
         {...rest}
@@ -567,20 +568,20 @@ const App: React.FC = () => {
             logger.debug(`Loading state for protected route: ${rest.path}`);
             return <div className="loading">Loading authentication status...</div>;
           }
-          
+
           if (authState.isAuthenticated) {
             logger.debug(`User authenticated, rendering protected route: ${rest.path} with accessToken:`, {
               hasToken: !!authState.accessToken,
               tokenLength: authState.accessToken ? authState.accessToken.length : 0
             });
             // Make sure we're passing a user object that matches UserProfileResponse['user']
-            return <Component 
-              {...props} 
-              authenticatedFetch={authenticatedFetch} 
-              user={authState.user} 
+            return <Component
+              {...props}
+              authenticatedFetch={authenticatedFetch}
+              user={authState.user}
             />;
           }
-          
+
           logger.debug(`User not authenticated, redirecting to homepage from: ${rest.path}`);
           return <Redirect to={{ pathname: "/", state: { from: props.location } }} />;
         }}
@@ -614,6 +615,26 @@ const App: React.FC = () => {
         }}
       />
     );
+  };
+
+  // Handle user logout
+  const handleLogout = async (): Promise<void> => {
+    clearTokenRefreshTimer();
+    try {
+      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      // Clear auth state
+      latestAccessToken.current = null;
+      setAuthState({
+        isAuthenticated: false,
+        isLoading: false,
+        user: null,
+        accessToken: null,
+        tokenExpiresAt: null
+      });
+      window.location.href = window.location.origin;
+    } catch (err) {
+      logger.error('Logout failed:', err);
+    }
   };
 
   // Home page component
@@ -710,153 +731,187 @@ const App: React.FC = () => {
             return latestAccessToken.current || '';
           }}>
           <Switch>
+            {/* Guest route for home/landing page */}
             <GuestRoute exact path="/" component={HomePage} />
-            <ProtectedRoute exact path="/dashboard" component={Dashboard} />
-            <ProtectedRoute exact path="/channels" component={() => {
-              const ChannelsPage = React.lazy(() => import('./channels'));
-              return (
-                <React.Suspense fallback={<div>Loading channels page...</div>}>
-                  <ChannelsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
-                </React.Suspense>
-              );
-            }} />
-            <ProtectedRoute path="/channels/new" component={AddChannelButton} />
-            <ProtectedRoute exact path="/channels/:channelId" component={(props: any) => {
-              const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
-              return (
-                <React.Suspense fallback={<div>Loading channel details...</div>}>
-                  <ChannelDetailPage 
-                    {...props} 
-                    authenticatedFetch={authenticatedFetch} 
-                    user={authState.user} 
-                  />
-                </React.Suspense>
-              );
-            }} />
 
-            <ProtectedRoute path="/channels/:channelId/chat" component={(props: any) => {
-              const ChannelChat = React.lazy(() => import('./channels/chat'));
-              return (
-                <React.Suspense fallback={<div>Loading channel chat...</div>}>
-                  <ChannelChat 
-                    {...props} 
-                    authenticatedFetch={authenticatedFetch} 
-                    user={authState.user} 
-                  />
-                </React.Suspense>
-              );
-            }} />
-            
-            {/* Settings Routes */}
-            <ProtectedRoute exact path="/settings/billing" component={(props: any) => {
-              const BillingPage = React.lazy(() => import('./settings/billing'));
-              return (
-                <React.Suspense fallback={<div>Loading billing settings...</div>}>
-                  <BillingPage 
-                    {...props} 
-                    authenticatedFetch={authenticatedFetch} 
-                    user={authState.user} 
-                  />
-                </React.Suspense>
-              );
-            }} />
-            <ProtectedRoute exact path="/settings/account" component={(props: any) => {
-              const MyAccountPage = React.lazy(() => import('./settings/account'));
-              return (
-                <React.Suspense fallback={<div>Loading account settings...</div>}>
-                  <MyAccountPage 
-                    {...props} 
-                    authenticatedFetch={authenticatedFetch} 
-                    user={authState.user} 
-                  />
-                </React.Suspense>
-              );
-            }} />
-            
-            {/* Upload & Library Routes */}
-            <ProtectedRoute exact path="/upload" component={(props: any) => {
-              const UploadPage = React.lazy(() => import('./upload'));
-              return (
-                <React.Suspense fallback={<div>Loading upload page...</div>}>
-                  <UploadPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
-            <ProtectedRoute exact path="/library" component={(props: any) => {
-              const LibraryPage = React.lazy(() => import('./library'));
-              return (
-                <React.Suspense fallback={<div>Loading library page...</div>}>
-                  <LibraryPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
+            {/* All authenticated routes wrapped in DashboardLayout */}
+            <Route path="*" render={() => {
+              // Show loading state while checking authentication
+              if (authState.isLoading) {
+                return <div className="loading">Loading authentication status...</div>;
+              }
 
-            {/* API Keys Management */}
-            <ProtectedRoute exact path="/api-keys" component={(props: any) => {
-              const ApiKeysPage = React.lazy(() => import('./apiKeys'));
-              return (
-                <React.Suspense fallback={<div>Loading API keys page...</div>}>
-                  <ApiKeysPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
+              // Redirect to home if not authenticated
+              if (!authState.isAuthenticated) {
+                return <Redirect to="/" />;
+              }
 
-            {/* User AI Provider API Keys Management */}
-            <ProtectedRoute exact path="/user-api-keys" component={(props: any) => {
-              const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
+              // Render authenticated routes within DashboardLayout
               return (
-                <React.Suspense fallback={<div>Loading AI provider API keys page...</div>}>
-                  <UserApiKeysPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
+                <DashboardLayout user={authState.user} onLogout={handleLogout}>
+                  <Switch>
+                    <Route exact path="/dashboard" render={(props) => (
+                      <Dashboard
+                        {...props}
+                        authenticatedFetch={authenticatedFetch}
+                        user={authState.user}
+                      />
+                    )} />
 
-            {/* Widgets Management */}
-            <ProtectedRoute exact path="/widgets" component={(props: any) => {
-              const WidgetsPage = React.lazy(() => import('./widgets'));
-              return (
-                <React.Suspense fallback={<div>Loading widgets page...</div>}>
-                  <WidgetsPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
-            <ProtectedRoute exact path="/widgets/:widgetId" component={(props: any) => {
-              const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
-              return (
-                <React.Suspense fallback={<div>Loading widget details...</div>}>
-                  <WidgetDetailPage
-                    {...props}
-                    authenticatedFetch={authenticatedFetch}
-                    user={authState.user}
-                  />
-                </React.Suspense>
-              );
-            }} />
+                    <Route exact path="/channels" render={() => {
+                      const ChannelsPage = React.lazy(() => import('./channels'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading channels page...</div>}>
+                          <ChannelsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
+                        </React.Suspense>
+                      );
+                    }} />
 
-            {/* Catch all route - useful for debugging */}
-            <Route path="*" render={props => {
-              logger.warn(`Accessed unknown route: ${props.location.pathname}`);
-              return <Redirect to="/" />;
+                    <Route path="/channels/new" component={AddChannelButton} />
+
+                    <Route exact path="/channels/:channelId" render={(props) => {
+                      const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading channel details...</div>}>
+                          <ChannelDetailPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    <Route path="/channels/:channelId/chat" render={(props) => {
+                      const ChannelChat = React.lazy(() => import('./channels/chat'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading channel chat...</div>}>
+                          <ChannelChat
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* Settings Routes */}
+                    <Route exact path="/settings/billing" render={(props) => {
+                      const BillingPage = React.lazy(() => import('./settings/billing'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading billing settings...</div>}>
+                          <BillingPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    <Route exact path="/settings/account" render={(props) => {
+                      const MyAccountPage = React.lazy(() => import('./settings/account'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading account settings...</div>}>
+                          <MyAccountPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* Upload & Library Routes */}
+                    <Route exact path="/upload" render={(props) => {
+                      const UploadPage = React.lazy(() => import('./upload'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading upload page...</div>}>
+                          <UploadPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    <Route exact path="/library" render={(props) => {
+                      const LibraryPage = React.lazy(() => import('./library'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading library page...</div>}>
+                          <LibraryPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* API Keys Management */}
+                    <Route exact path="/api-keys" render={(props) => {
+                      const ApiKeysPage = React.lazy(() => import('./apiKeys'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading API keys page...</div>}>
+                          <ApiKeysPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* User AI Provider API Keys Management */}
+                    <Route exact path="/user-api-keys" render={(props) => {
+                      const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading AI provider API keys page...</div>}>
+                          <UserApiKeysPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* Widgets Management */}
+                    <Route exact path="/widgets" render={(props) => {
+                      const WidgetsPage = React.lazy(() => import('./widgets'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading widgets page...</div>}>
+                          <WidgetsPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    <Route exact path="/widgets/:widgetId" render={(props) => {
+                      const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading widget details...</div>}>
+                          <WidgetDetailPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
+                    {/* Catch all route for authenticated users - redirect to dashboard */}
+                    <Route path="*" render={(props) => {
+                      logger.warn(`Authenticated user accessed unknown route: ${props.location.pathname}`);
+                      return <Redirect to="/dashboard" />;
+                    }} />
+                  </Switch>
+                </DashboardLayout>
+              );
             }} />
           </Switch>
           </SignalRProvider>

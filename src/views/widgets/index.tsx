@@ -1,20 +1,5 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfileResponse } from '../../types/api';
-import { SidebarLayout } from '../../components/sidebar-layout';
-import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
-import {
-  Sidebar,
-  SidebarHeader,
-  SidebarBody,
-  SidebarFooter,
-  SidebarItem,
-  SidebarLabel,
-  SidebarSection,
-  SidebarSpacer
-} from '../../components/sidebar';
-import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
-import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
-import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text, Strong } from '../../components/text';
 import { Badge } from '../../components/badge';
@@ -22,13 +7,6 @@ import { Button } from '../../components/button';
 import { Input } from '../../components/input';
 import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '../../components/table';
 import {
-  ArrowRightStartOnRectangleIcon,
-  ChevronDownIcon,
-  ChevronUpIcon,
-  Cog8ToothIcon,
-  LightBulbIcon,
-  ShieldCheckIcon,
-  UserCircleIcon,
   KeyIcon,
   ClipboardDocumentIcon,
   TrashIcon,
@@ -41,12 +19,6 @@ import {
   ChatBubbleLeftRightIcon,
   GlobeAltIcon
 } from '@heroicons/react/16/solid';
-import {
-  Cog6ToothIcon,
-  HomeIcon,
-  QuestionMarkCircleIcon,
-  SparklesIcon,
-} from '@heroicons/react/20/solid';
 
 interface WidgetData {
   id: string;
@@ -105,44 +77,6 @@ interface EmbedCodeData {
 interface WidgetsPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
-}
-
-function AccountDropdownMenu({
-  anchor,
-  userName: _userName,
-  onLogout
-}: {
-  anchor: 'top start' | 'bottom end';
-  userName?: string;
-  onLogout?: () => void;
-}) {
-  return (
-    <DropdownMenu className="min-w-64" anchor={anchor}>
-      <DropdownItem href="/settings/account">
-        <UserCircleIcon />
-        <DropdownLabel>My Account</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="/settings/preferences">
-        <Cog8ToothIcon />
-        <DropdownLabel>Preferences</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="#">
-        <ShieldCheckIcon />
-        <DropdownLabel>Privacy policy</DropdownLabel>
-      </DropdownItem>
-      <DropdownItem href="#">
-        <LightBulbIcon />
-        <DropdownLabel>Share feedback</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem onClick={onLogout}>
-        <ArrowRightStartOnRectangleIcon />
-        <DropdownLabel>Sign out</DropdownLabel>
-      </DropdownItem>
-    </DropdownMenu>
-  );
 }
 
 const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: initialUser }) => {
@@ -247,10 +181,6 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     };
     initialize();
   }, []);
-
-  const handleLogout = async () => {
-    await handleLogoutUtil(authenticatedFetch);
-  };
 
   const resetForm = () => {
     setFormName('');
@@ -459,90 +389,18 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   }
 
   return (
-    <SidebarLayout
-      navbar={
-        <Navbar>
-          <NavbarSpacer />
-          <NavbarSection>
-            <Dropdown>
-              <DropdownButton as={NavbarItem}>
-                <Avatar src={user?.picture} />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="bottom end" userName={user?.name} onLogout={handleLogout} />
-            </Dropdown>
-          </NavbarSection>
-        </Navbar>
-      }
-      sidebar={
-        <Sidebar>
-          <SidebarHeader>
-            <Dropdown>
-              <DropdownButton as={SidebarItem}>
-                <Avatar src="/images/logo.png" />
-                <SidebarLabel>RAG Widget</SidebarLabel>
-                <ChevronDownIcon />
-              </DropdownButton>
-            </Dropdown>
-          </SidebarHeader>
-
-          <SidebarBody>
-            <SidebarSection>
-              <SidebarItem href="/dashboard">
-                <HomeIcon />
-                <SidebarLabel>Home</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/widgets" current>
-                <ChatBubbleLeftRightIcon />
-                <SidebarLabel>Widgets</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/channels">
-                <SparklesIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/api-keys">
-                <KeyIcon />
-                <SidebarLabel>API Keys</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-
-            <SidebarSpacer />
-
-            <SidebarSection>
-              <SidebarItem href="#">
-                <QuestionMarkCircleIcon />
-                <SidebarLabel>Support</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/settings/account">
-                <Cog6ToothIcon />
-                <SidebarLabel>Settings</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-          </SidebarBody>
-
-          <SidebarFooter>
-            <Dropdown>
-              <DropdownButton as={SidebarItem}>
-                <Avatar slot="icon" src={user?.picture} />
-                <SidebarLabel>{user?.name || 'User'}</SidebarLabel>
-                <ChevronUpIcon />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="top start" userName={user?.name} onLogout={handleLogout} />
-            </Dropdown>
-          </SidebarFooter>
-        </Sidebar>
-      }
-    >
-      <div className="max-w-6xl">
-        <div className="flex items-center justify-between mb-6">
-          <div>
-            <Heading>Widgets</Heading>
-            <Text className="mt-1">Create and manage embeddable chat widgets for your knowledge bases.</Text>
-          </div>
-          <Button onClick={() => { resetForm(); setShowCreateModal(true); }}>
-            <PlusIcon className="h-4 w-4 mr-1" />
-            Create Widget
-          </Button>
+    <>
+      {/* Page Header */}
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div>
+          <Heading level={1}>Widgets</Heading>
+          <Text className="mt-1">Create and manage embeddable chat widgets for your knowledge bases.</Text>
         </div>
+        <Button onClick={() => { resetForm(); setShowCreateModal(true); }}>
+          <PlusIcon className="h-4 w-4 mr-1" />
+          Create Widget
+        </Button>
+      </div>
 
         {error && (
           <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg">
@@ -1019,8 +877,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
             </Table>
           )}
         </div>
-      </div>
-    </SidebarLayout>
+    </>
   );
 };
 

@@ -3,97 +3,33 @@ import { useParams, Link } from 'react-router-dom';
 import { UserProfileResponse, ChannelResponse, VideoResponse } from '../../types/api';
 import { StatusChangeEvent, useVideoProcessing } from '../../contexts/VideoProcessingContext';
 import { VideoProcessingStatus } from '../../components/video-processing-status';
-import { SidebarLayout } from '../../components/sidebar-layout';
-import { handleLogout as handleLogoutUtil } from '../../utils/urlUtils';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { ModelSelector } from '../../components/model-selector';
-import { 
-  Sidebar, 
-  SidebarHeader, 
-  SidebarBody, 
-  SidebarFooter, 
-  SidebarItem, 
-  SidebarLabel,
-  SidebarSection,
-  SidebarSpacer
-} from '../../components/sidebar';
-import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from '../../components/navbar';
-import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from '../../components/dropdown';
-import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
 import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '../../components/table';
 import { Checkbox } from '../../components/checkbox';
+import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel } from '../../components/dropdown';
 import {
-  ArrowRightStartOnRectangleIcon,
   ChevronDownIcon,
   ChevronUpIcon,
-  Cog8ToothIcon,
-  LightBulbIcon,
-  ShieldCheckIcon,
-  UserCircleIcon,
   VideoCameraIcon,
   DocumentTextIcon,
-  CodeBracketIcon,
   TrashIcon,
   PencilIcon,
   ArrowPathIcon,
   MagnifyingGlassIcon,
   FunnelIcon,
   ChevronLeftIcon,
-  ChevronRightIcon
+  ChevronRightIcon,
+  SparklesIcon
 } from '@heroicons/react/16/solid';
-import {
-  Cog6ToothIcon,
-  HomeIcon,
-  QuestionMarkCircleIcon,
-  SparklesIcon,
-  TicketIcon,
-} from '@heroicons/react/20/solid';
 
 interface ChannelDetailPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
-}
-
-function AccountDropdownMenu({
-  anchor,
-  userName: _userName,
-  onLogout
-}: {
-  anchor: 'top start' | 'bottom end';
-  userName?: string;
-  onLogout?: () => void;
-}) {
-  return (
-    <DropdownMenu className="min-w-64" anchor={anchor}>
-      <DropdownItem href="/settings/account">
-        <UserCircleIcon />
-        <DropdownLabel>My Account</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="/settings/preferences">
-        <Cog8ToothIcon />
-        <DropdownLabel>Preferences</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="#">
-        <ShieldCheckIcon />
-        <DropdownLabel>Privacy policy</DropdownLabel>
-      </DropdownItem>
-      <DropdownItem href="#">
-        <LightBulbIcon />
-        <DropdownLabel>Share feedback</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem onClick={onLogout}>
-        <ArrowRightStartOnRectangleIcon />
-        <DropdownLabel>Sign out</DropdownLabel>
-      </DropdownItem>
-    </DropdownMenu>
-  )
 }
 
 // Helper to format duration (PT1H2M3S -> 1:02:03)
@@ -609,11 +545,6 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         });
     }
   }, [user, authenticatedFetch]);
-
-  // Function to handle user logout
-  const handleLogout = async (): Promise<void> => {
-    await handleLogoutUtil(authenticatedFetch);
-  };
 
   // Function to handle video selection
   const handleVideoSelection = async (videoId: string) => {
@@ -1144,104 +1075,25 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   }
 
   return (
-    <SidebarLayout
-      sidebar={
-        <Sidebar>
-          <SidebarHeader>
-            <div className="flex items-center">
-              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">llmexpert.io</span>
-            </div>
-          </SidebarHeader>
+    <>
+      {/* Page Header */}
+      <div className="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex items-center gap-4">
+          <Link to="/channels" className="text-zinc-500 hover:text-zinc-700">
+            <ChevronLeftIcon className="w-5 h-5" />
+          </Link>
+          <Heading level={1}>Channel Details</Heading>
+        </div>
+        <Button
+          color="blue"
+          onClick={handleRefreshChannel}
+          disabled={isRefreshing}
+        >
+          <ArrowPathIcon className={`w-5 h-5 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
+          {isRefreshing ? 'Refreshing...' : 'Refresh Channel'}
+        </Button>
+      </div>
 
-          <SidebarBody>
-            <SidebarSection>
-              <SidebarItem href="/dashboard">
-                <HomeIcon />
-                <SidebarLabel>Dashboard</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem current href="/channels">
-                <VideoCameraIcon />
-                <SidebarLabel>Channels</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/widgets">
-                <CodeBracketIcon />
-                <SidebarLabel>Widgets</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/settings/billing">
-                <TicketIcon />
-                <SidebarLabel>Billing</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="/settings">
-                <Cog6ToothIcon />
-                <SidebarLabel>Settings</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-
-            <SidebarSpacer />
-
-            <SidebarSection>
-              <SidebarItem href="#">
-                <QuestionMarkCircleIcon />
-                <SidebarLabel>Support</SidebarLabel>
-              </SidebarItem>
-              <SidebarItem href="#">
-                <SparklesIcon />
-                <SidebarLabel>Changelog</SidebarLabel>
-              </SidebarItem>
-            </SidebarSection>
-          </SidebarBody>
-
-          <SidebarFooter className="max-lg:hidden">
-            <Dropdown>
-              <DropdownButton as={SidebarItem}>
-                <span className="flex min-w-0 items-center gap-3">
-                  <Avatar 
-                    src={user?.picture}
-                    className="size-6"
-                  />
-                  <span className="min-w-0">
-                    <span className="block truncate text-sm/5 font-medium text-zinc-950 dark:text-white">{user?.name}</span>
-                    <span className="block truncate text-xs/5 font-normal text-zinc-500 dark:text-zinc-400">
-                      {user?.email}
-                    </span>
-                  </span>
-                </span>
-                <ChevronUpIcon />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="top start" onLogout={handleLogout} />
-            </Dropdown>
-          </SidebarFooter>
-        </Sidebar>
-      }
-      navbar={
-        <Navbar>
-          <NavbarSection>
-            <Heading level={1} className="text-lg font-medium">Channel Details</Heading>
-          </NavbarSection>
-          <NavbarSpacer />
-          <NavbarSection>
-            <Button 
-              color="blue" 
-              onClick={handleRefreshChannel}
-              disabled={isRefreshing}
-            >
-              <ArrowPathIcon className={`w-5 h-5 mr-2 ${isRefreshing ? 'animate-spin' : ''}`} />
-              {isRefreshing ? 'Refreshing...' : 'Refresh Channel'}
-            </Button>
-            <Dropdown>
-              <DropdownButton as={NavbarItem}>
-                <Avatar 
-                  src={user?.picture}
-                  className="size-6" 
-                />
-              </DropdownButton>
-              <AccountDropdownMenu anchor="bottom end" userName={user?.name} onLogout={handleLogout} />
-            </Dropdown>
-          </NavbarSection>
-        </Navbar>
-      }
-    >
       {/* Refresh Message */}
       {refreshMessage && (
         <div className={`mb-4 p-4 rounded-lg flex items-center justify-between ${
@@ -1674,7 +1526,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           <Text color="subtle">Loading videos...</Text>
         </div>
       )}
-    </SidebarLayout>
+    </>
   );
 };
 
