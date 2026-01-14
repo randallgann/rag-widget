@@ -75,6 +75,7 @@ spec:
       containers:
       - name: postgres
         image: ganntek/llmexpert.io:postgres-prod-latest
+        imagePullPolicy: Always
         ports:
         - containerPort: 5432
           name: postgres
