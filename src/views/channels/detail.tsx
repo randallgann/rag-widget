@@ -14,8 +14,6 @@ import { Checkbox } from '../../components/checkbox';
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel } from '../../components/dropdown';
 import {
   ChevronDownIcon,
-  ChevronUpIcon,
-  VideoCameraIcon,
   DocumentTextIcon,
   TrashIcon,
   PencilIcon,

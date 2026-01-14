@@ -7,7 +7,6 @@ import { Button } from '../../components/button';
 import { Input } from '../../components/input';
 import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '../../components/table';
 import {
-  KeyIcon,
   ClipboardDocumentIcon,
   TrashIcon,
   PlusIcon,

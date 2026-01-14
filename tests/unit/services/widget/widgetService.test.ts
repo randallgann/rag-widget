@@ -15,6 +15,13 @@ jest.mock('../../../../src/config/environment', () => ({
       baseUrl: 'http://test-api:3080',
       authType: 'bearer',
     },
+    database: {
+      host: 'localhost',
+      port: 5432,
+      username: 'test',
+      password: 'test',
+      database: 'test',
+    },
   },
 }));
 
@@ -35,9 +42,21 @@ jest.mock('../../../../src/db/models/Folder', () => ({
   },
 }));
 
+jest.mock('../../../../src/db/models/ContentSource', () => ({
+  __esModule: true,
+  default: {},
+}));
+
 jest.mock('../../../../src/services/auth/tokenService', () => ({
   tokenService: {
     getToken: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/services/kernel/kernelService', () => ({
+  kernelService: {
+    createChatSession: jest.fn(),
+    sendMessage: jest.fn(),
   },
 }));
 

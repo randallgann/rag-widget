@@ -20,7 +20,6 @@ import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
-import { Input } from '../../components/input';
 import { UrlManager } from './components/UrlManager';
 import { ContentManager } from './components/ContentManager';
 import {

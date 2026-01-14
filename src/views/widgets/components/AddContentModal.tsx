@@ -7,10 +7,8 @@ import {
   XMarkIcon,
   VideoCameraIcon,
   DocumentTextIcon,
-  GlobeAltIcon,
-  PlusIcon
+  GlobeAltIcon
 } from '@heroicons/react/16/solid';
-import { ContentSourceType } from '../../../types/contentSource';
 
 interface AddContentModalProps {
   isOpen: boolean;
@@ -52,7 +50,7 @@ type TabType = 'youtube' | 'document' | 'url';
 export const AddContentModal: React.FC<AddContentModalProps> = ({
   isOpen,
   onClose,
-  widgetId,
+  widgetId: _widgetId,
   onAddYouTube,
   onAddDocument,
   onAddUrl
@@ -65,7 +63,7 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
   const [youtubeUrl, setYoutubeUrl] = useState('');
   const [youtubeTitle, setYoutubeTitle] = useState('');
   const [youtubeDescription, setYoutubeDescription] = useState('');
-  const [youtubeLoading, setYoutubeLoading] = useState(false);
+  const [_youtubeLoading, _setYoutubeLoading] = useState(false);
   const [youtubeVideoId, setYoutubeVideoId] = useState<string | null>(null);
   const [youtubeThumbnail, setYoutubeThumbnail] = useState<string | null>(null);
 

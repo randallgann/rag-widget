@@ -41,7 +41,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
   const [error, setError] = useState<string | null>(null);
 
   // Billing data state
-  const [tokenBalance, setTokenBalance] = useState<number>(0);
+  const [_tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
 

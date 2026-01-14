@@ -551,8 +551,8 @@ const App: React.FC = () => {
     }
   };
 
-  // Redirect to login if not authenticated
-  const ProtectedRoute = ({ component: Component, ...rest }: any) => {
+  // Redirect to login if not authenticated (kept for potential future use)
+  const _ProtectedRoute = ({ component: Component, ...rest }: any) => {
     logger.debug(`ProtectedRoute (${rest.path}) - auth state:`, {
       isLoading: authState.isLoading,
       isAuthenticated: authState.isAuthenticated,
