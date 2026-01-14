@@ -68,6 +68,12 @@ kubernetes/auth0-secrets-updated.yml
 kubernetes/chat-copilot-secret-updated.yml
 kubernetes/gcp-secrets.yml
 kubernetes/gcp-secrets-with-key.yml
+kubernetes/production/secrets.yml
+kubernetes/production/youtube-cookies.yml
 tls.crt
 tls-secret.yaml
 .worktrees
+
+# Google Cloud SDK
+google-cloud-sdk/
+google-cloud-cli-*.tar.gz
