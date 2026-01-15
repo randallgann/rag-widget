@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Op } from 'sequelize';
 import { AppError } from '../middlewares/errorHandler';
 import Folder from '../../db/models/Folder';
 import Channel from '../../db/models/Channel';
@@ -6,6 +7,42 @@ import Upload from '../../db/models/Upload';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { validateCollectionName, generateUniqueSlug } from '../../utils/slugify';
+import sequelize from '../../config/db';
+
+/**
+ * Check if a folder with the same name already exists for a user at the same parent level
+ * Case-insensitive comparison
+ * @param userId - User ID
+ * @param name - Folder name to check
+ * @param parentId - Parent folder ID (null for root level)
+ * @param excludeId - Optional folder ID to exclude (for update operations)
+ * @returns True if a duplicate exists
+ */
+async function checkDuplicateFolderName(
+  userId: string,
+  name: string,
+  parentId: string | null,
+  excludeId?: string
+): Promise<boolean> {
+  const whereClause: any = {
+    userId,
+    parentId: parentId || null,
+  };
+
+  // Case-insensitive name comparison using LOWER()
+  whereClause[Op.and] = sequelize.where(
+    sequelize.fn('LOWER', sequelize.col('name')),
+    name.trim().toLowerCase()
+  );
+
+  // Exclude the current folder if updating
+  if (excludeId) {
+    whereClause.id = { [Op.ne]: excludeId };
+  }
+
+  const existingFolder = await Folder.findOne({ where: whereClause });
+  return !!existingFolder;
+}
 
 /**
  * Create a new folder
@@ -41,6 +78,12 @@ export const createFolder = async (req: Request, res: Response, next: NextFuncti
       if (!parentFolder) {
         throw new AppError('Parent folder not found', 404);
       }
+    }
+
+    // Check for duplicate folder name at the same parent level (case-insensitive)
+    const isDuplicate = await checkDuplicateFolderName(user.id, name, parentId || null);
+    if (isDuplicate) {
+      throw new AppError('A folder with this name already exists at this level', 400);
     }
 
     // Generate unique slug for the folder
@@ -215,6 +258,20 @@ export const updateFolder = async (req: Request, res: Response, next: NextFuncti
       }
 
       // TODO: Add more sophisticated circular reference checking for nested folders
+    }
+
+    // Check for duplicate folder name at the target parent level (case-insensitive)
+    // Check is needed when name is changing OR when moving to a different parent
+    const newName = name ? name.trim() : folder.name;
+    const newParentId = parentId !== undefined ? parentId : folder.parentId;
+    const nameChanging = name && name.trim().toLowerCase() !== folder.name.toLowerCase();
+    const parentChanging = parentId !== undefined && parentId !== folder.parentId;
+
+    if (nameChanging || parentChanging) {
+      const isDuplicate = await checkDuplicateFolderName(user.id, newName, newParentId, folder.id);
+      if (isDuplicate) {
+        throw new AppError('A folder with this name already exists at this level', 400);
+      }
     }
 
     // Update folder
@@ -479,6 +536,13 @@ export const createCollection = async (req: Request, res: Response, next: NextFu
     const user = await userService.getUserByAuth0Id(req.user.userId);
     if (!user) {
       throw new AppError('User not found', 404);
+    }
+
+    // Check for duplicate collection name (case-insensitive)
+    // Collections are root-level folders, so parentId is null
+    const isDuplicate = await checkDuplicateFolderName(user.id, name, null);
+    if (isDuplicate) {
+      throw new AppError('A collection with this name already exists', 400);
     }
 
     // Generate unique slug for the collection
