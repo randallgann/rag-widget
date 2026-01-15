@@ -241,7 +241,7 @@ export async function fetchVideoDetails(
       console.log(`Processing batch ${i+1}/${batches.length} with ${batch.length} videos`);
       
       const url = new URL(`${YOUTUBE_API_BASE_URL}/videos`);
-      url.searchParams.append('part', 'snippet,contentDetails,statistics');
+      url.searchParams.append('part', 'snippet,contentDetails,statistics,status');
       url.searchParams.append('id', batch.join(','));
       url.searchParams.append('key', apiKey);
 
@@ -415,8 +415,92 @@ export function extractVideoIdsFromSearchResults(searchResults: YouTubeSearchLis
   if (!searchResults || !searchResults.items || searchResults.items.length === 0) {
     return [];
   }
-  
+
   return searchResults.items
     .filter(item => item.id.videoId)
     .map(item => item.id.videoId as string);
+}
+
+/**
+ * Channel type for privacy filtering
+ */
+export type ChannelType = 'public' | 'owned';
+
+/**
+ * Filters video details based on channel type and privacy status.
+ *
+ * For 'public' channels (monitoring someone else's channel):
+ *   - Only includes videos with privacyStatus 'public' or 'unlisted'
+ *   - Filters out 'private' videos entirely (they shouldn't be accessible anyway)
+ *
+ * For 'owned' channels (user's own channel):
+ *   - Includes all videos regardless of privacy status
+ *   - Private videos are stored but marked as unavailable until OAuth is implemented
+ *
+ * @param videoDetails YouTube video list response with status information
+ * @param channelType The type of channel ('public' or 'owned')
+ * @returns Filtered video response with only accessible videos
+ */
+export function filterVideosByPrivacy(
+  videoDetails: YouTubeVideoListResponse | null,
+  channelType: ChannelType
+): YouTubeVideoListResponse | null {
+  if (!videoDetails || !videoDetails.items || videoDetails.items.length === 0) {
+    return videoDetails;
+  }
+
+  const originalCount = videoDetails.items.length;
+  let filteredItems = videoDetails.items;
+
+  if (channelType === 'public') {
+    // For public channels, filter out private videos
+    filteredItems = videoDetails.items.filter(item => {
+      const privacyStatus = item.status?.privacyStatus;
+      // Include public and unlisted videos, exclude private
+      return privacyStatus === 'public' || privacyStatus === 'unlisted';
+    });
+
+    const removedCount = originalCount - filteredItems.length;
+    if (removedCount > 0) {
+      console.log(`[filterVideosByPrivacy] Filtered out ${removedCount} private videos for public channel (${originalCount} -> ${filteredItems.length})`);
+    }
+  } else {
+    // For owned channels, keep all videos
+    console.log(`[filterVideosByPrivacy] Keeping all ${originalCount} videos for owned channel (including private)`);
+  }
+
+  return {
+    ...videoDetails,
+    items: filteredItems,
+    pageInfo: {
+      ...videoDetails.pageInfo,
+      totalResults: filteredItems.length
+    }
+  };
+}
+
+/**
+ * Checks if a video can be processed based on its privacy status and channel type.
+ *
+ * @param privacyStatus The video's privacy status
+ * @param channelType The type of channel
+ * @returns Whether the video can be processed
+ */
+export function canProcessVideo(
+  privacyStatus: 'public' | 'unlisted' | 'private' | null | undefined,
+  _channelType: ChannelType
+): boolean {
+  // Public and unlisted videos can always be processed
+  if (privacyStatus === 'public' || privacyStatus === 'unlisted') {
+    return true;
+  }
+
+  // Private videos cannot be processed without OAuth (regardless of channel type)
+  // Even for owned channels, we need OAuth tokens to access private video content
+  if (privacyStatus === 'private') {
+    return false;
+  }
+
+  // If status is null/undefined, assume it's accessible (legacy data or API quirk)
+  return true;
 }

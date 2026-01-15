@@ -16,6 +16,7 @@ export interface VideoAttributes {
   viewCount?: number;
   likeCount?: number;
   publishedAt?: Date;
+  privacyStatus?: 'public' | 'unlisted' | 'private' | null;
   selectedForProcessing?: boolean;
   processingProgress?: number;
   processingError?: string | null;
@@ -32,10 +33,10 @@ export interface VideoAttributes {
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-export interface VideoCreationAttributes extends Optional<VideoAttributes, 
-  'id' | 'createdAt' | 'updatedAt' | 'title' | 'description' | 'thumbnailUrl' | 
-  'duration' | 'durationSeconds' | 'viewCount' | 'likeCount' | 'publishedAt' | 
-  'selectedForProcessing' | 'processingProgress' | 'processingError' | 'processingStage' | 
+export interface VideoCreationAttributes extends Optional<VideoAttributes,
+  'id' | 'createdAt' | 'updatedAt' | 'title' | 'description' | 'thumbnailUrl' |
+  'duration' | 'durationSeconds' | 'viewCount' | 'likeCount' | 'publishedAt' | 'privacyStatus' |
+  'selectedForProcessing' | 'processingProgress' | 'processingError' | 'processingStage' |
   'processingLastUpdated' | 'folderId' | 'tags'> {}
 
 class Video extends Model<VideoAttributes, VideoCreationAttributes> implements VideoAttributes {
@@ -50,6 +51,7 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
   public viewCount!: number;
   public likeCount!: number;
   public publishedAt!: Date;
+  public privacyStatus!: 'public' | 'unlisted' | 'private' | null;
   public selectedForProcessing!: boolean;
   public processingProgress!: number;
   public processingError!: string | null;
@@ -140,6 +142,11 @@ Video.init(
       type: DataTypes.DATE,
       allowNull: true,
       field: 'published_at'
+    },
+    privacyStatus: {
+      type: DataTypes.ENUM('public', 'unlisted', 'private'),
+      allowNull: true,
+      field: 'privacy_status'
     },
     selectedForProcessing: {
       type: DataTypes.BOOLEAN,

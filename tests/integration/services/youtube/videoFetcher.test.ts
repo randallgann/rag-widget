@@ -3,10 +3,13 @@ import {
   fetchChannelVideos,
   fetchVideoDetails,
   extractVideoId,
-  extractVideoIdsFromSearchResults
+  extractVideoIdsFromSearchResults,
+  filterVideosByPrivacy,
+  canProcessVideo,
+  ChannelType
 } from '../../../../src/services/youtube/videoFetcher';
 import { config } from '../../../../src/config/environment';
-import { YouTubeSearchListResponse } from '../../../../src/services/youtube/types';
+import { YouTubeSearchListResponse, YouTubeVideoListResponse } from '../../../../src/services/youtube/types';
 
 // node-fetch types not currently needed (mock testing code commented out)
 
@@ -258,7 +261,7 @@ describe('YouTube Video Fetcher', () => {
 //         statusText: status === 200 ? 'OK' : 'Error',
 //         json: () => Promise.resolve(data)
 //       };
-      
+
 //       // Cast to any first to avoid type errors
 //       return Promise.resolve(response as any as Response);
 //     };
@@ -285,4 +288,163 @@ describe('YouTube Video Fetcher', () => {
 //       expect(mockFetch).not.toHaveBeenCalled();
 //     });
 //   });
+
+  describe('filterVideosByPrivacy', () => {
+    // Helper function to create mock video response
+    const createMockVideoResponse = (videos: Array<{ id: string; privacyStatus?: 'public' | 'unlisted' | 'private' }>): YouTubeVideoListResponse => ({
+      kind: 'youtube#videoListResponse',
+      etag: 'test-etag',
+      pageInfo: {
+        totalResults: videos.length,
+        resultsPerPage: videos.length
+      },
+      items: videos.map(v => ({
+        id: v.id,
+        snippet: {
+          publishedAt: '2024-01-01T00:00:00Z',
+          channelId: 'test-channel',
+          title: `Video ${v.id}`,
+          description: 'Test description',
+          thumbnails: {
+            default: { url: 'http://example.com/thumb.jpg', width: 120, height: 90 },
+            medium: { url: 'http://example.com/thumb-m.jpg', width: 320, height: 180 },
+            high: { url: 'http://example.com/thumb-h.jpg', width: 480, height: 360 }
+          },
+          channelTitle: 'Test Channel',
+          tags: [],
+          categoryId: '22',
+          liveBroadcastContent: 'none',
+          localized: { title: `Video ${v.id}`, description: 'Test description' }
+        },
+        contentDetails: {
+          duration: 'PT10M30S',
+          dimension: '2d',
+          definition: 'hd',
+          caption: 'false',
+          licensedContent: false,
+          projection: 'rectangular'
+        },
+        statistics: {
+          viewCount: '1000',
+          likeCount: '100',
+          favoriteCount: '0',
+          commentCount: '10'
+        },
+        status: v.privacyStatus ? {
+          uploadStatus: 'processed',
+          privacyStatus: v.privacyStatus,
+          license: 'youtube',
+          embeddable: true,
+          publicStatsViewable: true,
+          madeForKids: false
+        } : undefined
+      }))
+    });
+
+    it('should return null if videoDetails is null', () => {
+      const result = filterVideosByPrivacy(null, 'public');
+      expect(result).toBeNull();
+    });
+
+    it('should return original response if items array is empty', () => {
+      const emptyResponse = createMockVideoResponse([]);
+      const result = filterVideosByPrivacy(emptyResponse, 'public');
+      expect(result).toEqual(emptyResponse);
+    });
+
+    describe('for public channels', () => {
+      const channelType: ChannelType = 'public';
+
+      it('should keep public videos', () => {
+        const response = createMockVideoResponse([
+          { id: 'video1', privacyStatus: 'public' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(1);
+        expect(result?.items[0].id).toBe('video1');
+      });
+
+      it('should keep unlisted videos', () => {
+        const response = createMockVideoResponse([
+          { id: 'video1', privacyStatus: 'unlisted' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(1);
+        expect(result?.items[0].id).toBe('video1');
+      });
+
+      it('should filter out private videos', () => {
+        const response = createMockVideoResponse([
+          { id: 'video1', privacyStatus: 'private' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(0);
+      });
+
+      it('should filter mixed privacy statuses correctly', () => {
+        const response = createMockVideoResponse([
+          { id: 'public1', privacyStatus: 'public' },
+          { id: 'private1', privacyStatus: 'private' },
+          { id: 'unlisted1', privacyStatus: 'unlisted' },
+          { id: 'private2', privacyStatus: 'private' },
+          { id: 'public2', privacyStatus: 'public' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(3);
+        expect(result?.items.map(i => i.id)).toEqual(['public1', 'unlisted1', 'public2']);
+        expect(result?.pageInfo.totalResults).toBe(3);
+      });
+    });
+
+    describe('for owned channels', () => {
+      const channelType: ChannelType = 'owned';
+
+      it('should keep all videos including private ones', () => {
+        const response = createMockVideoResponse([
+          { id: 'public1', privacyStatus: 'public' },
+          { id: 'private1', privacyStatus: 'private' },
+          { id: 'unlisted1', privacyStatus: 'unlisted' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(3);
+        expect(result?.items.map(i => i.id)).toEqual(['public1', 'private1', 'unlisted1']);
+      });
+
+      it('should keep private videos for future OAuth support', () => {
+        const response = createMockVideoResponse([
+          { id: 'private1', privacyStatus: 'private' },
+          { id: 'private2', privacyStatus: 'private' }
+        ]);
+        const result = filterVideosByPrivacy(response, channelType);
+        expect(result?.items.length).toBe(2);
+      });
+    });
+  });
+
+  describe('canProcessVideo', () => {
+    describe('for any channel type', () => {
+      it('should return true for public videos', () => {
+        expect(canProcessVideo('public', 'public')).toBe(true);
+        expect(canProcessVideo('public', 'owned')).toBe(true);
+      });
+
+      it('should return true for unlisted videos', () => {
+        expect(canProcessVideo('unlisted', 'public')).toBe(true);
+        expect(canProcessVideo('unlisted', 'owned')).toBe(true);
+      });
+
+      it('should return false for private videos (OAuth not implemented)', () => {
+        // Private videos cannot be processed without OAuth, regardless of channel type
+        expect(canProcessVideo('private', 'public')).toBe(false);
+        expect(canProcessVideo('private', 'owned')).toBe(false);
+      });
+
+      it('should return true for null/undefined privacy status (legacy data)', () => {
+        expect(canProcessVideo(null, 'public')).toBe(true);
+        expect(canProcessVideo(null, 'owned')).toBe(true);
+        expect(canProcessVideo(undefined, 'public')).toBe(true);
+        expect(canProcessVideo(undefined, 'owned')).toBe(true);
+      });
+    });
+  });
 });

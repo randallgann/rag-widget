@@ -81,7 +81,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
   onChannelCreated
  }) => {
   const [currentStep, setCurrentStep] = useState(STEPS.CHANNEL_TYPE);
-  const [_channelType, setChannelType] = useState<'own' | 'public' | null>(null);
+  const [channelTypeState, setChannelType] = useState<'own' | 'public' | null>(null);
   const [selectedChannel, setSelectedChannel] = useState<Channel | null>(null);
   const [legalAgreed, setLegalAgreed] = useState(false);
   const [channelInput, setChannelInput] = useState('');
@@ -285,6 +285,9 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
       
       // Create the channel and retrieve video metadata
       // Pass folderId if a collection was selected, otherwise let backend auto-create
+      // Map frontend channelType ('own' -> 'owned', 'public' -> 'public') for backend
+      const backendChannelType = channelTypeState === 'own' ? 'owned' : 'public';
+
       const response = await fetch('/api/channels', {
         method: 'POST',
         headers: {
@@ -297,6 +300,8 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
           // If useAutoCreateCollection is true (or no selection), folderId will be null
           // and the backend will auto-create a collection with the channel name
           folderId: useAutoCreateCollection ? null : selectedCollectionId,
+          // Channel type: 'public' for monitoring others' channels, 'owned' for user's own channel
+          channelType: backendChannelType,
           // Use the current user's ID from the authenticated request
           // The authenticatedFetch should automatically include the user's auth token
           hasAuthenticatedFetch: true

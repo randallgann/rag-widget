@@ -177,12 +177,22 @@ export const getAllChannels = async (req: Request, res: Response, next: NextFunc
  */
 export const createChannel = async (req: Request, res: Response) => {
   try {
-    const { channelDetails, folderId } = req.body;
+    const { channelDetails, folderId, channelType } = req.body;
 
     if (!channelDetails) {
       return res.status(400).json({
         status: 'error',
         message: 'Channel details are required'
+      });
+    }
+
+    // Validate channelType if provided
+    const validChannelTypes = ['public', 'owned'];
+    const normalizedChannelType = channelType || 'public';
+    if (!validChannelTypes.includes(normalizedChannelType)) {
+      return res.status(400).json({
+        status: 'error',
+        message: 'Invalid channel type. Must be "public" or "owned"'
       });
     }
 
@@ -271,6 +281,7 @@ export const createChannel = async (req: Request, res: Response) => {
       userId,
       apiKey,
       collectionId,
+      normalizedChannelType as 'public' | 'owned'
     );
 
     // Include kernel status and collection info in the response
@@ -282,6 +293,7 @@ export const createChannel = async (req: Request, res: Response) => {
           name: channel.name,
           description: channel.description,
           status: channel.status,
+          channelType: channel.channelType,
           kernelStatus: channel.kernelStatus,
           qdrantCollectionStatus: channel.qdrantCollectionStatus,
           folderId: channel.folderId,

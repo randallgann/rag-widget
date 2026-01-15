@@ -8,7 +8,9 @@ import {
   fetchNewVideoIds,
   fetchPlaylistVideos,
   getUploadsPlaylistId,
-  extractVideoIdsFromPlaylistItems
+  extractVideoIdsFromPlaylistItems,
+  filterVideosByPrivacy,
+  ChannelType
 } from './videoFetcher';
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
@@ -41,13 +43,15 @@ export class ChannelService {
    * @param userId - User ID of the channel owner
    * @param apiKey - YouTube API key
    * @param folderId - Optional collection/folder ID to associate with the channel
+   * @param channelType - Type of channel: 'public' (monitoring) or 'owned' (user's own channel)
    * @returns Created channel with metadata
    */
   async createChannelWithMetadata(
     channelDetails: YouTubeChannelDetails,
     userId: string,
     apiKey: string,
-    folderId?: string
+    folderId?: string,
+    channelType: ChannelType = 'public'
   ) {
     try {
       logger.info(`[DEBUG] ========== CREATE CHANNEL WITH METADATA ==========`);
@@ -56,6 +60,7 @@ export class ChannelService {
       logger.info(`[DEBUG] YouTube reported videoCount: ${channelDetails.videoCount}`);
       logger.info(`[DEBUG] User ID: ${userId}`);
       logger.info(`[DEBUG] Folder/Collection ID: ${folderId || 'none'}`);
+      logger.info(`[DEBUG] Channel Type: ${channelType}`);
 
       // Create the channel in the database
       const channel = await Channel.create({
@@ -63,6 +68,7 @@ export class ChannelService {
         description: channelDetails.description,
         userId: userId,
         folderId: folderId || null,
+        channelType: channelType,
         config: {
           youtubeChannelId: channelDetails.id,
           thumbnailUrl: channelDetails.thumbnailUrl,
@@ -94,12 +100,20 @@ export class ChannelService {
       
       // Fetch detailed information for all videos in batches (max 50 per request)
       logger.info(`[DEBUG] Calling fetchVideoDetails for ${allVideoIds.length} video IDs`);
-      const videoDetails = await fetchVideoDetails(allVideoIds, apiKey);
+      const rawVideoDetails = await fetchVideoDetails(allVideoIds, apiKey);
 
       logger.info(`[DEBUG] fetchVideoDetails returned:`, {
-        hasResponse: !!videoDetails,
-        hasItems: !!(videoDetails?.items),
-        itemsCount: videoDetails?.items?.length || 0
+        hasResponse: !!rawVideoDetails,
+        hasItems: !!(rawVideoDetails?.items),
+        itemsCount: rawVideoDetails?.items?.length || 0
+      });
+
+      // Apply privacy filtering based on channel type
+      const videoDetails = filterVideosByPrivacy(rawVideoDetails, channelType);
+
+      logger.info(`[DEBUG] After privacy filtering (channelType: ${channelType}):`, {
+        originalCount: rawVideoDetails?.items?.length || 0,
+        filteredCount: videoDetails?.items?.length || 0
       });
 
       if (!videoDetails || !videoDetails.items || videoDetails.items.length === 0) {
@@ -217,6 +231,7 @@ export class ChannelService {
             durationSeconds,
             viewCount: parseInt(item.statistics?.viewCount || '0', 10) || 0,
             likeCount: parseInt(item.statistics?.likeCount || '0', 10) || 0,
+            privacyStatus: item.status?.privacyStatus || null,
             processingProgress: 0,
             processingError: null
           } as unknown as VideoCreationAttributes;
@@ -277,7 +292,7 @@ export class ChannelService {
         const createdVideos = await Video.bulkCreate(videosToCreate, {
           updateOnDuplicate: [
             'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
-            'viewCount', 'likeCount', 'publishedAt', 'status', 'processingStatus',
+            'viewCount', 'likeCount', 'publishedAt', 'privacyStatus', 'status', 'processingStatus',
             'updatedAt'
           ]
         });
@@ -879,7 +894,10 @@ export class ChannelService {
       logger.info(`Found ${newVideoIds.length} new videos for channel ${channel.name}`, { channelId });
 
       // 9. Fetch video details
-      const videoDetails = await fetchVideoDetails(newVideoIds, apiKey);
+      const rawVideoDetails = await fetchVideoDetails(newVideoIds, apiKey);
+
+      // Apply privacy filtering based on channel type
+      const videoDetails = filterVideosByPrivacy(rawVideoDetails, channel.channelType);
 
       if (!videoDetails || !videoDetails.items || videoDetails.items.length === 0) {
         logger.warn(`Failed to fetch video details for ${newVideoIds.length} new videos`, { channelId });
@@ -908,6 +926,7 @@ export class ChannelService {
           durationSeconds,
           viewCount: parseInt(item.statistics?.viewCount || '0', 10) || 0,
           likeCount: parseInt(item.statistics?.likeCount || '0', 10) || 0,
+          privacyStatus: item.status?.privacyStatus || null,
           processingProgress: 0,
           processingError: null
         } as unknown as VideoCreationAttributes;
@@ -918,7 +937,7 @@ export class ChannelService {
         const createdVideos = await Video.bulkCreate(videosToInsert, {
           updateOnDuplicate: [
             'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
-            'viewCount', 'likeCount', 'publishedAt', 'updatedAt'
+            'viewCount', 'likeCount', 'publishedAt', 'privacyStatus', 'updatedAt'
           ]
         });
 
