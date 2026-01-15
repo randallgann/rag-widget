@@ -448,8 +448,12 @@ class ContentSourceService {
 
       const topic = this.pubSubClient.topic(topicName);
 
+      // Set the message type based on source type
+      // URL processor expects type: 'url', document processor checks for contentSourceId && widgetId
+      const messageType = jobData.sourceType === 'url' ? 'url' : 'widget_content';
+
       const messageData = {
-        type: 'widget_content',
+        type: messageType,
         ...jobData,
         timestamp: new Date().toISOString()
       };
