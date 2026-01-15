@@ -551,6 +551,17 @@ export class UrlContentProcessorService extends EventEmitter {
   /**
    * Process a URL using widget-centric ContentSource model
    * This is the new path for widget-based URL crawling
+   *
+   * This processor handles:
+   * - URL crawling via Firecrawl
+   * - Content extraction and chunking
+   * - Publishing completion message to Pub/Sub
+   *
+   * The actual embedding/import to chat-copilot is handled by TranscriptMemoryService
+   * when it receives the completion message. This ensures consistent handling with
+   * video transcripts and document uploads, and allows TranscriptMemoryService to
+   * properly resolve the Qdrant collection name based on widget ownership model
+   * (channel-based vs standalone widgets).
    */
   async processWidgetUrl(request: WidgetUrlProcessingRequest): Promise<void> {
     const { contentSourceId, widgetId, userId, url, crawlDepth } = request;
@@ -567,8 +578,7 @@ export class UrlContentProcessorService extends EventEmitter {
         throw new Error(`Widget not found: ${widgetId}`);
       }
 
-      // Get context ID from widget
-      const contextId = widget.slug || widget.id;
+      logger.info(`[URL_PROCESSOR] Processing URL for widget ${widgetId}: ${url}`);
 
       // Update status to processing
       await contentSource.update({
@@ -631,35 +641,17 @@ export class UrlContentProcessorService extends EventEmitter {
 
       const stats = getChunkStats(chunks);
 
-      // Convert chunks to segments format for chat-copilot
+      // Convert chunks to segments format for completion message
       const segments = chunks.map((chunk, index) => ({
         text: chunk.text,
         startTime: index,
         endTime: index + 1,
       }));
 
-      // Update status - embedding
-      await contentSource.update({
-        processingProgress: 80,
-        processingStage: 'embedding',
-        processingLastUpdated: new Date(),
-      });
-
-      // Import to chat-copilot for embedding
-      await this.importToChatCopilot({
-        userId,
-        channelId: contextId,
-        videoId: contentSourceId,
-        videoTitle: mainTitle,
-        videoUrl: `url://${contentSourceId}/${encodeURIComponent(url)}`,
-        segments: segments.map((s) => ({
-          text: s.text,
-          startTime: s.startTime,
-          endTime: s.endTime,
-        })),
-      });
-
       // Update ContentSource with metadata
+      // Note: Status is set to 'processing' with stage 'awaiting_import' because
+      // the actual embedding/import to chat-copilot happens in TranscriptMemoryService
+      // when it receives the completion message
       const urlMetadata: UrlMetadata = {
         url,
         normalizedUrl: url.toLowerCase().replace(/\/$/, ''),
@@ -672,13 +664,10 @@ export class UrlContentProcessorService extends EventEmitter {
       await contentSource.update({
         title: mainTitle,
         description: crawlResults[0].metadata?.description || null,
-        processingStatus: 'completed',
-        processingProgress: 100,
-        processingStage: 'completed',
-        processingCompletedAt: new Date(),
+        processingStatus: 'processing',
+        processingProgress: 80,
+        processingStage: 'awaiting_import',
         processingLastUpdated: new Date(),
-        vectorCount: segments.length,
-        lastProcessedAt: new Date(),
         metadata: urlMetadata,
       });
 

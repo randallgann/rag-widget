@@ -345,7 +345,15 @@ export class TranscriptMemoryService extends EventEmitter {
 
   /**
    * Process widget content by importing to chat-copilot
-   * Uses widget context directly instead of going through channel → folder chain
+   *
+   * For channel-based widgets (widget.channelId is set):
+   *   - Uses the channel's folder slug as the contextId for Qdrant collection naming
+   *   - Uses the channel's userId for the Qdrant collection
+   *   - This ensures the content is stored in the same collection the channel chat uses
+   *
+   * For standalone widgets (widget.userId is set directly):
+   *   - Uses the widget's slug or id as the contextId
+   *   - Uses the message's user_id for the Qdrant collection
    */
   private async processWidgetContent(completionData: WidgetContentCompletionMessage) {
     const { content_source_id, widget_id, user_id, segments, metadata, message_id, source_type } = completionData;
@@ -364,14 +372,47 @@ export class TranscriptMemoryService extends EventEmitter {
       // Update content source status to indicate memory import is starting
       await this.updateContentSourceStatus(content_source_id, 'processing', 90, 'memory_import');
 
-      // Determine the collection identifier for Qdrant naming
-      // New pattern: Use widget.slug directly, or widget.id as fallback
-      const collectionIdentifier = widget.slug || widget.id;
-      logger.info(`[COLLECTION_DEBUG] Using widget context for content ${content_source_id}: ${collectionIdentifier}`);
+      // Determine the collection identifier and effective user ID based on widget ownership model
+      // For channel-based widgets, we need to use the channel's folder slug and userId
+      // to ensure content is stored in the same Qdrant collection the channel chat uses
+      let collectionIdentifier: string;
+      let effectiveUserId: string = user_id;
+
+      if (widget.channelId) {
+        // Channel-based widget: look up channel and folder
+        const channel = await Channel.findByPk(widget.channelId);
+        if (!channel) {
+          throw new Error(`Channel not found for widget ${widget_id}: ${widget.channelId}`);
+        }
+
+        // Use channel's userId for Qdrant collection naming
+        effectiveUserId = channel.userId;
+
+        // Use folder slug if available, otherwise fall back to channel ID
+        if (channel.folderId) {
+          const folder = await Folder.findByPk(channel.folderId);
+          if (folder && folder.slug) {
+            collectionIdentifier = folder.slug;
+            logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" as contextId for channel-based widget ${widget_id}`);
+          } else {
+            collectionIdentifier = channel.id;
+            logger.info(`[COLLECTION_DEBUG] No folder slug, using channel ID "${channel.id}" as contextId for widget ${widget_id}`);
+          }
+        } else {
+          collectionIdentifier = channel.id;
+          logger.info(`[COLLECTION_DEBUG] No folder, using channel ID "${channel.id}" as contextId for widget ${widget_id}`);
+        }
+      } else {
+        // Standalone widget: use widget's slug or id
+        collectionIdentifier = widget.slug || widget.id;
+        logger.info(`[COLLECTION_DEBUG] Using widget context "${collectionIdentifier}" for standalone widget ${widget_id}`);
+      }
+
+      logger.info(`[COLLECTION_DEBUG] Final context: userId=${effectiveUserId}, contextId=${collectionIdentifier} (collection: cc-${effectiveUserId}-${collectionIdentifier}-default)`);
 
       // Prepare import request for chat-copilot
       const importRequest: ChatCopilotImportRequest = {
-        userId: user_id,
+        userId: effectiveUserId,
         channelId: collectionIdentifier,  // contextId for chat-copilot collection naming
         videoId: content_source_id,       // content source identifier
         videoTitle: metadata.title,
