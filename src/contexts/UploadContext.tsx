@@ -505,12 +505,36 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     // Only run once on initial mount
     if (hasLoadedRef.current) return;
 
-    // Load persisted upload jobs
+    // Load persisted upload jobs, filtering out stale entries
     const stored = localStorage.getItem(UPLOAD_STORAGE_KEY);
     if (stored) {
       try {
-        const jobs = JSON.parse(stored);
-        setUploadJobs(jobs);
+        const jobs: UploadJob[] = JSON.parse(stored);
+        // Filter out stale jobs that:
+        // 1. Don't have an uploadId (never uploaded to backend) AND
+        // 2. Are still in 'pending' status (File object was lost on page refresh)
+        // Keep jobs that are uploaded/processing/completed/failed as they're tracked server-side
+        const validJobs = jobs.filter(job => {
+          // Keep jobs that have been uploaded to the backend
+          if (job.uploadId) {
+            return true;
+          }
+          // Remove pending jobs without uploadId - they're stale (File object lost)
+          if (job.uploadStatus === 'pending') {
+            console.log(`Removing stale upload job from localStorage: ${job.id} (${job.filename})`);
+            return false;
+          }
+          // Keep failed jobs so user can see the error
+          return true;
+        });
+
+        // Update localStorage if we removed any stale jobs
+        if (validJobs.length !== jobs.length) {
+          localStorage.setItem(UPLOAD_STORAGE_KEY, JSON.stringify(validJobs));
+          console.log(`Cleaned up ${jobs.length - validJobs.length} stale upload jobs from localStorage`);
+        }
+
+        setUploadJobs(validJobs);
       } catch (error) {
         console.error('Error loading stored upload jobs:', error);
       }

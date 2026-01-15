@@ -65,6 +65,11 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
   const [expandedJobs, setExpandedJobs] = useState<Set<string>>(new Set());
   const [metadataDialogJob, setMetadataDialogJob] = useState<string | null>(null);
   const [metadata, setMetadata] = useState<Record<string, UploadMetadata>>({});
+  const [errorDialog, setErrorDialog] = useState<{ open: boolean; jobId: string; message: string }>({
+    open: false,
+    jobId: '',
+    message: ''
+  });
 
   // File format constants
   const audioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
@@ -191,6 +196,14 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
     });
   }, []);
 
+  // Handle error dialog close and optionally remove the stale job
+  const handleErrorDialogClose = useCallback((removeJob: boolean = false) => {
+    if (removeJob && errorDialog.jobId) {
+      onRemoveJob(errorDialog.jobId);
+    }
+    setErrorDialog({ open: false, jobId: '', message: '' });
+  }, [errorDialog.jobId, onRemoveJob]);
+
   // Handle metadata submission
   const handleMetadataSubmit = useCallback(async (jobId: string) => {
     const job = uploadJobs.find(j => j.id === jobId);
@@ -201,6 +214,13 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
     const file = getFileForJob(jobId);
     if (!file) {
       console.error('File not found for job:', jobId);
+      // Close the metadata dialog and show error dialog
+      setMetadataDialogJob(null);
+      setErrorDialog({
+        open: true,
+        jobId: jobId,
+        message: `The file "${job.filename}" is no longer available. This can happen if you refreshed the page after selecting files. Please remove this entry and re-select the file.`
+      });
       return;
     }
 
@@ -439,7 +459,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                   placeholder="Enter a title for this file"
                 />
               </Field>
-              
+
               <Field>
                 <Label>Description (optional)</Label>
                 <Textarea
@@ -455,7 +475,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                   rows={3}
                 />
               </Field>
-              
+
               <Field>
                 <Label>Language</Label>
                 <Select
@@ -477,7 +497,7 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                   <option value="zh">Chinese</option>
                 </Select>
               </Field>
-              
+
               <Field>
                 <Label>Transcription Model</Label>
                 <Select
@@ -530,6 +550,27 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
           </DialogActions>
         </Dialog>
       )}
+
+      {/* Error Dialog for stale/missing files */}
+      <Dialog open={errorDialog.open} onClose={() => handleErrorDialogClose(false)}>
+        <DialogTitle>
+          <div className="flex items-center space-x-2">
+            <ExclamationCircleIcon className="w-6 h-6 text-red-500" />
+            <span>File Not Available</span>
+          </div>
+        </DialogTitle>
+        <DialogDescription>
+          {errorDialog.message}
+        </DialogDescription>
+        <DialogActions>
+          <Button plain onClick={() => handleErrorDialogClose(false)}>
+            Keep Entry
+          </Button>
+          <Button color="red" onClick={() => handleErrorDialogClose(true)}>
+            Remove Entry
+          </Button>
+        </DialogActions>
+      </Dialog>
     </div>
   );
 };
