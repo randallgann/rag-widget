@@ -431,15 +431,17 @@ class ContentSourceService {
    * Publish a processing job to Pub/Sub
    * Routes to the appropriate topic based on source type:
    * - YouTube videos → video-processing-requests (handled by YouTube transcriptor)
+   * - URLs → url-processing-requests (handled by URL content processor)
    * - Documents → upload-processing-requests (handled by document processor)
-   * - URLs → upload-processing-requests (handled by URL processor)
    */
   private async publishProcessingJob(jobData: any): Promise<void> {
     try {
-      // Route YouTube content to video processing topic, others to upload processing topic
+      // Route content to appropriate topic based on source type
       let topicName: string;
       if (jobData.sourceType === 'youtube') {
         topicName = process.env.GCP_PUBSUB_TOPIC || 'video-processing-requests';
+      } else if (jobData.sourceType === 'url') {
+        topicName = process.env.URL_PROCESSING_TOPIC || 'url-processing-requests';
       } else {
         topicName = process.env.UPLOAD_PROCESSING_TOPIC || 'upload-processing-requests';
       }

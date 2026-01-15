@@ -108,7 +108,39 @@ spec:
             name: api-service
             port:
               number: 3001
-      
+
+      - path: /upload
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+
+      - path: /library
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+
+      - path: /api-keys
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+
+      - path: /user-api-keys
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+
       # Static assets for dashboard
       - path: /js
         pathType: Prefix
