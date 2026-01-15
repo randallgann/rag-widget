@@ -356,6 +356,24 @@ export const deleteFolder = async (req: Request, res: Response, next: NextFuncti
       throw new AppError('Folder not found', 404);
     }
 
+    // Check if folder is associated with a YouTube channel
+    // YouTube channel folders should be deleted from the YouTube Channels section
+    if (folder.contentType === 'youtube') {
+      throw new AppError(
+        'This folder is associated with a YouTube channel. Please delete the channel from the YouTube Channels section instead.',
+        400
+      );
+    }
+
+    // Also check if any channels reference this folder (safety check for mixed folders)
+    const channelCount = await Channel.count({ where: { folderId: folder.id } });
+    if (channelCount > 0) {
+      throw new AppError(
+        'This folder has associated YouTube channels. Please delete the channels first from the YouTube Channels section.',
+        400
+      );
+    }
+
     // Check if folder has children
     const childCount = await Folder.count({
       where: {
