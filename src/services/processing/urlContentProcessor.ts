@@ -213,11 +213,17 @@ export class UrlContentProcessorService extends EventEmitter {
         return;
       }
 
-      const urlRequest: UrlProcessingRequest = request;
+      // Determine if this is a new widget-centric request (contentSourceId) or legacy (urlSourceId)
+      const isWidgetRequest = !!request.contentSourceId && !request.urlSourceId;
+      const sourceId = request.contentSourceId || request.urlSourceId;
 
       // Validate required fields
-      if (!urlRequest.urlSourceId || !urlRequest.userId || !urlRequest.url) {
-        logger.warn('Invalid URL processing message, missing required fields');
+      if (!sourceId || !request.userId || !request.url) {
+        logger.warn('Invalid URL processing message, missing required fields', {
+          hasSourceId: !!sourceId,
+          hasUserId: !!request.userId,
+          hasUrl: !!request.url,
+        });
         message.ack();
         return;
       }
@@ -229,28 +235,40 @@ export class UrlContentProcessorService extends EventEmitter {
         return;
       }
 
-      logger.info(`Processing URL: ${urlRequest.url} (${urlRequest.urlSourceId})`);
+      logger.info(`Processing URL: ${request.url} (${sourceId}, isWidgetRequest: ${isWidgetRequest})`);
 
       this.processingCount++;
 
       try {
-        await this.processUrl(urlRequest);
+        if (isWidgetRequest) {
+          // New widget-centric processing path (uses ContentSource model)
+          await this.processWidgetUrl({
+            contentSourceId: request.contentSourceId,
+            widgetId: request.widgetId,
+            userId: request.userId,
+            url: request.url,
+            crawlDepth: request.crawlDepth || 0,
+          });
+        } else {
+          // Legacy processing path (uses UrlSource model)
+          await this.processUrl(request as UrlProcessingRequest);
+        }
         message.ack();
 
         this.emit('processed', {
-          urlSourceId: urlRequest.urlSourceId,
-          url: urlRequest.url,
+          urlSourceId: sourceId,
+          url: request.url,
         });
 
-        logger.info(`URL processing completed: ${urlRequest.urlSourceId}`);
+        logger.info(`URL processing completed: ${sourceId}`);
 
       } catch (processError: any) {
-        logger.error(`URL processing failed: ${urlRequest.urlSourceId}`, processError);
+        logger.error(`URL processing failed: ${sourceId}`, processError);
         // Still ack the message to prevent infinite retries
         message.ack();
 
         this.emit('processingError', {
-          urlSourceId: urlRequest.urlSourceId,
+          urlSourceId: sourceId,
           error: processError.message,
         });
       } finally {
