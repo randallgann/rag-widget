@@ -47,9 +47,10 @@ describe('Channel Identifier Extraction', () => {
 
 testWithApiKey('YouTube Fetcher Integration Tests', () => {
   const apiKey = config.youtube.apiKey as string;
-  
-  // Set longer timeout for API calls
-  jest.setTimeout(10000);
+
+  // Set longer timeout for API calls - YouTube API can be slow
+  // Using 60 seconds to handle slow API responses
+  jest.setTimeout(60000);
   
   describe('validateYouTubeChannel', () => {
     it('should validate a channel by handle (@Mikey-and-Me)', async () => {
