@@ -17,6 +17,10 @@ CREATE TYPE processing_status_enum AS ENUM ('pending', 'processing', 'completed'
 CREATE TYPE content_type_enum AS ENUM ('youtube', 'upload', 'mixed');
 CREATE TYPE subscription_status_enum AS ENUM ('none', 'active', 'past_due', 'canceled', 'unpaid', 'incomplete', 'paused');
 CREATE TYPE cost_tier_enum AS ENUM ('low', 'medium', 'high');
+-- Channel type enum (public channel vs user's own channel)
+CREATE TYPE channel_type_enum AS ENUM ('public', 'owned');
+-- Video privacy status enum (from YouTube API)
+CREATE TYPE privacy_status_enum AS ENUM ('public', 'unlisted', 'private');
 
 -- Create basic tables
 CREATE TABLE IF NOT EXISTS users (
@@ -65,6 +69,7 @@ CREATE TABLE IF NOT EXISTS channels (
     description TEXT,
     user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
     folder_id UUID REFERENCES folders(id) ON DELETE SET NULL, -- Links channel to a collection/folder
+    channel_type channel_type_enum NOT NULL DEFAULT 'public', -- 'public' for monitoring, 'owned' for user's own channel
     config JSONB DEFAULT '{}',
     status status_enum DEFAULT 'active',
     kernel_status VARCHAR(20) DEFAULT 'pending' CHECK (kernel_status IN ('pending', 'creating', 'created', 'failed')),
@@ -140,6 +145,7 @@ CREATE TABLE IF NOT EXISTS videos (
     view_count INTEGER,
     like_count INTEGER,
     published_at TIMESTAMP WITH TIME ZONE,
+    privacy_status privacy_status_enum, -- YouTube privacy status: public, unlisted, private
     selected_for_processing BOOLEAN DEFAULT FALSE,
     processing_progress FLOAT DEFAULT 0,
     processing_error TEXT,
@@ -384,6 +390,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_logs_origin_domain ON usage_logs(origin_dom
 
 CREATE INDEX IF NOT EXISTS idx_channels_user_id ON channels(user_id);
 CREATE INDEX IF NOT EXISTS idx_channels_folder_id ON channels(folder_id);
+CREATE INDEX IF NOT EXISTS idx_channels_channel_type ON channels(channel_type);
+
+-- Index for video privacy status
+CREATE INDEX IF NOT EXISTS idx_videos_privacy_status ON videos(privacy_status);
 
 -- Indexes for folders table (slug for Qdrant collection lookups)
 CREATE INDEX IF NOT EXISTS idx_folders_slug ON folders(slug);

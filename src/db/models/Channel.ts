@@ -7,6 +7,7 @@ export interface ChannelAttributes {
   description: string;
   userId: string;
   folderId: string | null;
+  channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
   kernelStatus: 'pending' | 'creating' | 'created' | 'failed';
@@ -26,7 +27,7 @@ export interface ChannelAttributes {
 
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' |
+  'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -38,6 +39,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public description!: string;
   public userId!: string;
   public folderId!: string | null;
+  public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
   public kernelStatus!: 'pending' | 'creating' | 'created' | 'failed';
@@ -111,6 +113,12 @@ Channel.init(
         key: 'id'
       },
       field: 'folder_id'
+    },
+    channelType: {
+      type: DataTypes.ENUM('public', 'owned'),
+      allowNull: false,
+      defaultValue: 'public',
+      field: 'channel_type'
     },
     config: {
       type: DataTypes.JSONB,

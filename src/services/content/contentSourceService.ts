@@ -1,5 +1,6 @@
 import { logger } from '../../config/logger';
 import Widget from '../../db/models/Widget';
+import Channel from '../../db/models/Channel';
 import ContentSource from '../../db/models/ContentSource';
 import { kernelService } from '../kernel/kernelService';
 import { widgetService } from '../widget/widgetService';
@@ -402,27 +403,55 @@ class ContentSourceService {
 
   /**
    * Validate that the user has access to the widget
+   * Supports both widget-centric (direct userId) and channel-based (via channel.userId) ownership
    */
   private async validateWidgetAccess(widgetId: string, userId: string): Promise<Widget> {
-    const widget = await Widget.findByPk(widgetId);
+    const widget = await Widget.findByPk(widgetId, {
+      include: [{
+        model: Channel,
+        as: 'channel',
+        attributes: ['id', 'userId']
+      }]
+    });
 
     if (!widget) {
       throw new Error('Widget not found');
     }
 
-    if (widget.userId !== userId) {
-      throw new Error('Widget not found or access denied');
+    // Check direct ownership (widget-centric mode)
+    if (widget.userId === userId) {
+      return widget;
     }
 
-    return widget;
+    // Check channel-based ownership (legacy mode)
+    const channel = (widget as any).channel;
+    if (channel && channel.userId === userId) {
+      return widget;
+    }
+
+    throw new Error('Widget not found or access denied');
   }
 
   /**
    * Ensure the widget's kernel is initialized (lazy initialization)
+   * Handles both widget-centric (direct userId) and channel-based (via channel.userId) ownership
    */
   private async ensureKernelInitialized(widget: Widget): Promise<void> {
     if (widget.kernelStatus === 'pending' || widget.kernelStatus === 'failed') {
       logger.info(`Initializing kernel for widget ${widget.id} (lazy initialization)`);
+
+      // For channel-based widgets, userId is null - get it from the channel
+      if (!widget.userId) {
+        const channel = (widget as any).channel;
+        if (channel && channel.userId) {
+          // Temporarily set userId for kernel initialization
+          widget.userId = channel.userId;
+          logger.debug(`Using channel userId ${channel.userId} for widget ${widget.id} kernel initialization`);
+        } else {
+          throw new Error('Cannot initialize kernel: widget has no userId and no channel association');
+        }
+      }
+
       await widgetService.initializeWidgetKernel(widget);
     }
   }

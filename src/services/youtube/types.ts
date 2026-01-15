@@ -72,6 +72,15 @@ export interface YouTubeVideo {
     favoriteCount: string;
     commentCount: string;
   };
+  status?: {
+    uploadStatus: string;
+    privacyStatus: 'public' | 'unlisted' | 'private';
+    license: string;
+    embeddable: boolean;
+    publicStatsViewable: boolean;
+    madeForKids: boolean;
+    selfDeclaredMadeForKids?: boolean;
+  };
 }
 
 export interface YouTubeVideoListResponse {
