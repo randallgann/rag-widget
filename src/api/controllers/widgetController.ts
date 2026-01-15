@@ -98,9 +98,10 @@ export const getWidget = async (req: Request, res: Response, next: NextFunction)
       return;
     }
 
-    // Verify user owns the channel
+    // Verify user owns the widget (handle both legacy channel-based and widget-centric ownership)
     const channel = (widget as any).channel;
-    if (channel.userId !== userId) {
+    const isOwner = widget.userId === userId || (channel && channel.userId === userId);
+    if (!isOwner) {
       res.status(403).json({ status: 'error', message: 'Forbidden' });
       return;
     }
@@ -203,9 +204,10 @@ export const updateWidget = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    // Verify user owns the channel
+    // Verify user owns the widget (handle both legacy channel-based and widget-centric ownership)
     const channel = (widget as any).channel;
-    if (channel.userId !== userId) {
+    const isOwner = widget.userId === userId || (channel && channel.userId === userId);
+    if (!isOwner) {
       res.status(403).json({ status: 'error', message: 'Forbidden' });
       return;
     }
@@ -264,9 +266,10 @@ export const deleteWidget = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    // Verify user owns the channel
+    // Verify user owns the widget (handle both legacy channel-based and widget-centric ownership)
     const channel = (widget as any).channel;
-    if (channel.userId !== userId) {
+    const isOwner = widget.userId === userId || (channel && channel.userId === userId);
+    if (!isOwner) {
       res.status(403).json({ status: 'error', message: 'Forbidden' });
       return;
     }
@@ -329,9 +332,10 @@ export const getEmbedCode = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    // Verify user owns the channel
+    // Verify user owns the widget (handle both legacy channel-based and widget-centric ownership)
     const channel = (widget as any).channel;
-    if (channel.userId !== userId) {
+    const isOwner = widget.userId === userId || (channel && channel.userId === userId);
+    if (!isOwner) {
       res.status(403).json({ status: 'error', message: 'Forbidden' });
       return;
     }
