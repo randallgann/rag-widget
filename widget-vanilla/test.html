@@ -1,0 +1,218 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>RAG Chat Widget - Vanilla JS Test</title>
+    <style>
+        body {
+            font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+            max-width: 800px;
+            margin: 0 auto;
+            padding: 40px 20px;
+            line-height: 1.6;
+        }
+        h1 {
+            color: #1f2937;
+        }
+        .info {
+            background: #f3f4f6;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+        }
+        .warning {
+            background: #fef3c7;
+            padding: 20px;
+            border-radius: 8px;
+            margin: 20px 0;
+            color: #92400e;
+        }
+        code {
+            background: #e5e7eb;
+            padding: 2px 6px;
+            border-radius: 4px;
+            font-size: 0.9em;
+        }
+        pre {
+            background: #1f2937;
+            color: #e5e7eb;
+            padding: 20px;
+            border-radius: 8px;
+            overflow-x: auto;
+        }
+        pre code {
+            background: none;
+            padding: 0;
+            color: inherit;
+        }
+        .controls {
+            display: flex;
+            gap: 10px;
+            margin: 20px 0;
+        }
+        button {
+            padding: 10px 20px;
+            background: #3B82F6;
+            color: white;
+            border: none;
+            border-radius: 8px;
+            cursor: pointer;
+            font-size: 14px;
+        }
+        button:hover {
+            background: #2563eb;
+        }
+        #log {
+            background: #f9fafb;
+            border: 1px solid #e5e7eb;
+            border-radius: 8px;
+            padding: 15px;
+            margin: 20px 0;
+            max-height: 200px;
+            overflow-y: auto;
+            font-family: monospace;
+            font-size: 12px;
+        }
+        #log .event {
+            padding: 4px 0;
+            border-bottom: 1px solid #e5e7eb;
+        }
+        #log .event:last-child {
+            border-bottom: none;
+        }
+    </style>
+</head>
+<body>
+    <h1>RAG Chat Widget - Vanilla JS Test</h1>
+
+    <div class="warning">
+        <strong>Note:</strong> This test page requires a running API server with a valid widget ID and API key.
+        Configure the values below and ensure CORS is enabled on your API server.
+    </div>
+
+    <div class="info">
+        <h3>Configuration</h3>
+        <p>Edit the initialization options in the script below to test the widget:</p>
+        <ul>
+            <li><code>widgetId</code> - Your widget's UUID</li>
+            <li><code>apiKey</code> - Your API key (starts with <code>rw_live_</code>)</li>
+            <li><code>apiBaseUrl</code> - Your API server URL (default: current origin)</li>
+        </ul>
+    </div>
+
+    <div class="controls">
+        <button onclick="openWidget()">Open Widget</button>
+        <button onclick="closeWidget()">Close Widget</button>
+        <button onclick="destroyWidget()">Destroy Widget</button>
+        <button onclick="initWidget()">Re-Initialize</button>
+    </div>
+
+    <h3>Event Log</h3>
+    <div id="log"></div>
+
+    <h3>Usage Example</h3>
+    <pre><code>&lt;script src="rag-widget.umd.js"&gt;&lt;/script&gt;
+&lt;script&gt;
+  RAGChatWidget.init({
+    widgetId: 'your-widget-id',
+    apiKey: 'your-api-key',
+    apiBaseUrl: 'https://your-api-server.com', // optional
+    position: 'bottom-right', // optional
+    primaryColor: '#3B82F6', // optional
+    onReady: function() { console.log('Widget ready!'); },
+    onError: function(error) { console.error('Widget error:', error); }
+  });
+&lt;/script&gt;</code></pre>
+
+    <!-- Load the widget -->
+    <script src="dist/rag-widget.umd.js"></script>
+    <script>
+        function log(message) {
+            const logDiv = document.getElementById('log');
+            const eventDiv = document.createElement('div');
+            eventDiv.className = 'event';
+            const time = new Date().toLocaleTimeString();
+            eventDiv.textContent = `[${time}] ${message}`;
+            logDiv.insertBefore(eventDiv, logDiv.firstChild);
+        }
+
+        let widget = null;
+
+        function initWidget() {
+            if (widget) {
+                log('Widget already exists. Destroying first...');
+                RAGChatWidget.destroy();
+                widget = null;
+            }
+
+            log('Initializing widget...');
+
+            widget = RAGChatWidget.init({
+                // Configure these values for your environment
+                widgetId: 'YOUR_WIDGET_ID_HERE',
+                apiKey: 'YOUR_API_KEY_HERE',
+                apiBaseUrl: window.location.origin, // Uses current server
+
+                // Optional overrides
+                position: 'bottom-right',
+                primaryColor: '#3B82F6',
+                // greeting: 'Custom greeting!',
+                // placeholder: 'Custom placeholder...',
+                showPoweredBy: true,
+
+                // Callbacks
+                onReady: function() {
+                    log('EVENT: onReady - Widget is ready');
+                },
+                onError: function(error) {
+                    log('EVENT: onError - ' + error.code + ': ' + error.message);
+                },
+                onOpen: function() {
+                    log('EVENT: onOpen - Widget opened');
+                },
+                onClose: function() {
+                    log('EVENT: onClose - Widget closed');
+                },
+                onMessageSent: function(message) {
+                    log('EVENT: onMessageSent - "' + message.substring(0, 50) + '..."');
+                },
+                onMessageReceived: function(message) {
+                    log('EVENT: onMessageReceived - "' + message.substring(0, 50) + '..."');
+                }
+            });
+        }
+
+        function openWidget() {
+            if (widget) {
+                widget.open();
+                log('Called widget.open()');
+            } else {
+                log('No widget instance. Initialize first.');
+            }
+        }
+
+        function closeWidget() {
+            if (widget) {
+                widget.close();
+                log('Called widget.close()');
+            } else {
+                log('No widget instance. Initialize first.');
+            }
+        }
+
+        function destroyWidget() {
+            if (widget) {
+                RAGChatWidget.destroy();
+                widget = null;
+                log('Widget destroyed');
+            } else {
+                log('No widget instance to destroy');
+            }
+        }
+
+        // Auto-initialize on page load (will fail without valid config)
+        log('Page loaded. Click "Re-Initialize" after configuring widget ID and API key.');
+    </script>
+</body>
+</html>

@@ -1,0 +1,34 @@
+{
+  "name": "@rag-widget/chat-widget-vanilla",
+  "version": "1.0.0",
+  "description": "Standalone vanilla JavaScript chat widget for RAG Widget",
+  "main": "dist/index.js",
+  "module": "dist/index.esm.js",
+  "browser": "dist/rag-widget.umd.js",
+  "types": "dist/index.d.ts",
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "build": "rollup -c",
+    "watch": "rollup -c -w",
+    "clean": "rm -rf dist"
+  },
+  "devDependencies": {
+    "@rollup/plugin-commonjs": "^25.0.0",
+    "@rollup/plugin-node-resolve": "^15.0.0",
+    "@rollup/plugin-terser": "^0.4.0",
+    "@rollup/plugin-typescript": "^11.0.0",
+    "rollup": "^4.0.0",
+    "rollup-plugin-postcss": "^4.0.0",
+    "typescript": "^5.0.0"
+  },
+  "keywords": [
+    "chat",
+    "widget",
+    "rag",
+    "vanilla",
+    "no-dependencies"
+  ],
+  "license": "MIT"
+}

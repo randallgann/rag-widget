@@ -1,0 +1,84 @@
+<?xml version="1.0" encoding="utf-8"?>
+<extension type="plugin" group="system" method="upgrade">
+    <name>PLG_SYSTEM_RAGWIDGET_NAME</name>
+    <author>RAG Widget</author>
+    <creationDate>2025-01</creationDate>
+    <copyright>Copyright (C) 2025 RAG Widget. All rights reserved.</copyright>
+    <license>GNU General Public License version 2 or later</license>
+    <authorEmail>support@ragwidget.com</authorEmail>
+    <authorUrl>https://ragwidget.com</authorUrl>
+    <version>1.0.0</version>
+    <description>PLG_SYSTEM_RAGWIDGET_DESC</description>
+    <namespace path="src">RagWidget\Plugin\System\RagWidget</namespace>
+
+    <files>
+        <folder plugin="ragwidget">services</folder>
+        <folder>src</folder>
+        <folder>language</folder>
+    </files>
+
+    <media destination="plg_system_ragwidget" folder="media">
+        <filename>joomla.asset.json</filename>
+        <folder>js</folder>
+    </media>
+
+    <config>
+        <fields name="params">
+            <fieldset name="basic" label="PLG_SYSTEM_RAGWIDGET_FIELDSET_BASIC">
+                <field name="widget_id" type="text"
+                       label="PLG_SYSTEM_RAGWIDGET_WIDGET_ID"
+                       description="PLG_SYSTEM_RAGWIDGET_WIDGET_ID_DESC"
+                       required="true"
+                       hint="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx" />
+
+                <field name="api_key" type="password"
+                       label="PLG_SYSTEM_RAGWIDGET_API_KEY"
+                       description="PLG_SYSTEM_RAGWIDGET_API_KEY_DESC"
+                       required="true"
+                       hint="rw_live_xxxxxxxxxx" />
+
+                <field name="api_url" type="url"
+                       label="PLG_SYSTEM_RAGWIDGET_API_URL"
+                       description="PLG_SYSTEM_RAGWIDGET_API_URL_DESC"
+                       default="https://api.ragwidget.com" />
+            </fieldset>
+
+            <fieldset name="appearance" label="PLG_SYSTEM_RAGWIDGET_FIELDSET_APPEARANCE">
+                <field name="position" type="list"
+                       label="PLG_SYSTEM_RAGWIDGET_POSITION"
+                       description="PLG_SYSTEM_RAGWIDGET_POSITION_DESC"
+                       default="bottom-right">
+                    <option value="bottom-right">PLG_SYSTEM_RAGWIDGET_POSITION_BOTTOM_RIGHT</option>
+                    <option value="bottom-left">PLG_SYSTEM_RAGWIDGET_POSITION_BOTTOM_LEFT</option>
+                    <option value="top-right">PLG_SYSTEM_RAGWIDGET_POSITION_TOP_RIGHT</option>
+                    <option value="top-left">PLG_SYSTEM_RAGWIDGET_POSITION_TOP_LEFT</option>
+                </field>
+
+                <field name="primary_color" type="color"
+                       label="PLG_SYSTEM_RAGWIDGET_PRIMARY_COLOR"
+                       description="PLG_SYSTEM_RAGWIDGET_PRIMARY_COLOR_DESC"
+                       default="#3B82F6" />
+
+                <field name="show_powered_by" type="radio"
+                       label="PLG_SYSTEM_RAGWIDGET_SHOW_POWERED_BY"
+                       description="PLG_SYSTEM_RAGWIDGET_SHOW_POWERED_BY_DESC"
+                       default="1"
+                       class="btn-group btn-group-yesno">
+                    <option value="1">JYES</option>
+                    <option value="0">JNO</option>
+                </field>
+            </fieldset>
+
+            <fieldset name="advanced" label="PLG_SYSTEM_RAGWIDGET_FIELDSET_ADVANCED">
+                <field name="custom_greeting" type="textarea"
+                       label="PLG_SYSTEM_RAGWIDGET_CUSTOM_GREETING"
+                       description="PLG_SYSTEM_RAGWIDGET_CUSTOM_GREETING_DESC"
+                       rows="3" />
+
+                <field name="custom_placeholder" type="text"
+                       label="PLG_SYSTEM_RAGWIDGET_CUSTOM_PLACEHOLDER"
+                       description="PLG_SYSTEM_RAGWIDGET_CUSTOM_PLACEHOLDER_DESC" />
+            </fieldset>
+        </fields>
+    </config>
+</extension>
