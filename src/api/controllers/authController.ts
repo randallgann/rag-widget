@@ -311,8 +311,11 @@ export const exchangeStateToken = async (req: Request, res: Response, next: Next
       name: user.name,
       email: user.email,
       role: user.role,
-      // Include other fields as needed
-      lastLogin: user.lastLogin
+      lastLogin: user.lastLogin,
+      // Token & Billing fields - needed for real-time balance display
+      tokenBalance: user.tokenBalance,
+      trialTokensRemaining: user.trialTokensRemaining,
+      subscriptionStatus: user.subscriptionStatus
     };
     
     // Return access token and user data
@@ -671,8 +674,11 @@ export const checkAuth = async (req: Request, res: Response) => {
     name: user.name,
     email: user.email,
     role: user.role,
-    lastLogin: user.lastLogin
-    // Add other fields as needed
+    lastLogin: user.lastLogin,
+    // Token & Billing fields - needed for real-time balance display
+    tokenBalance: user.tokenBalance,
+    trialTokensRemaining: user.trialTokensRemaining,
+    subscriptionStatus: user.subscriptionStatus
   } : null;
   
   // Normal response with detailed information
