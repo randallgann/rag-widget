@@ -229,6 +229,28 @@ app.use(express.static(path.join(__dirname, '../public')));
 // Serve the widget files from the public directory
 app.use('/widget', express.static(path.join(__dirname, '../public/widget')));
 
+// Serve vanilla widget files for embedding (cross-origin allowed)
+app.use('/widget-embed', express.static(path.join(__dirname, '../widget-vanilla/dist'), {
+  maxAge: '1d',
+  setHeaders: (res, filePath) => {
+    // Allow cross-origin requests for widget embedding on any domain
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+
+    // Set appropriate content types and cache headers
+    if (filePath.endsWith('.js')) {
+      res.setHeader('Content-Type', 'application/javascript');
+      res.setHeader('Cache-Control', 'public, max-age=86400'); // 1 day
+    } else if (filePath.endsWith('.css')) {
+      res.setHeader('Content-Type', 'text/css');
+      res.setHeader('Cache-Control', 'public, max-age=86400');
+    } else if (filePath.endsWith('.map')) {
+      res.setHeader('Content-Type', 'application/json');
+    }
+  }
+}));
+
 // API configuration endpoint
 app.get('/api/config/chat', (req: Request, res: Response) => {
   // For frontend SignalR connections, use external URL that browser can reach
@@ -285,8 +307,8 @@ app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widget
 // Universal fallback for React Router
 // This should be placed after all API routes but before the error handler
 app.get('*', (req: Request, res: Response, next: NextFunction) => {
-  // Skip API routes and static files
-  if (req.path.startsWith('/api/') || req.path.startsWith('/widget/') || req.path.includes('.')) {
+  // Skip API routes, widget embed files, and static files
+  if (req.path.startsWith('/api/') || req.path.startsWith('/widget/') || req.path.startsWith('/widget-embed/') || req.path.includes('.')) {
     return next();
   }
   // For all other routes, serve the index.html file
