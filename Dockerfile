@@ -19,6 +19,14 @@ COPY . .
 # Build TypeScript app
 RUN npm run build
 
+# Build vanilla widget if directory exists
+RUN if [ -d "widget-vanilla" ]; then \
+      cd widget-vanilla && \
+      npm ci && \
+      npm run build && \
+      cd ..; \
+    fi
+
 # Production stage
 FROM node:18-alpine
 
@@ -39,6 +47,9 @@ RUN npm ci --production
 COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/public ./public
+
+# Copy widget-vanilla dist if it was built
+COPY --from=build /app/widget-vanilla/dist ./widget-vanilla/dist
 
 # Set labels to identify the image type
 LABEL app.type=$APP_TYPE
