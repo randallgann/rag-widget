@@ -1,0 +1,247 @@
+import type { InitOptions, WidgetConfig, Message, WidgetError } from './types';
+import { ApiClient } from './api-client';
+import { ChatBubble } from './ui/chat-bubble';
+import { ChatWindow } from './ui/chat-window';
+import styles from './styles/widget.css';
+
+export class Widget {
+  private options: InitOptions;
+  private apiClient: ApiClient;
+  private config: WidgetConfig | null = null;
+  private sessionId: string | null = null;
+  private messages: Message[] = [];
+  private isOpen: boolean = false;
+  private isLoading: boolean = false;
+  private streamingContent: string = '';
+
+  private container: HTMLElement;
+  private shadowRoot: ShadowRoot;
+  private bubble: ChatBubble | null = null;
+  private window: ChatWindow | null = null;
+
+  constructor(options: InitOptions) {
+    this.options = options;
+    this.apiClient = new ApiClient(
+      options.widgetId,
+      options.apiKey,
+      options.apiBaseUrl || window.location.origin
+    );
+
+    // Create container and shadow DOM
+    this.container = document.createElement('div');
+    this.container.id = 'rag-chat-widget-container';
+    document.body.appendChild(this.container);
+    this.shadowRoot = this.container.attachShadow({ mode: 'closed' });
+
+    // Inject styles
+    const styleEl = document.createElement('style');
+    styleEl.textContent = styles;
+    this.shadowRoot.appendChild(styleEl);
+
+    // Initialize
+    this.init();
+  }
+
+  private async init(): Promise<void> {
+    try {
+      // Fetch config from API
+      const configResult = await this.apiClient.getConfig();
+
+      if (configResult.status !== 'success' || !configResult.data) {
+        throw new Error(configResult.message || 'Failed to load widget configuration');
+      }
+
+      this.config = {
+        ...configResult.data,
+        position: this.options.position || configResult.data.position,
+        primaryColor: this.options.primaryColor || configResult.data.primaryColor,
+        greeting: this.options.greeting !== undefined ? this.options.greeting : configResult.data.greeting,
+        placeholder: this.options.placeholder || configResult.data.placeholder,
+        showPoweredBy: this.options.showPoweredBy !== undefined
+          ? this.options.showPoweredBy
+          : configResult.data.showPoweredBy,
+      };
+
+      // Create UI components
+      this.bubble = new ChatBubble(
+        this.shadowRoot,
+        this.config.position,
+        this.config.primaryColor,
+        () => this.toggle()
+      );
+
+      this.window = new ChatWindow(
+        this.shadowRoot,
+        this.config,
+        () => this.close(),
+        (message) => this.sendMessage(message)
+      );
+
+      // Add greeting message if configured
+      if (this.config.greeting) {
+        this.addMessage({
+          id: 'greeting',
+          role: 'assistant',
+          content: this.config.greeting,
+          timestamp: new Date(),
+        });
+      }
+
+      // Notify ready
+      this.options.onReady?.();
+    } catch (error) {
+      const widgetError: WidgetError = {
+        code: 'INIT_ERROR',
+        message: error instanceof Error ? error.message : 'Failed to initialize widget',
+      };
+      this.options.onError?.(widgetError);
+      console.error('RAG Widget initialization error:', widgetError);
+    }
+  }
+
+  private async ensureSession(): Promise<string> {
+    if (this.sessionId) {
+      return this.sessionId;
+    }
+
+    const result = await this.apiClient.createSession();
+    if (result.status !== 'success' || !result.data) {
+      throw new Error(result.message || 'Failed to create session');
+    }
+
+    this.sessionId = result.data.sessionId;
+    return this.sessionId;
+  }
+
+  private addMessage(message: Message): void {
+    this.messages.push(message);
+    this.window?.addMessage(message);
+  }
+
+  async sendMessage(content: string): Promise<void> {
+    if (this.isLoading || !content.trim()) return;
+
+    this.isLoading = true;
+    this.window?.setLoading(true);
+
+    // Add user message
+    const userMessage: Message = {
+      id: `user-${Date.now()}`,
+      role: 'user',
+      content,
+      timestamp: new Date(),
+    };
+    this.addMessage(userMessage);
+    this.options.onMessageSent?.(content);
+
+    try {
+      const sessionId = await this.ensureSession();
+
+      // Show typing indicator
+      this.window?.showTyping();
+
+      // Create streaming assistant message
+      this.streamingContent = '';
+      const assistantMessage: Message = {
+        id: `assistant-${Date.now()}`,
+        role: 'assistant',
+        content: '',
+        timestamp: new Date(),
+        isStreaming: true,
+      };
+      this.addMessage(assistantMessage);
+      this.window?.hideTyping();
+
+      // Send message and handle streaming response
+      await this.apiClient.sendMessage(
+        sessionId,
+        content,
+        // onChunk
+        (chunk) => {
+          this.streamingContent += chunk;
+          this.window?.updateStreamingMessage(this.streamingContent);
+        },
+        // onComplete
+        (sources) => {
+          assistantMessage.content = this.streamingContent;
+          assistantMessage.isStreaming = false;
+          assistantMessage.sources = sources;
+          this.window?.finalizeStreamingMessage(sources);
+          this.options.onMessageReceived?.(this.streamingContent);
+          this.isLoading = false;
+          this.window?.setLoading(false);
+        },
+        // onError
+        (error) => {
+          this.handleError(error);
+          this.isLoading = false;
+          this.window?.setLoading(false);
+        }
+      );
+    } catch (error) {
+      this.handleError({
+        code: 'SEND_ERROR',
+        message: error instanceof Error ? error.message : 'Failed to send message',
+      });
+      this.isLoading = false;
+      this.window?.setLoading(false);
+    }
+  }
+
+  private handleError(error: WidgetError): void {
+    this.window?.hideTyping();
+    this.options.onError?.(error);
+    console.error('RAG Widget error:', error);
+  }
+
+  toggle(): void {
+    if (this.isOpen) {
+      this.close();
+    } else {
+      this.open();
+    }
+  }
+
+  open(): void {
+    this.isOpen = true;
+    this.bubble?.setOpen(true);
+    this.window?.setOpen(true);
+    this.options.onOpen?.();
+  }
+
+  close(): void {
+    this.isOpen = false;
+    this.bubble?.setOpen(false);
+    this.window?.setOpen(false);
+    this.options.onClose?.();
+  }
+
+  destroy(): void {
+    this.bubble?.destroy();
+    this.window?.destroy();
+    this.container.remove();
+  }
+
+  // Public methods for external control
+  isWidgetOpen(): boolean {
+    return this.isOpen;
+  }
+
+  getMessages(): Message[] {
+    return [...this.messages];
+  }
+
+  clearMessages(): void {
+    this.messages = [];
+    this.sessionId = null;
+    // Re-add greeting if configured
+    if (this.config?.greeting) {
+      this.addMessage({
+        id: 'greeting',
+        role: 'assistant',
+        content: this.config.greeting,
+        timestamp: new Date(),
+      });
+    }
+  }
+}
