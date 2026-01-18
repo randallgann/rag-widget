@@ -103,6 +103,11 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Token state
   const [tokenError, setTokenError] = useState<string | null>(null);
 
+  // Token balance state - separate from user to enable real-time updates
+  const [tokenBalance, setTokenBalance] = useState<number>(initialUser?.tokenBalance ?? 0);
+  const [trialTokensRemaining, setTrialTokensRemaining] = useState<number>(initialUser?.trialTokensRemaining ?? 0);
+  const [subscriptionStatus, setSubscriptionStatus] = useState<string>(initialUser?.subscriptionStatus ?? 'none');
+
   // Ref to avoid stale closure in cleanup
   const currentSessionRef = useRef<ChatSession | null>(null);
 
@@ -135,6 +140,29 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     extractTokenUsage,
     estimateTokenConsumption
   } = useTokenTracking({ authenticatedFetch, logger });
+
+  // Function to fetch fresh token balance from server
+  const fetchTokenBalance = useCallback(async () => {
+    try {
+      const response = await authenticatedFetch('/api/billing/balance');
+      if (response.ok) {
+        const data = await response.json();
+        if (data.data) {
+          setTokenBalance(data.data.tokenBalance ?? 0);
+          setTrialTokensRemaining(data.data.trialTokensRemaining ?? 0);
+          setSubscriptionStatus(data.data.subscriptionStatus ?? 'none');
+          logger.debug('Token balance refreshed:', data.data);
+        }
+      }
+    } catch (err) {
+      logger.error('Error fetching token balance:', err);
+    }
+  }, [authenticatedFetch]);
+
+  // Fetch fresh token balance on component mount
+  useEffect(() => {
+    fetchTokenBalance();
+  }, [fetchTokenBalance]);
 
   // Get an authentication token for the chat-copilot webapi
   const getAuthToken = async (): Promise<string> => {
@@ -885,6 +913,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       const billingData = await billingResponse.json();
       logger.debug('Token consumption processed successfully:', billingData);
 
+      // Update token balance from billing response for real-time display
+      if (billingData.data) {
+        setTokenBalance(billingData.data.remainingBalance ?? tokenBalance);
+        setTrialTokensRemaining(billingData.data.remainingTrialTokens ?? trialTokensRemaining);
+      }
+
       // Store the estimated tokens for reconciliation when actual usage arrives via SignalR
       lastEstimatedTokensRef.current = estimatedTokensForMessage;
 
@@ -1034,7 +1068,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             )}
           </div>
         </div>
-        <TokenBalance showAddButton={false} />
+        <TokenBalance
+          balance={tokenBalance}
+          trialTokens={trialTokensRemaining}
+          subscriptionStatus={subscriptionStatus}
+          showAddButton={false}
+        />
       </div>
       {/* Chat Interface */}
       <div className="flex flex-col h-[calc(100vh-10rem)]">
