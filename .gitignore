@@ -12,6 +12,7 @@ public/js/
 .env
 .env.*
 !.env.example
+CLAUDE_PRODUCTION.md
 rag-widget-*.json
 *-secrets-applied.yml
 secrets-configured.yml

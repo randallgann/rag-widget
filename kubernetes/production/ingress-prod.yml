@@ -174,7 +174,16 @@ spec:
             name: api-service
             port:
               number: 3001
-      
+
+      # Embeddable widget files (for external site embedding)
+      - path: /widget-embed
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+
       # Landing page (root)
       - path: /
         pathType: Prefix
