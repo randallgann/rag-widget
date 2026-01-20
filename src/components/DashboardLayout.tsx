@@ -27,6 +27,7 @@ import {
   CloudArrowUpIcon,
   FolderIcon,
   KeyIcon,
+  LockClosedIcon,
   UserCircleIcon,
   Cog8ToothIcon,
   ShieldCheckIcon,
@@ -39,6 +40,7 @@ import {
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
+  { href: '/api-keys', label: 'Widget API Keys', icon: LockClosedIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon },
   { href: '/library', label: 'Library', icon: FolderIcon },
