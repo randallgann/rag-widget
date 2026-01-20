@@ -107,15 +107,29 @@ const ApiKeysPage: React.FC<ApiKeysPageProps> = ({ authenticatedFetch, user: ini
     }
   };
 
-  // Fetch widgets for the dropdown
+  // Fetch widgets for the dropdown - merge both regular and widget-centric widgets
   const fetchWidgets = async () => {
     try {
-      const response = await authenticatedFetch('/api/widgets');
-      if (!response.ok) {
-        throw new Error('Failed to fetch widgets');
-      }
-      const data = await response.json();
-      setWidgets(data.data?.widgets || []);
+      // Fetch from both endpoints and merge results
+      const [legacyResponse, centricResponse] = await Promise.all([
+        authenticatedFetch('/api/widgets'),
+        authenticatedFetch('/api/widgets/centric')
+      ]);
+
+      const legacyWidgets = legacyResponse.ok
+        ? (await legacyResponse.json()).data?.widgets || []
+        : [];
+
+      const centricWidgets = centricResponse.ok
+        ? (await centricResponse.json()).data?.widgets || []
+        : [];
+
+      // Merge and dedupe by ID (widget-centric widgets take priority)
+      const widgetMap = new Map<string, WidgetData>();
+      legacyWidgets.forEach((w: WidgetData) => widgetMap.set(w.id, w));
+      centricWidgets.forEach((w: WidgetData) => widgetMap.set(w.id, w));
+
+      setWidgets(Array.from(widgetMap.values()));
     } catch (err: any) {
       console.error('Error fetching widgets:', err);
     }
