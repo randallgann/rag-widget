@@ -30,7 +30,11 @@ interface MessageBubbleProps {
 
 const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => (
   <div className={`rag-chat-message ${message.role}`}>
-    <p className="rag-chat-message-content">{message.content}</p>
+    {message.isStreaming && !message.content ? (
+      <LoadingDots />
+    ) : (
+      <p className="rag-chat-message-content">{message.content}</p>
+    )}
     {message.sources && message.sources.length > 0 && (
       <div className="rag-chat-message-sources">
         <div className="rag-chat-message-sources-title">Sources:</div>
@@ -113,8 +117,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
         {messages.map(message => (
           <MessageBubble key={message.id} message={message} />
         ))}
-
-        {isLoading && <LoadingDots />}
 
         <div ref={messagesEndRef} />
       </div>
