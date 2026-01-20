@@ -21,7 +21,7 @@ export const getWidgetConfig = async (
     }
 
     const widget = req.widget!;
-    const channel = req.channel!;
+    const channel = req.channel; // May be undefined for new-style widgets
 
     // Build safe public configuration (no sensitive data)
     const config = {
@@ -33,7 +33,7 @@ export const getWidgetConfig = async (
       position: widget.branding?.position || 'bottom-right',
       showPoweredBy: widget.showPoweredBy !== false,
       systemPrompt: widget.config?.systemPrompt, // May be undefined
-      channelName: channel.name,
+      channelName: channel?.name || widget.name, // Fall back to widget name if no channel
       allowedMessageLength: 2000,
       maxMessagesPerSession: 50
     };
@@ -81,7 +81,7 @@ export const queryWidget = async (
     }
 
     const widget = req.widget!;
-    const channel = req.channel!;
+    const channel = req.channel; // May be undefined for new-style widgets
     const apiKey = req.apiKey!;
 
     // Validate session belongs to this widget
@@ -152,7 +152,7 @@ export const createWidgetSession = async (
     }
 
     const widget = req.widget!;
-    const channel = req.channel!;
+    const channel = req.channel; // May be undefined for new-style widgets
     const apiKey = req.apiKey!;
 
     // Create a session through the widget service
@@ -202,7 +202,7 @@ export const sendWidgetMessage = async (
     }
 
     const widget = req.widget!;
-    const channel = req.channel!;
+    const channel = req.channel; // May be undefined for new-style widgets
     const apiKey = req.apiKey!;
 
     // Verify session exists and belongs to this widget

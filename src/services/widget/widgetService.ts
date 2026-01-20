@@ -30,7 +30,7 @@ export interface CreateWidgetCentricDto {
 
 interface QueryOptions {
   widget: Widget;
-  channel: Channel;
+  channel?: Channel; // Optional for widget-centric widgets
   question: string;
   context?: string[];
   sessionId?: string;
@@ -64,7 +64,7 @@ interface WidgetSession {
 
 interface CreateSessionOptions {
   widget: Widget;
-  channel: Channel;
+  channel?: Channel; // Optional for widget-centric widgets
   apiKeyId: string;
 }
 
@@ -211,17 +211,21 @@ class WidgetService {
     try {
       // Build the system prompt
       const systemPrompt = widget.config?.systemPrompt ||
-        `You are a helpful assistant answering questions about ${channel.name || 'this content'}. ` +
+        `You are a helpful assistant answering questions about ${channel?.name || widget.name || 'this content'}. ` +
         'Answer based on the provided context. If the answer is not in the context, say so.';
 
       // Get auth token
       const token = await this.getAuthToken();
 
-      // Build headers
+      // Build headers - use channel userId if available, otherwise widget userId
+      const userId = channel?.userId || widget.userId;
+      if (!userId) {
+        throw new Error('No user ID available for query');
+      }
       const headers: Record<string, string> = {
         'Content-Type': 'application/json',
         'Accept': streaming ? 'text/event-stream' : 'application/json',
-        'X-User-Id': channel.userId,
+        'X-User-Id': userId,
         'X-User-Name': 'Widget User'
       };
 
@@ -412,7 +416,12 @@ class WidgetService {
   async createSession(options: CreateSessionOptions): Promise<WidgetSession> {
     const { widget, channel, apiKeyId } = options;
 
-    // Create chat-copilot session FIRST
+    // For widget-centric widgets (no channel), use the widget-centric session method
+    if (!channel) {
+      return this.createWidgetCentricSession(widget, apiKeyId);
+    }
+
+    // Create chat-copilot session FIRST (legacy channel-based flow)
     const { chatId, contextId } = await this.createChatCopilotSession(channel, widget);
 
     const sessionId = crypto.randomUUID();
