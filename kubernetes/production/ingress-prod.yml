@@ -250,6 +250,50 @@ spec:
             port:
               number: 3080
 ---
+# Separate Ingress for Public Widget API with permissive CORS
+# This allows the widget to be embedded on any third-party website
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: widget-api-ingress
+  namespace: rag-widget
+  annotations:
+    kubernetes.io/ingress.class: "nginx"
+    cert-manager.io/cluster-issuer: "letsencrypt-prod"
+
+    # Permissive CORS for widget embedding on any domain
+    nginx.ingress.kubernetes.io/enable-cors: "true"
+    nginx.ingress.kubernetes.io/cors-allow-origin: "*"
+    nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, OPTIONS"
+    nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,Keep-Alive,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization,X-API-Key"
+    nginx.ingress.kubernetes.io/cors-allow-credentials: "false"
+    nginx.ingress.kubernetes.io/cors-max-age: "86400"
+
+    # SSL Configuration
+    nginx.ingress.kubernetes.io/ssl-redirect: "true"
+    nginx.ingress.kubernetes.io/force-ssl-redirect: "true"
+
+    # Rate limiting for public widget API (more restrictive than dashboard)
+    nginx.ingress.kubernetes.io/limit-rps: "20"
+    nginx.ingress.kubernetes.io/limit-rpm: "300"
+    nginx.ingress.kubernetes.io/limit-connections: "20"
+spec:
+  tls:
+  - hosts:
+    - llmexpert.io
+    secretName: llmexpert-tls
+  rules:
+  - host: llmexpert.io
+    http:
+      paths:
+      - path: /api/v1/widget
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+---
 # Network Policy for ingress
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
