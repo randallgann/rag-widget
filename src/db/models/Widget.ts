@@ -113,6 +113,12 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
       foreignKey: 'widgetId',
       as: 'contentSources'
     });
+
+    // Chat sessions for widget-centric chats
+    Widget.hasMany(models.ChatSession, {
+      foreignKey: 'widgetId',
+      as: 'chatSessions'
+    });
   }
 }
 

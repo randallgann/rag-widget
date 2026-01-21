@@ -137,6 +137,7 @@ export const queryWidget = async (
 
 /**
  * Create a new chat session for the widget
+ * Captures embed URL from Referer header for tracking
  */
 export const createWidgetSession = async (
   req: Request,
@@ -155,11 +156,16 @@ export const createWidgetSession = async (
     const channel = req.channel; // May be undefined for new-style widgets
     const apiKey = req.apiKey!;
 
-    // Create a session through the widget service
+    // Capture the embed URL from Referer header
+    const embedUrl = req.headers.referer || req.headers.origin || undefined;
+
+    // Create a session through the widget service with embed tracking
     const session = await widgetService.createSession({
       widget,
       channel,
-      apiKeyId: apiKey.id
+      apiKeyId: apiKey.id,
+      sessionOrigin: 'embed', // Sessions created via public API are always from embed
+      embedUrl: embedUrl as string | undefined
     });
 
     res.status(201).json({

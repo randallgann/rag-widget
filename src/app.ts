@@ -88,6 +88,7 @@ import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 import userApiKeyRoutes from './api/routes/userApiKeyRoutes';
 import healthRoutes from './api/routes/healthRoutes';
 import urlSourceRoutes from './api/routes/urlSourceRoutes';
+import widgetChatRoutes from './api/routes/widgetChatRoutes';
 
 
 const app: Application = express();
@@ -291,6 +292,7 @@ app.use('/api/library', libraryRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
 app.use('/api/widgets/:widgetId/urls', urlSourceRoutes);
+app.use('/api/widget-chat', widgetChatRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
 
 // Public Widget API (no Auth0 - uses API key authentication)

@@ -4,6 +4,8 @@ import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
 import Folder from '../../db/models/Folder';
 import ContentSource from '../../db/models/ContentSource';
+import ChatSession, { SessionOrigin } from '../../db/models/ChatSession';
+import User from '../../db/models/User';
 import { tokenService } from '../auth/tokenService';
 import { kernelService } from '../kernel/kernelService';
 import crypto from 'crypto';
@@ -60,12 +62,16 @@ interface WidgetSession {
   contextId: string;       // Resolved context ID (folder slug or channel ID)
   expiresAt: Date;
   createdAt: Date;
+  sessionOrigin?: SessionOrigin;
+  embedUrl?: string;
 }
 
 interface CreateSessionOptions {
   widget: Widget;
   channel?: Channel; // Optional for widget-centric widgets
   apiKeyId: string;
+  sessionOrigin?: SessionOrigin;
+  embedUrl?: string;
 }
 
 // In-memory session store (in production, use Redis)
@@ -412,13 +418,14 @@ class WidgetService {
 
   /**
    * Create a new chat session for the widget
+   * Now persists to database instead of in-memory store
    */
   async createSession(options: CreateSessionOptions): Promise<WidgetSession> {
-    const { widget, channel, apiKeyId } = options;
+    const { widget, channel, apiKeyId, sessionOrigin = 'embed', embedUrl } = options;
 
     // For widget-centric widgets (no channel), use the widget-centric session method
     if (!channel) {
-      return this.createWidgetCentricSession(widget, apiKeyId);
+      return this.createWidgetCentricSession(widget, apiKeyId, sessionOrigin, embedUrl);
     }
 
     // Create chat-copilot session FIRST (legacy channel-based flow)
@@ -428,6 +435,25 @@ class WidgetService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SESSION_TIMEOUT);
 
+    // Persist session to database
+    try {
+      await ChatSession.create({
+        id: sessionId,
+        userId: channel.userId,
+        widgetId: widget.id,
+        channelId: channel.id,
+        externalSessionId: chatId,
+        title: `Widget Chat - ${widget.name}`,
+        sessionOrigin,
+        embedUrl,
+        contextId,
+        isActive: true
+      });
+      logger.debug(`Persisted widget session ${sessionId} to database`);
+    } catch (error: any) {
+      logger.warn(`Failed to persist session to database: ${error.message}, using in-memory fallback`);
+    }
+
     const session: WidgetSession = {
       id: sessionId,
       widgetId: widget.id,
@@ -435,10 +461,12 @@ class WidgetService {
       chatId,        // Store chat-copilot session ID
       contextId,     // Store resolved context ID
       expiresAt,
-      createdAt: now
+      createdAt: now,
+      sessionOrigin,
+      embedUrl
     };
 
-    // Store session (in production, use Redis with TTL)
+    // Also store in memory for fast validation (cache layer)
     sessionStore.set(sessionId, session);
 
     // Clean up expired sessions periodically
@@ -451,24 +479,72 @@ class WidgetService {
 
   /**
    * Validate that a session exists and is not expired
+   * Checks in-memory cache first, then falls back to database
    */
   async validateSession(sessionId: string, widgetId: string): Promise<boolean> {
+    // First check in-memory cache
     const session = sessionStore.get(sessionId);
 
-    if (!session) {
-      return false;
+    if (session) {
+      if (session.widgetId !== widgetId) {
+        return false;
+      }
+
+      if (new Date() > session.expiresAt) {
+        sessionStore.delete(sessionId);
+        // Also deactivate in database
+        try {
+          await ChatSession.update({ isActive: false }, { where: { id: sessionId } });
+        } catch (_error) {
+          // Ignore DB errors during cleanup
+        }
+        return false;
+      }
+
+      return true;
     }
 
-    if (session.widgetId !== widgetId) {
+    // Not in memory, check database
+    try {
+      const dbSession = await ChatSession.findOne({
+        where: {
+          id: sessionId,
+          widgetId,
+          isActive: true
+        }
+      });
+
+      if (!dbSession) {
+        return false;
+      }
+
+      // Session found in DB - check if created too long ago (1 hour timeout)
+      const sessionAge = Date.now() - new Date(dbSession.createdAt).getTime();
+      if (sessionAge > SESSION_TIMEOUT) {
+        // Mark as inactive
+        await dbSession.update({ isActive: false });
+        return false;
+      }
+
+      // Restore to in-memory cache for faster subsequent lookups
+      const expiresAt = new Date(new Date(dbSession.createdAt).getTime() + SESSION_TIMEOUT);
+      sessionStore.set(sessionId, {
+        id: sessionId,
+        widgetId,
+        apiKeyId: 'restored', // We don't store apiKeyId in DB, use placeholder
+        chatId: dbSession.externalSessionId || '',
+        contextId: dbSession.contextId || '',
+        expiresAt,
+        createdAt: new Date(dbSession.createdAt),
+        sessionOrigin: dbSession.sessionOrigin,
+        embedUrl: dbSession.embedUrl || undefined
+      });
+
+      return true;
+    } catch (error) {
+      logger.warn(`Failed to validate session in database: ${error}`);
       return false;
     }
-
-    if (new Date() > session.expiresAt) {
-      sessionStore.delete(sessionId);
-      return false;
-    }
-
-    return true;
   }
 
   /**
@@ -673,8 +749,14 @@ class WidgetService {
   /**
    * Create a chat session for a widget-centric widget
    * Uses the widget's context directly instead of resolving from channel
+   * Persists to database for history tracking
    */
-  async createWidgetCentricSession(widget: Widget, apiKeyId: string): Promise<WidgetSession> {
+  async createWidgetCentricSession(
+    widget: Widget,
+    apiKeyId: string,
+    sessionOrigin: SessionOrigin = 'embed',
+    embedUrl?: string
+  ): Promise<WidgetSession> {
     if (!widget.userId) {
       throw new Error('Widget must have userId for widget-centric sessions');
     }
@@ -728,6 +810,25 @@ class WidgetService {
     const now = new Date();
     const expiresAt = new Date(now.getTime() + SESSION_TIMEOUT);
 
+    // Persist session to database for history tracking
+    try {
+      await ChatSession.create({
+        id: sessionId,
+        userId: widget.userId,
+        widgetId: widget.id,
+        channelId: null, // Widget-centric, no channel
+        externalSessionId: data.chatSession.id,
+        title: `Widget Chat - ${widget.name}`,
+        sessionOrigin,
+        embedUrl,
+        contextId,
+        isActive: true
+      });
+      logger.debug(`Persisted widget-centric session ${sessionId} to database`);
+    } catch (error: any) {
+      logger.warn(`Failed to persist widget-centric session to database: ${error.message}, using in-memory fallback`);
+    }
+
     const session: WidgetSession = {
       id: sessionId,
       widgetId: widget.id,
@@ -735,9 +836,12 @@ class WidgetService {
       chatId: data.chatSession.id,
       contextId,
       expiresAt,
-      createdAt: now
+      createdAt: now,
+      sessionOrigin,
+      embedUrl
     };
 
+    // Also store in memory for fast validation
     sessionStore.set(sessionId, session);
     this.cleanupExpiredSessions();
 
