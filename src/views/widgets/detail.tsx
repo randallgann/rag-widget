@@ -7,6 +7,8 @@ import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { UrlManager } from './components/UrlManager';
 import { ContentManager } from './components/ContentManager';
+import { WidgetChatHistory } from './components/WidgetChatHistory';
+import { WidgetChatInterface } from './components/WidgetChatInterface';
 import {
   ArrowLeftIcon,
   GlobeAltIcon,
@@ -14,7 +16,9 @@ import {
   CodeBracketIcon,
   DocumentDuplicateIcon,
   ClipboardDocumentIcon,
-  CheckIcon
+  CheckIcon,
+  ChatBubbleLeftRightIcon,
+  ClockIcon
 } from '@heroicons/react/16/solid';
 
 interface WidgetData {
@@ -58,7 +62,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
-  const [activeTab, setActiveTab] = useState<'content' | 'urls' | 'settings' | 'embed'>('content');
+  const [activeTab, setActiveTab] = useState<'content' | 'chat' | 'history' | 'urls' | 'settings' | 'embed'>('content');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [embedCode, setEmbedCode] = useState<any>(null);
 
@@ -232,6 +236,28 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               Content
             </button>
             <button
+              onClick={() => setActiveTab('chat')}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                activeTab === 'chat'
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+              }`}
+            >
+              <ChatBubbleLeftRightIcon className="h-4 w-4" />
+              Test Chat
+            </button>
+            <button
+              onClick={() => setActiveTab('history')}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                activeTab === 'history'
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+              }`}
+            >
+              <ClockIcon className="h-4 w-4" />
+              Chat History
+            </button>
+            <button
               onClick={() => setActiveTab('urls')}
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'urls'
@@ -271,6 +297,21 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
         <div className="pb-8">
           {activeTab === 'content' && (
             <ContentManager
+              widgetId={widgetId}
+              authenticatedFetch={authenticatedFetch}
+            />
+          )}
+
+          {activeTab === 'chat' && widget && user && (
+            <WidgetChatInterface
+              widget={widget}
+              user={user}
+              authenticatedFetch={authenticatedFetch}
+            />
+          )}
+
+          {activeTab === 'history' && (
+            <WidgetChatHistory
               widgetId={widgetId}
               authenticatedFetch={authenticatedFetch}
             />

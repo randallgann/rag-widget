@@ -246,21 +246,27 @@ CREATE TABLE IF NOT EXISTS sessions (
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
 
--- Chat sessions table - links users to channels with persistent chat state
+-- Chat sessions table - links users to channels/widgets with persistent chat state
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
+    channel_id UUID REFERENCES channels(id) ON UPDATE CASCADE ON DELETE SET NULL, -- Now optional (for channel-based chats)
+    widget_id UUID REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL,    -- NEW: for widget-centric chats
+    session_origin VARCHAR(20) DEFAULT 'dashboard'                                  -- NEW: dashboard|embed|api|preview
+        CHECK (session_origin IN ('dashboard', 'embed', 'api', 'preview')),
+    embed_url TEXT,                                                                  -- NEW: tracks embed source URL
     external_session_id VARCHAR(255), -- ID from chat-copilot-webapi
     title VARCHAR(255) NOT NULL,
     system_description TEXT,
     memory_balance DECIMAL(5,2) DEFAULT 0.5,
     enabled_plugins JSONB DEFAULT '["YouTubePlugin"]',
-    context_id VARCHAR(255), -- Usually channel_id, but kept for flexibility
+    context_id VARCHAR(255), -- Usually channel_id or widget slug, but kept for flexibility
     is_active BOOLEAN DEFAULT TRUE,
     last_message_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
-    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    -- Constraint: either channelId OR widgetId must be set
+    CONSTRAINT chat_session_context_check CHECK (channel_id IS NOT NULL OR widget_id IS NOT NULL)
 );
 
 -- Chat messages table - stores all chat interactions
@@ -431,6 +437,9 @@ CREATE INDEX IF NOT EXISTS idx_channels_qdrant_collection_status ON channels(qdr
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_channel ON chat_sessions(user_id, channel_id);
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_external_id ON chat_sessions(external_session_id);
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_channel_id ON chat_sessions(channel_id);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_widget_id ON chat_sessions(widget_id);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_widget_origin ON chat_sessions(widget_id, session_origin);
+CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_widget ON chat_sessions(user_id, widget_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(chat_session_id);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_timestamp ON chat_messages(chat_session_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_external_id ON chat_messages(external_message_id);
