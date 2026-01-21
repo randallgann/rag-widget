@@ -3,6 +3,8 @@ import { AppError } from '../middlewares/errorHandler';
 import { logger } from '../../config/logger';
 import { widgetService } from '../../services/widget/widgetService';
 import { usageTracker } from '../../services/widget/usageTracker';
+import ChatMessage from '../../db/models/ChatMessage';
+import ChatSession from '../../db/models/ChatSession';
 
 /**
  * Get widget configuration for embedding
@@ -259,6 +261,41 @@ export const sendWidgetMessage = async (
 
       res.end();
 
+      // Persist messages to database (non-blocking)
+      try {
+        // Save user message
+        await ChatMessage.create({
+          chatSessionId: sessionId,
+          authorRole: 'user',
+          content: message,
+          tokenUsage: null,
+          metadata: { origin: originDomain }
+        });
+
+        // Save assistant response
+        await ChatMessage.create({
+          chatSessionId: sessionId,
+          authorRole: 'assistant',
+          content: result.answer,
+          tokenUsage: result.usage ? {
+            promptTokens: result.usage.promptTokens,
+            completionTokens: result.usage.completionTokens
+          } : null,
+          citations: result.sources?.length ? result.sources : null,
+          metadata: {}
+        });
+
+        // Update session's lastMessageAt
+        await ChatSession.update(
+          { lastMessageAt: new Date() },
+          { where: { id: sessionId } }
+        );
+
+        logger.debug(`Persisted embed chat messages for session ${sessionId}`);
+      } catch (persistError: any) {
+        logger.warn(`Failed to persist embed chat messages: ${persistError.message}`);
+      }
+
       // Track usage after response is complete
       await usageTracker.recordUsage({
         apiKeyId: apiKey.id,
@@ -278,6 +315,41 @@ export const sendWidgetMessage = async (
         sessionId,
         streaming: false
       });
+
+      // Persist messages to database
+      try {
+        // Save user message
+        await ChatMessage.create({
+          chatSessionId: sessionId,
+          authorRole: 'user',
+          content: message,
+          tokenUsage: null,
+          metadata: { origin: originDomain }
+        });
+
+        // Save assistant response
+        await ChatMessage.create({
+          chatSessionId: sessionId,
+          authorRole: 'assistant',
+          content: result.answer,
+          tokenUsage: result.usage ? {
+            promptTokens: result.usage.promptTokens,
+            completionTokens: result.usage.completionTokens
+          } : null,
+          citations: result.sources?.length ? result.sources : null,
+          metadata: {}
+        });
+
+        // Update session's lastMessageAt
+        await ChatSession.update(
+          { lastMessageAt: new Date() },
+          { where: { id: sessionId } }
+        );
+
+        logger.debug(`Persisted embed chat messages for session ${sessionId}`);
+      } catch (persistError: any) {
+        logger.warn(`Failed to persist embed chat messages: ${persistError.message}`);
+      }
 
       // Track usage
       await usageTracker.recordUsage({
