@@ -252,10 +252,47 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       // Get the context ID for the widget
       const contextId = sessionData.contextId || widget.slug || widget.id;
 
-      // If we don't have an external session ID, create one in chat-copilot
+      // Get or validate external session ID
       let externalSessionId = sessionData.externalSessionId;
-      if (!externalSessionId) {
-        logger.debug('No external session ID, creating session in chat-copilot...');
+      let needsNewExternalSession = !externalSessionId;
+
+      // If we have an existing external session ID, validate it still exists in chat-copilot
+      if (externalSessionId) {
+        logger.debug(`Validating existing external session ${externalSessionId}...`);
+        try {
+          // Try to fetch messages to validate the session exists
+          await chatService.getChatMessages(
+            externalSessionId,
+            accessToken,
+            0,
+            1, // Just fetch 1 message to validate
+            user?.id,
+            user?.name
+          );
+          logger.debug(`External session ${externalSessionId} is valid`);
+        } catch (validationError: any) {
+          const errorMsg = validationError.message?.toLowerCase() || '';
+          // Chat-copilot returns 404 for missing sessions, but can also return 500
+          // with "not found" or "KeyNotFoundException" when session doesn't exist
+          const isSessionNotFound =
+            errorMsg.includes('404') ||
+            errorMsg.includes('500') ||
+            errorMsg.includes('not found') ||
+            errorMsg.includes('keynotfound');
+
+          if (isSessionNotFound) {
+            logger.warn(`External session ${externalSessionId} no longer exists (${validationError.message}), will create new one`);
+            needsNewExternalSession = true;
+          } else {
+            // For other errors, log but try to continue (might be a temporary network issue)
+            logger.warn(`Failed to validate external session: ${validationError.message}`);
+          }
+        }
+      }
+
+      // Create new external session if needed
+      if (needsNewExternalSession) {
+        logger.debug('Creating new session in chat-copilot...');
 
         // Create a new session in chat-copilot
         const externalSession = await chatService.createChatSession(

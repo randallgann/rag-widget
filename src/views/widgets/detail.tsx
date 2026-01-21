@@ -5,6 +5,7 @@ import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
+import { ModelSelector } from '../../components/model-selector';
 import { UrlManager } from './components/UrlManager';
 import { ContentManager } from './components/ContentManager';
 import { WidgetChatHistory } from './components/WidgetChatHistory';
@@ -380,6 +381,21 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   </div>
                 )}
               </div>
+
+              {/* AI Model Selection */}
+              <div className="mt-6 pt-6 border-t border-gray-200">
+                <Heading level={3} className="mb-2">AI Model Configuration</Heading>
+                <Text className="text-gray-500 text-sm mb-4">
+                  Choose which AI model powers this widget's chat responses.
+                </Text>
+                <ModelSelector
+                  contextId={widget.slug || widgetId!}
+                  authenticatedFetch={authenticatedFetch}
+                  userId={user?.id}
+                  userName={user?.email}
+                />
+              </div>
+
               <div className="mt-6">
                 <Button onClick={() => history.push('/widgets')}>
                   Edit in Widget List
