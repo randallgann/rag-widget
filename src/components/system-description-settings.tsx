@@ -365,7 +365,7 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
           <div className="flex items-start space-x-2">
             <InformationCircleIcon className="w-5 h-5 text-blue-500 flex-shrink-0 mt-0.5" />
             <Text className="text-sm text-zinc-600 dark:text-zinc-400">
-              The system description defines how the AI assistant behaves and responds in this channel's chat. 
+              The system description defines how the AI assistant behaves and responds.
               Changes take effect for new chat sessions. Template variables like{' '}
               <code className="text-xs bg-zinc-100 dark:bg-zinc-800 px-1 py-0.5 rounded">
                 {'{'}{'}'}{'{'}TimePlugin.Now{'}'}{'}'} 

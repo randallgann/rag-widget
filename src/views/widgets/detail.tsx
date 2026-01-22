@@ -6,6 +6,7 @@ import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { ModelSelector } from '../../components/model-selector';
+import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { UrlManager } from './components/UrlManager';
 import { ContentManager } from './components/ContentManager';
 import { WidgetChatHistory } from './components/WidgetChatHistory';
@@ -389,6 +390,20 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   Choose which AI model powers this widget's chat responses.
                 </Text>
                 <ModelSelector
+                  contextId={widget.slug || widgetId!}
+                  authenticatedFetch={authenticatedFetch}
+                  userId={user?.id}
+                  userName={user?.email}
+                />
+              </div>
+
+              {/* System Description Settings */}
+              <div className="mt-6 pt-6 border-t border-gray-200">
+                <Heading level={3} className="mb-2">System Description</Heading>
+                <Text className="text-gray-500 text-sm mb-4">
+                  Configure how the AI assistant behaves and responds in this widget's chat.
+                </Text>
+                <SystemDescriptionSettings
                   contextId={widget.slug || widgetId!}
                   authenticatedFetch={authenticatedFetch}
                   userId={user?.id}
