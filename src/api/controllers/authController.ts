@@ -673,6 +673,7 @@ export const checkAuth = async (req: Request, res: Response) => {
     auth0Id: user.auth0Id,
     name: user.name,
     email: user.email,
+    picture: user.picture, // Needed for user avatar in sidebar dropdown
     role: user.role,
     lastLogin: user.lastLogin,
     // Token & Billing fields - needed for real-time balance display

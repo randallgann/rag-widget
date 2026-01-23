@@ -467,6 +467,30 @@ const App: React.FC = () => {
             isLoading: false,
             // Keep isAuthenticated true - the 401 handling in authenticatedFetch will retry
           }));
+        } else {
+          // Token refresh succeeded - now fetch user profile with the new token
+          logger.debug('Token refreshed, fetching user profile');
+          try {
+            const profileResponse = await fetch('/api/auth/profile', {
+              headers: {
+                'Authorization': `Bearer ${latestAccessToken.current}`
+              },
+              credentials: 'include'
+            });
+
+            if (profileResponse.ok) {
+              const profileData = await profileResponse.json();
+              const user = profileData?.data?.user || profileData?.user || null;
+              logger.debug('User profile fetched after token refresh', { hasUser: !!user });
+
+              setAuthState(prevState => ({
+                ...prevState,
+                user
+              }));
+            }
+          } catch (error) {
+            logger.error('Failed to fetch user profile after token refresh:', error);
+          }
         }
         // If refresh succeeded, setAccessToken already set isLoading to false
       }
