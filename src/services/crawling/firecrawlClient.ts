@@ -4,7 +4,25 @@
  */
 
 import { logger } from '../../config/logger';
-import { CrawlResult } from '../../types/urlSource';
+
+/**
+ * Crawl result from Firecrawl
+ */
+export interface CrawlResult {
+  url: string;
+  title: string;
+  content: string;
+  markdown: string;
+  html?: string;
+  metadata?: {
+    title?: string;
+    description?: string;
+    language?: string;
+    author?: string;
+    publishedDate?: string;
+    [key: string]: unknown;
+  };
+}
 
 // Firecrawl API configuration
 const FIRECRAWL_API_KEY = process.env.FIRECRAWL_API_KEY || '';

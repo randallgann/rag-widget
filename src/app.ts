@@ -66,7 +66,6 @@ import Folder from './db/models/Folder';
 import Transcript from './db/models/Transcript';
 import ApiKey from './db/models/ApiKey';
 import UserApiKey from './db/models/UserApiKey';
-import UrlSource from './db/models/UrlSource';
 import ContentSource from './db/models/ContentSource';
 import UserActivityLog from './db/models/UserActivityLog';
 import WidgetUsp from './db/models/WidgetUsp';
@@ -90,7 +89,6 @@ import apiKeyRoutes, { widgetApiKeyRoutes } from './api/routes/apiKeyRoutes';
 import publicWidgetRoutes from './api/routes/publicWidgetRoutes';
 import userApiKeyRoutes from './api/routes/userApiKeyRoutes';
 import healthRoutes from './api/routes/healthRoutes';
-import urlSourceRoutes from './api/routes/urlSourceRoutes';
 import widgetChatRoutes from './api/routes/widgetChatRoutes';
 import userActivityRoutes from './api/routes/userActivityRoutes';
 import uspRoutes from './api/routes/uspRoutes';
@@ -297,7 +295,6 @@ app.use('/api/folders', folderRoutes);
 app.use('/api/library', libraryRoutes);
 app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
-app.use('/api/widgets/:widgetId/urls', urlSourceRoutes);
 app.use('/api/widget-chat', widgetChatRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
 app.use('/api/user', userActivityRoutes);
@@ -329,7 +326,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource, ContentSource, UserActivityLog, WidgetUsp };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
