@@ -3,7 +3,14 @@
  * Validates and normalizes URLs for the crawling feature
  */
 
-import { UrlValidationResult } from '../../types/urlSource';
+/**
+ * URL validation result
+ */
+export interface UrlValidationResult {
+  isValid: boolean;
+  normalizedUrl: string | null;
+  errors: string[];
+}
 
 // Blocked domains for security
 const BLOCKED_DOMAINS = [

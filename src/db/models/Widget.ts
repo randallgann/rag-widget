@@ -111,13 +111,7 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
       as: 'apiKeys'
     });
 
-    // Legacy association - kept for backward compatibility
-    Widget.hasMany(models.UrlSource, {
-      foreignKey: 'widgetId',
-      as: 'urlSources'
-    });
-
-    // New association - unified content sources
+    // Unified content sources
     Widget.hasMany(models.ContentSource, {
       foreignKey: 'widgetId',
       as: 'contentSources'
