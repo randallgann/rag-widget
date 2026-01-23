@@ -18,8 +18,6 @@ import {
   HomeIcon,
   CodeBracketIcon,
   Cog6ToothIcon,
-  QuestionMarkCircleIcon,
-  SparklesIcon,
   TicketIcon,
 } from '@heroicons/react/20/solid';
 import {
@@ -49,10 +47,9 @@ const navigationItems = [
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },
 ];
 
-const footerItems = [
-  { href: '#', label: 'Support', icon: QuestionMarkCircleIcon },
-  { href: '#', label: 'Changelog', icon: SparklesIcon },
-];
+// Footer items hidden until we have actual content for Support and Changelog
+// See todos/033-pending-p3-sidebar-support-changelog-decision.md for future plans
+const footerItems: typeof navigationItems = [];
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
