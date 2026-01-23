@@ -40,6 +40,10 @@ export interface WidgetAttributes {
   qdrantCollectionCreatedAt: Date | null;
   qdrantCollectionLastUpdated: Date | null;
 
+  // USP (Unique Selling Point) feature
+  uspEnabled: boolean;
+  businessSector: string | null;
+
   retryCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -51,7 +55,8 @@ interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'channelId' | 'userId' | 'slug' | 'description' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
-  'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount'
+  'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
+  'uspEnabled' | 'businessSector'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
@@ -78,6 +83,10 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   public qdrantCollectionName!: string | null;
   public qdrantCollectionCreatedAt!: Date | null;
   public qdrantCollectionLastUpdated!: Date | null;
+
+  // USP (Unique Selling Point) feature
+  public uspEnabled!: boolean;
+  public businessSector!: string | null;
 
   public retryCount!: number;
   public createdAt!: Date;
@@ -118,6 +127,12 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
     Widget.hasMany(models.ChatSession, {
       foreignKey: 'widgetId',
       as: 'chatSessions'
+    });
+
+    // USPs (Unique Selling Points)
+    Widget.hasMany(models.WidgetUsp, {
+      foreignKey: 'widgetId',
+      as: 'usps'
     });
   }
 }
@@ -225,6 +240,17 @@ Widget.init(
       type: DataTypes.DATE,
       allowNull: true,
       field: 'qdrant_collection_last_updated'
+    },
+    // USP (Unique Selling Point) feature
+    uspEnabled: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      field: 'usp_enabled'
+    },
+    businessSector: {
+      type: DataTypes.STRING(100),
+      allowNull: true,
+      field: 'business_sector'
     },
     retryCount: {
       type: DataTypes.INTEGER,

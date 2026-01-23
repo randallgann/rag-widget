@@ -141,7 +141,7 @@ kubectl delete services -l app.kubernetes.io/part-of=rag-widget --ignore-not-fou
 
 # Delete any PVCs (Persistent Volume Claims)
 print_status "Checking for persistent volumes..."
-if kubectl get pvc 2>/dev/null | grep -E "(postgres|qdrant)" >/dev/null; then
+if kubectl get pvc 2>/dev/null | grep -E "(postgres|qdrant|redis)" >/dev/null; then
     print_warning "Found persistent volume claims. These contain data."
     read -p "$(echo -e ${YELLOW}Delete persistent volumes (THIS WILL DELETE ALL DATA)? [y/N]: ${NC})" -n 1 -r
     echo

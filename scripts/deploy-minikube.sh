@@ -73,6 +73,9 @@ fi
 echo "  → Applying database..."
 kubectl apply -f kubernetes/postgres.yml
 
+echo "  → Applying Redis (for job queues)..."
+kubectl apply -f kubernetes/redis.yml
+
 echo "  → Applying core services..."
 kubectl apply -f kubernetes/api-service.yml
 kubectl apply -f kubernetes/frontend.yml

@@ -3,6 +3,7 @@ import { AppError } from '../middlewares/errorHandler';
 import { logger } from '../../config/logger';
 import { widgetService } from '../../services/widget/widgetService';
 import { usageTracker } from '../../services/widget/usageTracker';
+import { uspService } from '../../services/usp';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
 
@@ -25,11 +26,33 @@ export const getWidgetConfig = async (
     const widget = req.widget!;
     const channel = req.channel; // May be undefined for new-style widgets
 
+    // Get base greeting
+    let greeting = widget.config?.greeting || 'Hello! How can I help you today?';
+
+    // Check if USP is enabled and prepend active USP to greeting
+    if (widget.uspEnabled) {
+      try {
+        const activeUSP = await uspService.getActiveUSP(widget.id);
+        if (activeUSP && activeUSP.uspText) {
+          // Prepend USP to greeting with a separator
+          greeting = `${activeUSP.uspText}\n\n${greeting}`;
+
+          // Track the USP display (non-blocking)
+          uspService.trackDisplay(activeUSP.id).catch(err => {
+            logger.warn(`Failed to track USP display: ${err.message}`);
+          });
+        }
+      } catch (uspError: any) {
+        // Log but don't fail the request if USP retrieval fails
+        logger.warn(`Failed to get USP for widget ${widget.id}: ${uspError.message}`);
+      }
+    }
+
     // Build safe public configuration (no sensitive data)
     const config = {
       widgetId: widget.id,
       name: widget.name,
-      greeting: widget.config?.greeting || 'Hello! How can I help you today?',
+      greeting,
       placeholder: widget.config?.placeholder || 'Ask a question...',
       primaryColor: widget.branding?.primaryColor || '#007bff',
       position: widget.branding?.position || 'bottom-right',

@@ -152,10 +152,14 @@ kubectl apply -f kubernetes/production/postgres-prod.yml
 print_status "  → Deploying Qdrant..."
 kubectl apply -f kubernetes/production/qdrant-prod.yml
 
+print_status "  → Deploying Redis (for job queues)..."
+kubectl apply -f kubernetes/production/redis-prod.yml
+
 # Wait for databases to be ready
 print_status "Waiting for databases to be ready..."
 kubectl wait --for=condition=ready --timeout=300s pod/postgres-0 -n $NAMESPACE
 kubectl wait --for=condition=ready --timeout=300s pod -l app=qdrant -n $NAMESPACE
+kubectl wait --for=condition=ready --timeout=300s pod/redis-0 -n $NAMESPACE
 
 # Deploy application services
 print_status "Deploying application services..."

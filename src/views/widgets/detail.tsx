@@ -7,6 +7,7 @@ import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { ModelSelector } from '../../components/model-selector';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
+import { USPSettings } from '../../components/usp-settings';
 import { UrlManager } from './components/UrlManager';
 import { ContentManager } from './components/ContentManager';
 import { WidgetChatHistory } from './components/WidgetChatHistory';
@@ -408,6 +409,18 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   authenticatedFetch={authenticatedFetch}
                   userId={user?.id}
                   userName={user?.email}
+                />
+              </div>
+
+              {/* USP Settings */}
+              <div className="mt-6 pt-6 border-t border-gray-200">
+                <Heading level={3} className="mb-2">AI-Generated USP</Heading>
+                <Text className="text-gray-500 text-sm mb-4">
+                  Generate a unique selling point that appears in the chat greeting.
+                </Text>
+                <USPSettings
+                  widgetId={widgetId!}
+                  authenticatedFetch={authenticatedFetch}
                 />
               </div>
 

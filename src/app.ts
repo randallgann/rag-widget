@@ -19,6 +19,7 @@ import { urlContentProcessorService } from './services/processing/urlContentProc
 import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 import { seedStripePriceIds } from './services/billing/stripeService';
+import { startUSPWorker, stopUSPWorker } from './services/usp';
 
 // Initialize GCP environment for authentication
 try {
@@ -68,6 +69,7 @@ import UserApiKey from './db/models/UserApiKey';
 import UrlSource from './db/models/UrlSource';
 import ContentSource from './db/models/ContentSource';
 import UserActivityLog from './db/models/UserActivityLog';
+import WidgetUsp from './db/models/WidgetUsp';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -91,6 +93,7 @@ import healthRoutes from './api/routes/healthRoutes';
 import urlSourceRoutes from './api/routes/urlSourceRoutes';
 import widgetChatRoutes from './api/routes/widgetChatRoutes';
 import userActivityRoutes from './api/routes/userActivityRoutes';
+import uspRoutes from './api/routes/uspRoutes';
 
 
 const app: Application = express();
@@ -281,6 +284,7 @@ app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/channels', channelRoutes);
 app.use('/api/widgets', widgetRoutes);
+app.use('/api/widgets', uspRoutes);  // USP routes are widget-specific
 app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
@@ -325,7 +329,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource, ContentSource, UserActivityLog };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, UrlSource, ContentSource, UserActivityLog, WidgetUsp };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
@@ -410,6 +414,19 @@ if (process.env.NODE_ENV !== 'test') {
         logger.error('Failed to start kernel status monitor:', error);
         // Continue application execution even if monitor fails
       }
+
+      // Start USP worker (only if Redis is configured)
+      if (process.env.REDIS_HOST || process.env.NODE_ENV === 'production') {
+        try {
+          startUSPWorker();
+          logger.info('USP worker started');
+        } catch (error) {
+          logger.error('Failed to start USP worker:', error);
+          // Continue application execution even if worker fails
+        }
+      } else {
+        logger.info('USP worker not started (REDIS_HOST not configured)');
+      }
     })
     .catch(err => {
       // Log the error but continue in development mode
@@ -435,6 +452,9 @@ process.on('SIGTERM', () => {
 
   // Stop kernel status monitor
   kernelStatusMonitor.stop();
+
+  // Stop USP worker
+  stopUSPWorker().catch(err => logger.error('Error stopping USP worker:', err));
 
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
@@ -463,6 +483,9 @@ process.on('SIGINT', () => {
 
   // Stop kernel status monitor
   kernelStatusMonitor.stop();
+
+  // Stop USP worker
+  stopUSPWorker().catch(err => logger.error('Error stopping USP worker:', err));
 
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {

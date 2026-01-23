@@ -707,3 +707,37 @@ SET user_id = c.user_id
 FROM channels c
 WHERE w.channel_id = c.id
 AND w.user_id IS NULL;
+
+-- ============================================================================
+-- AI-POWERED USP (UNIQUE SELLING POINT) GENERATION
+-- Feature: Automatically generate compelling USPs from widget content
+-- ============================================================================
+
+-- Add USP-related columns to widgets table
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS usp_enabled BOOLEAN DEFAULT FALSE;
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS business_sector VARCHAR(100);
+
+-- Widget USPs table for storing generated unique selling points
+CREATE TABLE IF NOT EXISTS widget_usps (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    widget_id UUID NOT NULL REFERENCES widgets(id) ON DELETE CASCADE,
+    usp_text TEXT NOT NULL,
+    status VARCHAR(20) DEFAULT 'active' CHECK (status IN ('active', 'generating', 'failed', 'archived')),
+    display_count INTEGER DEFAULT 0,
+    version INTEGER DEFAULT 1,
+    generated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE,
+    generation_metadata JSONB DEFAULT '{}',
+    -- Metadata: { sourceDocCount, marketDataSource, llmModel, generationDurationMs, promptVersion, error }
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for widget_usps table
+CREATE INDEX IF NOT EXISTS idx_widget_usps_widget_id ON widget_usps(widget_id);
+CREATE INDEX IF NOT EXISTS idx_widget_usps_status ON widget_usps(status);
+CREATE INDEX IF NOT EXISTS idx_widget_usps_widget_status ON widget_usps(widget_id, status);
+CREATE INDEX IF NOT EXISTS idx_widget_usps_expires_at ON widget_usps(expires_at) WHERE expires_at IS NOT NULL;
+
+-- Index on widgets for USP-enabled filtering
+CREATE INDEX IF NOT EXISTS idx_widgets_usp_enabled ON widgets(usp_enabled) WHERE usp_enabled = TRUE;

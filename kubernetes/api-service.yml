@@ -53,6 +53,10 @@ spec:
               key: POSTGRES_PASSWORD
         - name: DB_NAME
           value: "youtube_rag"
+        - name: REDIS_HOST
+          value: "redis"
+        - name: REDIS_PORT
+          value: "6379"
         - name: AUTH0_DOMAIN
           valueFrom:
             secretKeyRef:
