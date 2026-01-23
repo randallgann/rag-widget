@@ -6,6 +6,7 @@ import { AppError } from '../middlewares/errorHandler';
 import { generateCodeVerifier, generateCodeChallenge, extractPayloadAttributes } from '../../utils/pkceUtils';
 import { getSessionForUser, updateUserSession, storeUserRefreshToken } from '../../services/sessionService';
 import { userService } from '../../services/userService';
+import { userActivityService } from '../../services/userActivityService';
 import { createLogger } from '../../utils/logger';
 
 const logger = createLogger('AUTH');
@@ -189,9 +190,29 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
     
     // Create or update user in our database
     try {
-      const _user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
+      const user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
       logger.info(`User created/updated in database: ${userEmail}`);
 
+      // Log the login activity
+      try {
+        const ipAddress = req.ip || req.headers['x-forwarded-for'] as string || null;
+        const userAgent = req.headers['user-agent'] || null;
+
+        await userActivityService.logActivity({
+          userId: user.id,
+          action: 'login',
+          ipAddress,
+          userAgent,
+          metadata: {
+            auth0Id: userId,
+            loginMethod: 'auth0'
+          }
+        });
+        logger.debug(`Login activity logged for user ${user.id}`);
+      } catch (activityError) {
+        logger.error('Failed to log login activity:', activityError);
+        // Continue the auth flow even if activity logging fails
+      }
     } catch (dbError) {
       logger.error('Failed to create/update user in database:', dbError);
       // Continue the auth flow even if database update fails
@@ -673,6 +694,7 @@ export const checkAuth = async (req: Request, res: Response) => {
     auth0Id: user.auth0Id,
     name: user.name,
     email: user.email,
+    picture: user.picture, // Needed for user avatar in sidebar dropdown
     role: user.role,
     lastLogin: user.lastLogin,
     // Token & Billing fields - needed for real-time balance display
