@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserProfileResponse } from '../../types/api';
+import { UserProfileResponse, LoginHistoryResponse, LoginHistoryEntry } from '../../types/api';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
@@ -16,7 +16,9 @@ import {
   CreditCardIcon,
   SparklesIcon as SparklesIconSolid,
   GiftIcon,
-  ExclamationTriangleIcon
+  ExclamationTriangleIcon,
+  ComputerDesktopIcon,
+  GlobeAltIcon
 } from '@heroicons/react/16/solid';
 
 interface MyAccountPageProps {
@@ -50,6 +52,11 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
   const [loading, setLoading] = useState(!initialUser);
   const [error, setError] = useState<string | null>(null);
   const [rawUserData, setRawUserData] = useState<any>(null);
+  const [loginHistory, setLoginHistory] = useState<LoginHistoryEntry[]>([]);
+  const [loginHistoryLoading, setLoginHistoryLoading] = useState(true);
+  const [loginHistoryPage, setLoginHistoryPage] = useState(1);
+  const [loginHistoryTotal, setLoginHistoryTotal] = useState(0);
+  const loginHistoryLimit = 10;
 
   // Create a simple logger
   const logger = {
@@ -96,6 +103,67 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
     }
   };
 
+  // Fetch login history
+  const fetchLoginHistory = async (page: number = 1): Promise<void> => {
+    logger.debug('Fetching login history', { page });
+    setLoginHistoryLoading(true);
+    try {
+      const response = await authenticatedFetch(`/api/user/login-history?page=${page}&limit=${loginHistoryLimit}`);
+
+      if (!response.ok) {
+        throw new Error(`Failed to fetch login history: ${response.status} ${response.statusText}`);
+      }
+
+      const data = await response.json();
+      logger.debug('Login history data received', data);
+
+      if (data.success && data.data) {
+        setLoginHistory(data.data.activities || []);
+        setLoginHistoryTotal(data.data.pagination?.total || 0);
+        setLoginHistoryPage(data.data.pagination?.page || 1);
+      }
+    } catch (error) {
+      logger.error('Error fetching login history:', error);
+      // Non-critical error, don't set main error state
+    } finally {
+      setLoginHistoryLoading(false);
+    }
+  };
+
+  // Parse user agent string for display
+  const parseUserAgent = (userAgent: string | null): { browser: string; os: string } => {
+    if (!userAgent) return { browser: 'Unknown', os: 'Unknown' };
+
+    let browser = 'Unknown';
+    let os = 'Unknown';
+
+    // Detect browser
+    if (userAgent.includes('Chrome') && !userAgent.includes('Edg')) {
+      browser = 'Chrome';
+    } else if (userAgent.includes('Firefox')) {
+      browser = 'Firefox';
+    } else if (userAgent.includes('Safari') && !userAgent.includes('Chrome')) {
+      browser = 'Safari';
+    } else if (userAgent.includes('Edg')) {
+      browser = 'Edge';
+    }
+
+    // Detect OS
+    if (userAgent.includes('Windows')) {
+      os = 'Windows';
+    } else if (userAgent.includes('Mac OS')) {
+      os = 'macOS';
+    } else if (userAgent.includes('Linux')) {
+      os = 'Linux';
+    } else if (userAgent.includes('Android')) {
+      os = 'Android';
+    } else if (userAgent.includes('iPhone') || userAgent.includes('iPad')) {
+      os = 'iOS';
+    }
+
+    return { browser, os };
+  };
+
   // Fetch user profile on component mount
   useEffect(() => {
     if (!user) {
@@ -114,6 +182,9 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
     } else {
       setLoading(false);
     }
+
+    // Fetch login history
+    fetchLoginHistory(1);
   }, []);
 
   if (loading) {
@@ -336,6 +407,96 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
               )}
             </div>
           </div>
+        </div>
+
+        {/* Login History */}
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+          <Heading level={3} className="text-lg font-medium mb-4">Login History</Heading>
+          <Text color="subtle" className="mb-4 text-sm">
+            Recent login activity for your account. Review this periodically for any suspicious activity.
+          </Text>
+
+          {loginHistoryLoading ? (
+            <div className="text-center py-8">
+              <Text color="subtle">Loading login history...</Text>
+            </div>
+          ) : loginHistory.length === 0 ? (
+            <div className="text-center py-8">
+              <Text color="subtle">No login history available yet.</Text>
+            </div>
+          ) : (
+            <>
+              <div className="overflow-x-auto">
+                <table className="min-w-full divide-y divide-zinc-200 dark:divide-zinc-700">
+                  <thead>
+                    <tr>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-zinc-500 uppercase tracking-wider">
+                        Date & Time
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-zinc-500 uppercase tracking-wider">
+                        IP Address
+                      </th>
+                      <th className="px-4 py-3 text-left text-xs font-medium text-zinc-500 uppercase tracking-wider">
+                        Device
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-zinc-200 dark:divide-zinc-700">
+                    {loginHistory.map((entry) => {
+                      const { browser, os } = parseUserAgent(entry.userAgent);
+                      return (
+                        <tr key={entry.id} className="hover:bg-zinc-50 dark:hover:bg-zinc-800">
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="flex items-center">
+                              <ClockIcon className="size-4 text-zinc-400 mr-2" />
+                              <Text className="text-sm">{formatDate(entry.timestamp)}</Text>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="flex items-center">
+                              <GlobeAltIcon className="size-4 text-zinc-400 mr-2" />
+                              <Text className="text-sm font-mono">{entry.ipAddress || 'Unknown'}</Text>
+                            </div>
+                          </td>
+                          <td className="px-4 py-3 whitespace-nowrap">
+                            <div className="flex items-center">
+                              <ComputerDesktopIcon className="size-4 text-zinc-400 mr-2" />
+                              <Text className="text-sm">{browser} on {os}</Text>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              {/* Pagination */}
+              {loginHistoryTotal > loginHistoryLimit && (
+                <div className="mt-4 flex items-center justify-between">
+                  <Text color="subtle" className="text-sm">
+                    Showing {((loginHistoryPage - 1) * loginHistoryLimit) + 1} - {Math.min(loginHistoryPage * loginHistoryLimit, loginHistoryTotal)} of {loginHistoryTotal} entries
+                  </Text>
+                  <div className="flex space-x-2">
+                    <button
+                      onClick={() => fetchLoginHistory(loginHistoryPage - 1)}
+                      disabled={loginHistoryPage <= 1}
+                      className="px-3 py-1 text-sm border border-zinc-300 dark:border-zinc-600 rounded-md disabled:opacity-50 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      Previous
+                    </button>
+                    <button
+                      onClick={() => fetchLoginHistory(loginHistoryPage + 1)}
+                      disabled={loginHistoryPage * loginHistoryLimit >= loginHistoryTotal}
+                      className="px-3 py-1 text-sm border border-zinc-300 dark:border-zinc-600 rounded-md disabled:opacity-50 disabled:cursor-not-allowed hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
         </div>
 
         {/* User Preferences */}

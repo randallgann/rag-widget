@@ -733,36 +733,6 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         </div>
       </div>
 
-      {/* Recent Activity */}
-      {stats?.recentActivity && stats.recentActivity.length > 0 && (
-        <div className="mt-8">
-          <Heading level={3} className="mb-4 font-medium">Recent Activity</Heading>
-          
-          <div className="rounded-lg border border-zinc-200 bg-white shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
-            <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
-              {stats.recentActivity.map((activity, index) => (
-                <li key={index} className="p-4">
-                  <div className="flex items-start">
-                    <div className="flex-shrink-0">
-                      <div className="rounded-full bg-blue-100 p-2 dark:bg-blue-900/30">
-                        <svg className="h-5 w-5 text-blue-600 dark:text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
-                        </svg>
-                      </div>
-                    </div>
-                    <div className="ml-4">
-                      <Text className="font-medium">{activity.action}</Text>
-                      <Text color="subtle">{activity.details}</Text>
-                      <Text color="subtle">{new Date(activity.timestamp).toLocaleString()}</Text>
-                    </div>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        </div>
-      )}
-
       {/* Channel Onboarding Modal */}
   <ChannelOnboardingModal
     isOpen={isChannelModalOpen}

@@ -111,11 +111,6 @@ export interface DashboardStatsResponse {
   widgetCount: number;
   videoCount: number;
   totalQueries: number;
-  recentActivity: {
-    timestamp: string;
-    action: string;
-    details: string;
-  }[];
 }
 
 // LLM Model Types
@@ -156,4 +151,24 @@ export interface UpdateSelectedModelResponse {
     maxTokens: number;
   };
   contextId: string;
+}
+
+// Login History Types
+export interface LoginHistoryEntry {
+  id: string;
+  action: 'login' | 'logout' | 'password_change' | 'profile_update';
+  timestamp: string;
+  ipAddress: string | null;
+  userAgent: string | null;
+  metadata: Record<string, any>;
+}
+
+export interface LoginHistoryResponse {
+  activities: LoginHistoryEntry[];
+  pagination: {
+    page: number;
+    limit: number;
+    total: number;
+    totalPages: number;
+  };
 }

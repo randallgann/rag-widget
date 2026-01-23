@@ -53,24 +53,14 @@ export const getDashboardStats = async (
     
     // TODO: Get total queries count from analytics service
     const totalQueries = 0;
-    
-    // TODO: Get actual recent activity from logs/events
-    const recentActivity = [
-      {
-        timestamp: new Date().toISOString(),
-        action: 'Login',
-        details: `User ${user.email} logged in`
-      }
-    ];
-    
+
     return res.status(200).json({
       status: 'success',
       data: {
         channelCount,
         widgetCount,
         videoCount,
-        totalQueries,
-        recentActivity
+        totalQueries
       }
     });
   } catch (error) {
