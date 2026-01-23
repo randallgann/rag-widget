@@ -23,7 +23,7 @@ import {
 import {
   VideoCameraIcon,
   CloudArrowUpIcon,
-  FolderIcon,
+  // FolderIcon, // Unused while Library is hidden
   KeyIcon,
   LockClosedIcon,
   UserCircleIcon,
@@ -41,7 +41,9 @@ const navigationItems = [
   { href: '/api-keys', label: 'Widget API Keys', icon: LockClosedIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon },
-  { href: '/library', label: 'Library', icon: FolderIcon },
+  // Library hidden: unclear value proposition, overlaps with Upload/YouTube sections
+  // Route still works at /library for direct access. See todos/034-pending-p3-library-section-decision.md
+  // { href: '/library', label: 'Library', icon: FolderIcon },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
   { href: '/settings/billing', label: 'Billing', icon: TicketIcon },
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },
