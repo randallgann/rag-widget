@@ -521,9 +521,27 @@ gcloud pubsub subscriptions pull video-processing-requests-sub --limit=1 --auto-
    - **Image Size Issues**: The optimized image should be ~971MB, not 6+ GB
    - **Resource Limits**: Transcription requires 2-4GB RAM and temporary storage for video processing
 
-## Rebuilding PostgreSQL Database
+## Database Schema Changes
 
-When database schema changes are made to `init.sql`, the PostgreSQL database must be rebuilt since init scripts only run on empty data directories.
+Schema changes are managed through versioned SQL migrations. **Do NOT edit `init.sql` directly for schema changes.**
+
+### For Existing Databases (with data you want to keep)
+
+Use the migration system:
+
+```bash
+# Check migration status
+npm run db:migrate:status
+
+# Run pending migrations
+npm run db:migrate
+```
+
+Migrations run automatically in Kubernetes via an init container when the API service deploys.
+
+### For Fresh Databases (development reset)
+
+If you need to start completely fresh (losing all data):
 
 ```bash
 # Delete existing PostgreSQL deployment and persistent storage
@@ -533,20 +551,25 @@ kubectl delete -f kubernetes/postgres.yml
 kubectl get pv | grep postgres
 kubectl delete pv <any-released-postgres-volumes>
 
-# Rebuild PostgreSQL image with updated schema
+# Rebuild PostgreSQL image
 eval $(minikube docker-env)
 docker build -t rag-widget-postgres:latest -f database/Dockerfile database
 
-# Deploy fresh PostgreSQL with new schema
+# Deploy fresh PostgreSQL
 kubectl apply -f kubernetes/postgres.yml
 kubectl rollout status deployment/postgres --timeout=300s
 
-# Verify init.sql ran successfully
-kubectl logs <postgres-pod-name> | grep "init.sql\|CREATE"
-
-# Verify new tables exist
+# Verify tables exist
 kubectl exec -it <postgres-pod-name> -- psql -U postgres -d youtube_rag -c "\dt"
 ```
+
+### Creating New Migrations
+
+See `database/README.md` for full documentation. Quick steps:
+
+1. Create `database/migrations/NNN_description.sql` with idempotent SQL
+2. Update `database/init.sql` with the same changes (for new installations)
+3. Run `npm run db:migrate`
 
 ## Docker Cleanup and Space Management
 

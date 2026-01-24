@@ -16,8 +16,36 @@ spec:
       initContainers:
       - name: check-db-ready
         image: postgres:13-alpine
-        command: ['sh', '-c', 
+        command: ['sh', '-c',
           'until pg_isready -h postgres -U postgres; do echo "Waiting for postgres..."; sleep 2; done;']
+      - name: run-migrations
+        image: rag-widget-api-service:latest
+        imagePullPolicy: Never
+        command: ["/bin/sh", "-c"]
+        args:
+          - |
+            echo "Waiting for PostgreSQL to be fully initialized..."
+            sleep 10
+            echo "Running database migrations..."
+            npx ts-node database/migrate.ts migrate
+            echo "Migrations complete."
+        env:
+        - name: DB_HOST
+          value: "postgres"
+        - name: DB_PORT
+          value: "5432"
+        - name: DB_USERNAME
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_USER
+        - name: DB_PASSWORD
+          valueFrom:
+            secretKeyRef:
+              name: postgres-secret
+              key: POSTGRES_PASSWORD
+        - name: DB_NAME
+          value: "youtube_rag"
       containers:
       - name: api-service
         image: rag-widget-api-service:latest  # Local image
@@ -25,8 +53,7 @@ spec:
         command: ["/bin/sh", "-c"]
         args:
           - |
-            echo "Waiting for PostgreSQL to be fully initialized..."
-            sleep 20
+            echo "Starting API service..."
             node dist/app.js
         ports:
         - containerPort: 3001

@@ -1,0 +1,21 @@
+-- Migration: Baseline
+-- Version: 000
+-- Date: 2025-01-24
+--
+-- This is a baseline migration that represents the state of the database
+-- as defined in init.sql. It should be marked as applied for existing databases
+-- without running the SQL (since those databases already have the schema).
+--
+-- For NEW databases: init.sql creates the schema, then this migration is
+-- marked as applied during the first migration run.
+--
+-- For EXISTING databases: Run `npm run db:migrate:baseline` to mark this
+-- migration as applied without executing it.
+--
+-- This migration is intentionally empty because:
+-- 1. The schema is created by init.sql on container startup
+-- 2. We need to track that the baseline exists for migration ordering
+-- 3. Future migrations (001+) can safely assume this schema exists
+
+-- No-op: Schema already created by init.sql
+SELECT 1;

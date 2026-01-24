@@ -52,13 +52,16 @@
    - `REACT_APP_URL` - URL to landing page (default: http://localhost:3003)
 
 4. **Database Setup**
-   
-   The PostgreSQL database schema will be initialized when running with Docker Compose. For local development, run the migration:
-   
+
+   The PostgreSQL database schema will be initialized automatically when running with Docker Compose. For schema changes on existing databases, use migrations:
+
    ```bash
    cd rag-widget
-   npx sequelize-cli db:migrate
+   npm run db:migrate:status  # Check pending migrations
+   npm run db:migrate         # Apply migrations
    ```
+
+   See `database/README.md` for full migration documentation.
 
 5. **Running the Application**
 
@@ -86,12 +89,16 @@
 ├── src/
 │   ├── api/             # API controllers, routes, middlewares
 │   ├── config/          # Configuration and environment
-│   ├── db/              # Database models and migrations
+│   ├── db/              # Sequelize models
 │   ├── services/        # Business logic services
 │   ├── types/           # TypeScript type definitions
 │   ├── utils/           # Helper functions
 │   ├── views/           # React components for admin portal
 │   └── app.ts           # Main application entry
+├── database/            # PostgreSQL schema and migrations
+│   ├── init.sql         # Full schema (new DB initialization)
+│   ├── migrate.ts       # Migration runner
+│   └── migrations/      # Versioned SQL migration files
 ├── public/              # Static assets and embeddable widget
 │   └── widget/          # Embeddable widget assets
 └── tests/               # Test suite

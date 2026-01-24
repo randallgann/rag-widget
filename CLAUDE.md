@@ -143,6 +143,74 @@ User uploads file → API Service → GCS bucket → Pub/Sub message
 - Test specific file: `npm test -- path/to/file.test.ts`
 - Test watch mode: `npm run test:watch`
 - Test coverage: `npm run test:coverage`
+- Database migrations: `npm run db:migrate`
+- Migration status: `npm run db:migrate:status`
+- Rollback migration: `npm run db:migrate:rollback`
+
+## Database Migrations
+
+### Overview
+Schema changes are managed through versioned SQL migrations. The migration system uses a custom TypeScript runner (`database/migrate.ts`) that tracks applied migrations in a `schema_migrations` table.
+
+**IMPORTANT**: Do NOT modify `database/init.sql` directly for schema changes. Always create a new migration file.
+
+### How It Works
+- `database/init.sql` - Full schema for NEW database initialization only
+- `database/migrations/` - Versioned SQL files for schema changes
+- `schema_migrations` table - Tracks which migrations have been applied
+- Kubernetes runs migrations automatically via init container before API starts
+
+### Creating a New Migration
+
+1. **Create migration file** in `database/migrations/`:
+   ```
+   NNN_description.sql
+   ```
+   Example: `001_add_user_preferences.sql`
+
+2. **Write idempotent SQL** (use IF EXISTS / IF NOT EXISTS):
+   ```sql
+   -- Migration: Add user preferences
+   -- Version: 001
+   -- Date: 2026-01-24
+
+   ALTER TABLE users ADD COLUMN IF NOT EXISTS preferences JSONB DEFAULT '{}';
+   CREATE INDEX IF NOT EXISTS idx_users_preferences ON users USING GIN(preferences);
+   ```
+
+3. **Update init.sql** with the same changes (for new installations)
+
+4. **Run migration**:
+   ```bash
+   npm run db:migrate
+   ```
+
+5. **(Optional) Create rollback file** `NNN_description.down.sql`:
+   ```sql
+   DROP INDEX IF EXISTS idx_users_preferences;
+   ALTER TABLE users DROP COLUMN IF EXISTS preferences;
+   ```
+
+### Migration Commands
+```bash
+# Check which migrations are pending/applied
+npm run db:migrate:status
+
+# Run all pending migrations
+npm run db:migrate
+
+# Rollback last migration (requires .down.sql file)
+npm run db:migrate:rollback
+```
+
+### Best Practices
+- **Always use IF NOT EXISTS / IF EXISTS** for idempotent migrations
+- **Keep init.sql in sync** - update it after creating each migration
+- **Test locally first** - run `npm run db:migrate:status` before applying
+- **One logical change per migration** - easier to rollback if needed
+
+### Kubernetes Deployment
+Migrations run automatically in Kubernetes via an init container (`run-migrations`) before the API service starts. No manual intervention needed for deployments.
 
 ## Code Style Guidelines
 - TypeScript with strict typing - avoid `any` when possible
@@ -168,11 +236,15 @@ User uploads file → API Service → GCS bucket → Pub/Sub message
 ## Project Structure
 - `src/api/` - Controllers, routes, middlewares
 - `src/config/` - Environment variables, logging
-- `src/db/` - Database models and migrations
+- `src/db/` - Sequelize models
 - `src/services/` - Business logic
 - `src/types/` - TypeScript type definitions
 - `src/utils/` - Helper functions
 - `src/views/` - React frontend components (integrated frontend, used in development)
+- `database/` - PostgreSQL schema and migrations
+  - `init.sql` - Full schema (for new DB initialization)
+  - `migrate.ts` - Migration runner
+  - `migrations/` - Versioned SQL migration files
 
 ## Application Architecture & Frontend Structure
 

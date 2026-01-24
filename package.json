@@ -12,7 +12,10 @@
     "lint": "eslint . --ext .ts,.tsx",
     "test": "jest",
     "test:watch": "jest --watch",
-    "test:coverage": "jest --coverage"
+    "test:coverage": "jest --coverage",
+    "db:migrate": "ts-node database/migrate.ts migrate",
+    "db:migrate:status": "ts-node database/migrate.ts status",
+    "db:migrate:rollback": "ts-node database/migrate.ts rollback"
   },
   "keywords": [
     "youtube",
@@ -92,6 +95,7 @@
     "@types/node": "^20.8.4",
     "@types/node-fetch": "^2.6.12",
     "@types/pdf-parse": "^1.1.5",
+    "@types/pg": "^8.16.0",
     "@types/react": "^19.1.9",
     "@types/react-dom": "^19.1.7",
     "@types/react-router": "^5.1.20",
