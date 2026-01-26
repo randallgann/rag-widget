@@ -7,7 +7,8 @@ import {
   updateWidgetChatSession,
   deleteWidgetChatSession,
   getWidgetChatMessages,
-  createWidgetChatMessage
+  createWidgetChatMessage,
+  sendTestChatMessage
 } from '../controllers/widgetChatController';
 import { validateAuth0Token } from '../middlewares/auth';
 import { resolveUserFromAuth0 } from '../middlewares/userResolver';
@@ -30,5 +31,9 @@ router.delete('/sessions/:sessionId', deleteWidgetChatSession);
 // Widget Chat Message Routes
 router.get('/sessions/:sessionId/messages', getWidgetChatMessages);
 router.post('/messages', createWidgetChatMessage);
+
+// Test Chat with Guardrails - mirrors public widget API behavior
+// This endpoint applies guardrails for accurate Test Chat preview
+router.post('/sessions/:sessionId/test-message', sendTestChatMessage);
 
 export default router;

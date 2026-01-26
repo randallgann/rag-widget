@@ -4,6 +4,9 @@ import { logger } from '../../config/logger';
 import { widgetService } from '../../services/widget/widgetService';
 import { usageTracker } from '../../services/widget/usageTracker';
 import { uspService } from '../../services/usp';
+import { intentClassifier } from '../../services/guardrails/intentClassifier';
+import { EMBEDDING_TOKEN_COST, ESTIMATED_LLM_RESPONSE_TOKENS } from '../../services/guardrails/types';
+import GuardrailEvent from '../../db/models/GuardrailEvent';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
 
@@ -122,6 +125,80 @@ export const queryWidget = async (
     const originDomain = req.headers.origin
       ? new URL(req.headers.origin as string).hostname
       : 'unknown';
+
+    // ========= GUARDRAIL CLASSIFICATION =========
+    // Check if query is on-topic before sending to LLM
+    if (widget.guardrailMode !== 'disabled') {
+      try {
+        const classificationResult = await intentClassifier.classify({
+          widget,
+          query: question,
+          sessionId
+        });
+
+        // Log guardrail event (non-blocking)
+        const tokensSaved = classificationResult.isOnTopic ? 0 :
+          Math.max(0, ESTIMATED_LLM_RESPONSE_TOKENS - EMBEDDING_TOKEN_COST);
+
+        GuardrailEvent.create({
+          widgetId: widget.id,
+          sessionId,
+          queryText: question,
+          classificationResult,
+          rejectionReason: classificationResult.rejectionReason || null,
+          relevanceScores: classificationResult.topDocuments,
+          tokensSaved,
+          processingTimeMs: classificationResult.processingTimeMs
+        }).catch(err => {
+          logger.warn(`Failed to log guardrail event: ${err.message}`);
+        });
+
+        // If off-topic, return rejection response
+        if (!classificationResult.isOnTopic) {
+          const rejectionMessage = widget.guardrailConfig?.customRejectionMessage ||
+            intentClassifier.getDefaultRejectionMessage(classificationResult.rejectionReason!);
+
+          logger.info(`Guardrail rejected query for widget ${widget.id}`, {
+            reason: classificationResult.rejectionReason,
+            confidence: classificationResult.confidence,
+            tokensSaved
+          });
+
+          // Track minimal usage (only embedding cost)
+          await usageTracker.recordUsage({
+            apiKeyId: apiKey.id,
+            widgetId: widget.id,
+            queryHash: usageTracker.hashQuery(question),
+            promptTokens: EMBEDDING_TOKEN_COST,
+            completionTokens: 0,
+            responseTimeMs: Date.now() - startTime,
+            originDomain
+          });
+
+          res.json({
+            status: 'success',
+            data: {
+              answer: rejectionMessage,
+              sources: [],
+              usage: {
+                promptTokens: EMBEDDING_TOKEN_COST,
+                completionTokens: 0
+              },
+              guardrail: {
+                rejected: true,
+                reason: classificationResult.rejectionReason,
+                confidence: classificationResult.confidence
+              }
+            }
+          });
+          return;
+        }
+      } catch (guardrailError: any) {
+        // On guardrail error, allow the query to proceed (fail-open)
+        logger.error('Guardrail classification failed, allowing query:', guardrailError.message);
+      }
+    }
+    // ========= END GUARDRAIL CLASSIFICATION =========
 
     // Execute the query through the widget service
     const result = await widgetService.executeQuery({
@@ -249,6 +326,105 @@ export const sendWidgetMessage = async (
     const originDomain = req.headers.origin
       ? new URL(req.headers.origin as string).hostname
       : 'unknown';
+
+    // ========= GUARDRAIL CLASSIFICATION =========
+    // Check if query is on-topic before sending to LLM
+    if (widget.guardrailMode !== 'disabled') {
+      try {
+        const classificationResult = await intentClassifier.classify({
+          widget,
+          query: message,
+          sessionId
+        });
+
+        // Log guardrail event (non-blocking)
+        const tokensSaved = classificationResult.isOnTopic ? 0 :
+          Math.max(0, ESTIMATED_LLM_RESPONSE_TOKENS - EMBEDDING_TOKEN_COST);
+
+        GuardrailEvent.create({
+          widgetId: widget.id,
+          sessionId,
+          queryText: message,
+          classificationResult,
+          rejectionReason: classificationResult.rejectionReason || null,
+          relevanceScores: classificationResult.topDocuments,
+          tokensSaved,
+          processingTimeMs: classificationResult.processingTimeMs
+        }).catch(err => {
+          logger.warn(`Failed to log guardrail event: ${err.message}`);
+        });
+
+        // If off-topic, return rejection response
+        if (!classificationResult.isOnTopic) {
+          const rejectionMessage = widget.guardrailConfig?.customRejectionMessage ||
+            intentClassifier.getDefaultRejectionMessage(classificationResult.rejectionReason!);
+
+          logger.info(`Guardrail rejected message for widget ${widget.id}`, {
+            reason: classificationResult.rejectionReason,
+            confidence: classificationResult.confidence,
+            tokensSaved
+          });
+
+          // Track minimal usage (only embedding cost)
+          await usageTracker.recordUsage({
+            apiKeyId: apiKey.id,
+            widgetId: widget.id,
+            queryHash: usageTracker.hashQuery(message),
+            promptTokens: EMBEDDING_TOKEN_COST,
+            completionTokens: 0,
+            responseTimeMs: Date.now() - startTime,
+            originDomain
+          });
+
+          // Check if client accepts SSE
+          const acceptsSSEForRejection = req.headers.accept?.includes('text/event-stream');
+
+          if (acceptsSSEForRejection) {
+            // SSE rejection response
+            res.setHeader('Content-Type', 'text/event-stream');
+            res.setHeader('Cache-Control', 'no-cache');
+            res.setHeader('Connection', 'keep-alive');
+            res.setHeader('X-Accel-Buffering', 'no');
+
+            res.write(`data: ${JSON.stringify({ type: 'chunk', content: rejectionMessage })}\n\n`);
+            res.write(`data: ${JSON.stringify({
+              type: 'done',
+              sources: [],
+              usage: { promptTokens: EMBEDDING_TOKEN_COST, completionTokens: 0 },
+              guardrail: {
+                rejected: true,
+                reason: classificationResult.rejectionReason,
+                confidence: classificationResult.confidence
+              }
+            })}\n\n`);
+            res.end();
+          } else {
+            // JSON rejection response
+            res.json({
+              status: 'success',
+              data: {
+                answer: rejectionMessage,
+                sources: [],
+                usage: {
+                  promptTokens: EMBEDDING_TOKEN_COST,
+                  completionTokens: 0
+                },
+                guardrail: {
+                  rejected: true,
+                  reason: classificationResult.rejectionReason,
+                  confidence: classificationResult.confidence
+                }
+              }
+            });
+          }
+          return;
+        }
+      } catch (guardrailError: any) {
+        // On guardrail error, allow the message to proceed (fail-open)
+        logger.error('Guardrail classification failed, allowing message:', guardrailError.message);
+      }
+    }
+    // ========= END GUARDRAIL CLASSIFICATION =========
 
     // Check if client accepts SSE
     const acceptsSSE = req.headers.accept?.includes('text/event-stream');

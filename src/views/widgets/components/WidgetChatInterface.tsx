@@ -126,6 +126,9 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     debug: (message: string, data?: any) => {
       console.log(`[WIDGET CHAT DEBUG] ${message}`, data || '');
     },
+    info: (message: string, data?: any) => {
+      console.info(`[WIDGET CHAT INFO] ${message}`, data || '');
+    },
     warn: (message: string, data?: any) => {
       console.warn(`[WIDGET CHAT WARN] ${message}`, data || '');
     },
@@ -629,211 +632,15 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     scrollToBottom();
   }, [messages, scrollToBottom]);
 
-  // Subscribe to SignalR events
+  // SignalR event subscriptions DISABLED for Test Chat
+  // Test Chat should mirror the embedded widget experience which uses the public API
+  // (non-streaming responses) rather than SignalR streaming. This prevents duplicate
+  // messages from appearing (one from SignalR, one from API response).
+  // The API response handler in handleSendMessage() handles all message display.
   useEffect(() => {
-    if (!chatSession || !chatSession.id) {
-      logger.debug('No chat session available, skipping event subscriptions');
-      return;
-    }
-
-    logger.debug(`Setting up SignalR subscriptions for chat ${chatSession.id}`);
-
-    const handleReceiveMessage = (data: [string, string, any]) => {
-      const [chatId, senderId, message] = data;
-
-      logger.debug('Received message from SignalR:', { chatId, senderId, message });
-
-      if (chatId !== currentSessionRef.current?.id) {
-        logger.debug(`Ignoring message for different chat session`);
-        return;
-      }
-
-      if (message && message.content) {
-        const timestamp = new Date();
-        const newMessage: Message = {
-          id: message.id || `msg-${Date.now()}`,
-          content: message.content,
-          sender: 'assistant' as const,
-          timestamp: timestamp
-        };
-
-        setMessages(prev => {
-          const updated = [...prev, newMessage];
-          return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-        });
-
-        setIsTyping(false);
-        setError(null);
-        setTimeout(scrollToBottom, 100);
-      }
-    };
-
-    const unsubscribeMessage = subscribe<[string, string, any]>('ReceiveMessage', handleReceiveMessage);
-
-    const handleReceiveMessageUpdate = (message: SignalRMessageUpdate) => {
-      logger.debug('ReceiveMessageUpdate:', message);
-
-      if (message?.id && message?.tokenUsage) {
-        capturedTokenUsageRef.current[message.id] = message.tokenUsage;
-        handleReportTokenUsageImmediately(message.id, message.chatId, message.tokenUsage);
-      } else if (message?.id && message?.variables && Array.isArray(message.variables)) {
-        const tokenVar = message.variables.find((v: ChatVariable) => v.key === 'tokenUsage');
-        if (tokenVar) {
-          try {
-            const parsedTokenUsage = typeof tokenVar.value === 'string'
-              ? JSON.parse(tokenVar.value)
-              : tokenVar.value;
-            capturedTokenUsageRef.current[message.id] = parsedTokenUsage;
-            handleReportTokenUsageImmediately(message.id, message.chatId, parsedTokenUsage);
-          } catch (e) {
-            logger.error('Failed to parse tokenUsage from variables:', e);
-          }
-        }
-      }
-
-      if (message.chatId !== currentSessionRef.current?.id) {
-        return;
-      }
-
-      if (message && message.content && message.id) {
-        // Handle timer transfer from temp ID to actual message ID
-        const pendingTimerId = pendingAssistantMessageIdRef.current;
-        logger.debug('Handling message update', { pendingTimerId, actualMessageId: message.id });
-        if (pendingTimerId) {
-          logger.debug('Transferring telemetry from temp ID to actual message ID', { from: pendingTimerId, to: message.id });
-          // Transfer timer from temp ID to actual assistant message ID
-          setMessageTimers(prev => {
-            const pendingTimer = prev[pendingTimerId];
-            if (pendingTimer) {
-              const { [pendingTimerId]: _, ...rest } = prev;
-              return { ...rest, [message.id]: pendingTimer };
-            }
-            return prev;
-          });
-
-          // Transfer telemetry tracking from temp ID to actual message ID
-          telemetryCollectorRef.current?.transferTracking(pendingTimerId, message.id);
-
-          // Record first chunk for TTFT
-          recordFirstChunk(message.id);
-
-          // Clear pending reference so we don't transfer again
-          pendingAssistantMessageIdRef.current = null;
-        } else {
-          logger.debug('No pending timer to transfer');
-        }
-
-        setMessages(prev => {
-          const existingIndex = prev.findIndex(msg => msg.id === message.id);
-
-          if (existingIndex >= 0) {
-            const updated = [...prev];
-            updated[existingIndex] = {
-              ...updated[existingIndex],
-              content: message.content,
-              timestamp: new Date()
-            };
-            return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-          } else {
-            const newMessage: Message = {
-              id: message.id,
-              content: message.content,
-              sender: 'assistant' as const,
-              timestamp: new Date()
-            };
-            const updated = [...prev, newMessage];
-            return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
-          }
-        });
-
-        const messageId = message.id;
-
-        if (persistenceTimeoutsRef.current[messageId]) {
-          clearTimeout(persistenceTimeoutsRef.current[messageId]);
-        }
-
-        persistenceTimeoutsRef.current[messageId] = setTimeout(async () => {
-          logger.debug('Persistence timeout triggered', { messageId });
-          if (persistedMessagesRef.current.has(messageId)) {
-            logger.debug('Message already persisted, skipping', { messageId });
-            delete persistenceTimeoutsRef.current[messageId];
-            return;
-          }
-
-          try {
-            // Complete the timer - message streaming is done
-            logger.debug('Completing message timer for persistence', { messageId });
-            await completeMessageTimer(messageId, false);
-
-            // Persist assistant message to widget chat database
-            const persistentSessionId = currentSessionRef.current?.persistentSessionId;
-            if (persistentSessionId) {
-              await persistWidgetChatMessage(
-                persistentSessionId,
-                message.content,
-                'assistant',
-                message.id
-              );
-            }
-
-            persistedMessagesRef.current.add(messageId);
-
-            if (!capturedTokenUsageRef.current[messageId + '_reported']) {
-              const capturedTokenUsage = capturedTokenUsageRef.current[messageId];
-              if (capturedTokenUsage && typeof capturedTokenUsage !== 'boolean') {
-                const tokenUsage = extractTokenUsage({ tokenUsage: capturedTokenUsage });
-                if (tokenUsage) {
-                  const persistentSessionId = currentSessionRef.current?.persistentSessionId || message.chatId;
-                  await reportTokenUsage(message.id, persistentSessionId, tokenUsage);
-                }
-                delete capturedTokenUsageRef.current[messageId];
-              }
-            }
-
-          } catch (error) {
-            logger.error('Failed to persist assistant message update:', error);
-          }
-
-          delete persistenceTimeoutsRef.current[messageId];
-        }, 1500);
-
-        setIsTyping(false);
-        setError(null);
-        setTimeout(scrollToBottom, 100);
-      }
-    };
-
-    const unsubscribeMessageUpdate = subscribe<any>('ReceiveMessageUpdate', handleReceiveMessageUpdate);
-
-    const handleReceiveBotResponseStatus = (data: [string, string]) => {
-      const [chatId, status] = data;
-
-      if (chatId !== currentSessionRef.current?.id) {
-        return;
-      }
-
-      const isGenerating = status === 'generating';
-      setIsTyping(isGenerating);
-
-      if (isGenerating) {
-        setTimeout(scrollToBottom, 100);
-      }
-    };
-
-    const unsubscribeStatus = subscribe<[string, string]>('ReceiveBotResponseStatus', handleReceiveBotResponseStatus);
-
-    return () => {
-      unsubscribeMessage();
-      unsubscribeMessageUpdate();
-      unsubscribeStatus();
-
-      Object.values(persistenceTimeoutsRef.current).forEach(timeout => {
-        clearTimeout(timeout);
-      });
-      persistenceTimeoutsRef.current = {};
-      persistedMessagesRef.current.clear();
-    };
-  }, [chatSession, subscribe, scrollToBottom]);
+    logger.debug('SignalR subscriptions disabled for Test Chat (mirrors embedded widget behavior)');
+    // No-op: responses come via API, not SignalR
+  }, []);
 
   const handleReportTokenUsageImmediately = async (
     messageId: string,
@@ -937,33 +744,56 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       setEstimatedTokens(0);
       setIsTyping(true);
 
-      const accessToken = await getAuthToken();
+      // Use the new Test Chat API endpoint with guardrails
+      // This ensures Test Chat behavior matches embedded widget behavior
+      const sessionIdForApi = chatSession.persistentSessionId || chatSession.id;
 
-      // Send via clientChatService using widget context
-      const contextId = widget.slug || widget.id;
+      logger.debug('Sending test chat message via API', {
+        sessionId: sessionIdForApi,
+        messagePreview: messageContent.substring(0, 50)
+      });
 
-      await clientChatService.sendChatMessage(
-        chatSession.id,
-        messageContent,
-        contextId,
-        accessToken,
-        'message',
-        user?.id,
-        user?.name,
-        authenticatedFetch,
-        contextId // Use widget context for collection
-      );
+      const response = await authenticatedFetch(`/api/widget-chat/sessions/${sessionIdForApi}/test-message`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ message: messageContent })
+      });
 
-      logger.debug('Message sent successfully', messageId);
-
-      // Persist user message to widget chat database
-      if (chatSession.persistentSessionId) {
-        await persistWidgetChatMessage(
-          chatSession.persistentSessionId,
-          messageContent,
-          'user'
-        );
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.message || `Failed to send message: ${response.status}`);
       }
+
+      const result = await response.json();
+
+      logger.debug('Test chat response received', {
+        hasGuardrail: !!result.data?.guardrail,
+        guardrailRejected: result.data?.guardrail?.rejected,
+        answerLength: result.data?.answer?.length
+      });
+
+      // Add the assistant response to messages
+      if (result.data?.answer) {
+        const assistantMessage: Message = {
+          id: `assistant-${Date.now()}`,
+          content: result.data.answer,
+          sender: 'assistant',
+          timestamp: new Date()
+        };
+
+        setMessages(prev => [...prev, assistantMessage]);
+
+        // If guardrail rejected, log for UI awareness
+        if (result.data.guardrail?.rejected) {
+          logger.info('Message was rejected by guardrail', {
+            reason: result.data.guardrail.reason,
+            confidence: result.data.guardrail.confidence
+          });
+        }
+      }
+
+      setIsTyping(false);
+      logger.debug('Test chat message handled successfully', messageId);
 
     } catch (error: unknown) {
       logger.error('Error sending message:', error);
