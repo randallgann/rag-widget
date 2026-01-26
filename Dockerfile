@@ -48,6 +48,12 @@ COPY --from=build /app/dist ./dist
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/public ./public
 
+# Copy database migrations for init container
+COPY --from=build /app/database ./database
+
+# Copy tsconfig.json for ts-node (used by migration runner)
+COPY --from=build /app/tsconfig.json ./tsconfig.json
+
 # Copy widget-vanilla dist if it was built
 COPY --from=build /app/widget-vanilla/dist ./widget-vanilla/dist
 

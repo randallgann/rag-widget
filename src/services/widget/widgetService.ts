@@ -478,6 +478,15 @@ class WidgetService {
   }
 
   /**
+   * Populate the session cache manually
+   * Used by Test Chat to ensure sessions created through the dashboard are available for executeQuery
+   */
+  _populateSessionCache(sessionId: string, session: WidgetSession): void {
+    sessionStore.set(sessionId, session);
+    logger.debug(`Populated session cache for ${sessionId} (chatId: ${session.chatId})`);
+  }
+
+  /**
    * Validate that a session exists and is not expired
    * Checks in-memory cache first, then falls back to database
    */

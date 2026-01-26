@@ -1,6 +1,7 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
 import { WidgetKernelStatus, WidgetQdrantStatus } from '../../types/contentSource';
+import { GuardrailMode, GuardrailConfig, DEFAULT_GUARDRAIL_CONFIG } from '../../services/guardrails/types';
 
 export interface WidgetBranding {
   primaryColor?: string;
@@ -44,6 +45,10 @@ export interface WidgetAttributes {
   uspEnabled: boolean;
   businessSector: string | null;
 
+  // Guardrail configuration for token efficiency
+  guardrailMode: GuardrailMode;
+  guardrailConfig: GuardrailConfig;
+
   retryCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -56,7 +61,7 @@ interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
-  'uspEnabled' | 'businessSector'
+  'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
@@ -87,6 +92,10 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   // USP (Unique Selling Point) feature
   public uspEnabled!: boolean;
   public businessSector!: string | null;
+
+  // Guardrail configuration for token efficiency
+  public guardrailMode!: GuardrailMode;
+  public guardrailConfig!: GuardrailConfig;
 
   public retryCount!: number;
   public createdAt!: Date;
@@ -127,6 +136,12 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
     Widget.hasMany(models.WidgetUsp, {
       foreignKey: 'widgetId',
       as: 'usps'
+    });
+
+    // Guardrail events for analytics
+    Widget.hasMany(models.GuardrailEvent, {
+      foreignKey: 'widgetId',
+      as: 'guardrailEvents'
     });
   }
 }
@@ -245,6 +260,17 @@ Widget.init(
       type: DataTypes.STRING(100),
       allowNull: true,
       field: 'business_sector'
+    },
+    // Guardrail configuration for token efficiency
+    guardrailMode: {
+      type: DataTypes.ENUM('strict', 'balanced', 'permissive', 'disabled'),
+      defaultValue: 'balanced',
+      field: 'guardrail_mode'
+    },
+    guardrailConfig: {
+      type: DataTypes.JSONB,
+      defaultValue: DEFAULT_GUARDRAIL_CONFIG,
+      field: 'guardrail_config'
     },
     retryCount: {
       type: DataTypes.INTEGER,

@@ -24,10 +24,11 @@ spec:
         command: ["/bin/sh", "-c"]
         args:
           - |
+            set -e
             echo "Waiting for PostgreSQL to be fully initialized..."
             sleep 10
             echo "Running database migrations..."
-            npx ts-node database/migrate.ts migrate
+            npx ts-node --compiler-options '{"module":"commonjs","esModuleInterop":true}' database/migrate.ts migrate
             echo "Migrations complete."
         env:
         - name: DB_HOST

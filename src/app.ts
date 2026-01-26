@@ -69,6 +69,7 @@ import UserApiKey from './db/models/UserApiKey';
 import ContentSource from './db/models/ContentSource';
 import UserActivityLog from './db/models/UserActivityLog';
 import WidgetUsp from './db/models/WidgetUsp';
+import GuardrailEvent from './db/models/GuardrailEvent';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -92,6 +93,7 @@ import healthRoutes from './api/routes/healthRoutes';
 import widgetChatRoutes from './api/routes/widgetChatRoutes';
 import userActivityRoutes from './api/routes/userActivityRoutes';
 import uspRoutes from './api/routes/uspRoutes';
+import guardrailRoutes from './api/routes/guardrailRoutes';
 
 
 const app: Application = express();
@@ -283,6 +285,7 @@ app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/channels', channelRoutes);
 app.use('/api/widgets', widgetRoutes);
 app.use('/api/widgets', uspRoutes);  // USP routes are widget-specific
+app.use('/api/widgets', guardrailRoutes);  // Guardrail routes are widget-specific
 app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
@@ -326,7 +329,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
