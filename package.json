@@ -73,6 +73,7 @@
     "react-dom": "^19.0.0",
     "react-markdown": "^10.1.0",
     "react-router-dom": "^5.3.3",
+    "recharts": "^3.7.0",
     "remark-gfm": "^4.0.1",
     "sequelize": "^6.33.0",
     "stripe": "^18.4.0",

@@ -10,6 +10,8 @@ import { UserProfileResponse, ChannelResponse } from '../../types/api';
 // Token types imported in useTokenTracking hook
 import { useTokenTracking } from './hooks/useTokenTracking';
 import { systemDescriptionService } from '../../services/systemDescriptionService';
+import { MessageTimer } from './components/MessageTimer';
+import { TelemetryCollector } from '../../services/telemetry/telemetryCollector';
 import { Heading } from '../../components/heading';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
@@ -140,6 +142,120 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     extractTokenUsage,
     estimateTokenConsumption
   } = useTokenTracking({ authenticatedFetch, logger });
+
+  // Telemetry tracking for response time measurement
+  const telemetryCollectorRef = useRef<TelemetryCollector | null>(null);
+  // Map of messageId -> { elapsedMs, isRunning, isError }
+  const [messageTimers, setMessageTimers] = useState<Record<string, { elapsedMs: number; isRunning: boolean; isError: boolean }>>({});
+  // Track pending assistant message ID (the one currently streaming)
+  const pendingAssistantMessageIdRef = useRef<string | null>(null);
+  // Timer interval ref for updating elapsed time
+  const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Initialize telemetry collector
+  useEffect(() => {
+    if (!telemetryCollectorRef.current) {
+      telemetryCollectorRef.current = new TelemetryCollector({
+        authenticatedFetch,
+        logger
+      });
+    }
+  }, [authenticatedFetch]);
+
+  // Cleanup timer interval on unmount
+  useEffect(() => {
+    return () => {
+      if (timerIntervalRef.current) {
+        clearInterval(timerIntervalRef.current);
+      }
+    };
+  }, []);
+
+  // Helper function to start timer for a pending assistant message
+  const startMessageTimer = useCallback((assistantMessageId: string, modelName: string) => {
+    if (!telemetryCollectorRef.current || !channelId) return;
+
+    logger.debug('Starting message timer', { assistantMessageId, modelName });
+
+    // Start telemetry tracking
+    telemetryCollectorRef.current.startTracking(
+      assistantMessageId,
+      channelId,
+      modelName
+    );
+
+    // Store the pending message ID
+    pendingAssistantMessageIdRef.current = assistantMessageId;
+
+    // Initialize timer state for this message
+    setMessageTimers(prev => ({
+      ...prev,
+      [assistantMessageId]: { elapsedMs: 0, isRunning: true, isError: false }
+    }));
+
+    // Start the timer interval to update elapsed time
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+    }
+
+    timerIntervalRef.current = setInterval(() => {
+      if (pendingAssistantMessageIdRef.current && telemetryCollectorRef.current) {
+        const elapsed = telemetryCollectorRef.current.getElapsedTime(pendingAssistantMessageIdRef.current);
+        if (elapsed !== null) {
+          setMessageTimers(prev => ({
+            ...prev,
+            [pendingAssistantMessageIdRef.current!]: {
+              ...prev[pendingAssistantMessageIdRef.current!],
+              elapsedMs: Math.round(elapsed)
+            }
+          }));
+        }
+      }
+    }, 50); // Update every 50ms for smooth display
+  }, [channelId]);
+
+  // Helper function to record first chunk received
+  const recordFirstChunk = useCallback((messageId: string) => {
+    if (telemetryCollectorRef.current) {
+      telemetryCollectorRef.current.recordFirstChunk(messageId);
+    }
+  }, []);
+
+  // Helper function to complete timer when response is done
+  const completeMessageTimer = useCallback(async (
+    messageId: string,
+    options: { isError?: boolean; isPartial?: boolean; errorMessage?: string } = {}
+  ) => {
+    if (!telemetryCollectorRef.current) return;
+
+    logger.debug('Completing message timer', { messageId, options });
+
+    // Stop the interval
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+
+    // Complete telemetry tracking (this sends data to backend)
+    const finalRttMs = await telemetryCollectorRef.current.completeTracking(messageId, options);
+
+    // Update timer state to show final time
+    if (finalRttMs !== null) {
+      setMessageTimers(prev => ({
+        ...prev,
+        [messageId]: {
+          elapsedMs: Math.round(finalRttMs),
+          isRunning: false,
+          isError: options.isError || false
+        }
+      }));
+    }
+
+    // Clear pending message ID
+    if (pendingAssistantMessageIdRef.current === messageId) {
+      pendingAssistantMessageIdRef.current = null;
+    }
+  }, []);
 
   // Function to fetch fresh token balance from server
   const fetchTokenBalance = useCallback(async () => {
@@ -624,9 +740,12 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
 
       // Update existing message or add new one if it doesn't exist
       if (message && message.content && message.id) {
+        // Check if this is the first update for this message (for telemetry)
+        const isFirstUpdate = !messageTimers[message.id];
+
         setMessages(prev => {
           const existingIndex = prev.findIndex(msg => msg.id === message.id);
-          
+
           if (existingIndex >= 0) {
             // Update existing message
             const updated = [...prev];
@@ -650,6 +769,43 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             return updated.sort((a, b) => a.timestamp.getTime() - b.timestamp.getTime());
           }
         });
+
+        // Telemetry: Transfer timer from pending to actual message ID and record first chunk
+        if (isFirstUpdate && pendingAssistantMessageIdRef.current) {
+          const pendingId = pendingAssistantMessageIdRef.current;
+          logger.debug('Transferring timer from pending to actual message', { pendingId, actualId: message.id });
+
+          // Transfer timer state to actual message ID
+          setMessageTimers(prev => {
+            const pendingTimer = prev[pendingId];
+            if (pendingTimer) {
+              const { [pendingId]: _removed, ...rest } = prev;
+              return {
+                ...rest,
+                [message.id]: pendingTimer
+              };
+            }
+            return prev;
+          });
+
+          // Update the pending ref to the actual message ID
+          pendingAssistantMessageIdRef.current = message.id;
+
+          // Transfer telemetry tracking to actual message ID
+          if (telemetryCollectorRef.current && channelId) {
+            // Cancel old tracking and start new with actual ID
+            telemetryCollectorRef.current.cancelTracking(pendingId);
+            const modelName = channel?.config?.model || 'unknown';
+            telemetryCollectorRef.current.startTracking(
+              message.id,
+              channelId,
+              modelName
+            );
+          }
+
+          // Record first chunk
+          recordFirstChunk(message.id);
+        }
         
         // Only save to persistence when streaming is complete
         // We detect completion by waiting for a pause in updates
@@ -690,6 +846,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             // Mark this message as persisted
             persistedMessagesRef.current.add(messageId);
             logger.debug(`Marked message ${messageId} as persisted`);
+
+            // Complete telemetry timer - streaming is done
+            completeMessageTimer(messageId);
 
             // Check if token usage was already reported immediately when captured
             if (capturedTokenUsageRef.current[messageId + '_reported']) {
@@ -938,7 +1097,13 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       
       // Show typing indicator while waiting for response
       setIsTyping(true);
-      
+
+      // Start telemetry timer - we'll associate it with the assistant message when received
+      // Use a placeholder ID that will be replaced when we get the actual message ID
+      const tempTimerId = `pending_${messageId}`;
+      const modelName = channel?.config?.model || 'unknown';
+      startMessageTimer(tempTimerId, modelName);
+
       // Get auth token
       logger.debug('Getting auth token for sending message');
       const accessToken = await getAuthToken();
@@ -1140,15 +1305,23 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                         {message.content}
                       </ReactMarkdown>
                     </div>
-                    <div className={`text-xs mt-1 ${
+                    <div className={`text-xs mt-1 flex items-center ${
                       message.sender === 'user'
                         ? 'text-blue-100'
                         : 'text-gray-500 dark:text-gray-400'
                     }`}>
-                      {message.timestamp instanceof Date && !isNaN(message.timestamp.getTime()) 
+                      {message.timestamp instanceof Date && !isNaN(message.timestamp.getTime())
                         ? message.timestamp.toLocaleTimeString()
                         : 'Invalid Date'
                       }
+                      {/* Show timer for assistant messages */}
+                      {message.sender === 'assistant' && messageTimers[message.id] && (
+                        <MessageTimer
+                          elapsedMs={messageTimers[message.id].elapsedMs}
+                          isRunning={messageTimers[message.id].isRunning}
+                          isError={messageTimers[message.id].isError}
+                        />
+                      )}
                     </div>
                   </div>
                 </div>

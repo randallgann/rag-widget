@@ -78,3 +78,4 @@ tls-secret.yaml
 # Google Cloud SDK
 google-cloud-sdk/
 google-cloud-cli-*.tar.gz
+.worktrees
