@@ -774,14 +774,29 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
       // Add the assistant response to messages
       if (result.data?.answer) {
+        // Use crypto.randomUUID() for proper UUID format (required for telemetry database)
+        const assistantMessageId = crypto.randomUUID();
         const assistantMessage: Message = {
-          id: `assistant-${Date.now()}`,
+          id: assistantMessageId,
           content: result.data.answer,
           sender: 'assistant',
           timestamp: new Date()
         };
 
         setMessages(prev => [...prev, assistantMessage]);
+
+        // Complete telemetry tracking - transfer from temp ID to actual message ID and finalize
+        if (pendingAssistantMessageIdRef.current) {
+          logger.debug('Completing telemetry for widget chat', {
+            tempId: pendingAssistantMessageIdRef.current,
+            assistantMessageId
+          });
+          // Transfer tracking from temp ID to assistant message ID
+          telemetryCollectorRef.current?.transferTracking(pendingAssistantMessageIdRef.current, assistantMessageId);
+          // Complete and send telemetry
+          await completeMessageTimer(assistantMessageId, false);
+          pendingAssistantMessageIdRef.current = null;
+        }
 
         // If guardrail rejected, log for UI awareness
         if (result.data.guardrail?.rejected) {
@@ -815,6 +830,21 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       } else {
         setError(`Failed to send message: ${errorMessage || 'Unknown error'}`);
         setTimeout(() => setError(null), 5000);
+      }
+
+      // Complete telemetry with error flag
+      if (pendingAssistantMessageIdRef.current) {
+        // Generate UUID for error telemetry (required for database)
+        const errorMessageId = crypto.randomUUID();
+        logger.debug('Completing telemetry with error for widget chat', {
+          tempId: pendingAssistantMessageIdRef.current,
+          errorMessageId,
+          errorMessage
+        });
+        // Transfer tracking from temp ID to UUID before completing
+        telemetryCollectorRef.current?.transferTracking(pendingAssistantMessageIdRef.current, errorMessageId);
+        await completeMessageTimer(errorMessageId, true);
+        pendingAssistantMessageIdRef.current = null;
       }
 
       setIsTyping(false);
