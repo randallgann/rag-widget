@@ -461,6 +461,31 @@ CREATE INDEX IF NOT EXISTS idx_chat_messages_session_id ON chat_messages(chat_se
 CREATE INDEX IF NOT EXISTS idx_chat_messages_timestamp ON chat_messages(chat_session_id, timestamp);
 CREATE INDEX IF NOT EXISTS idx_chat_messages_external_id ON chat_messages(external_message_id);
 
+-- Chat telemetry table - stores timing metrics for chat interactions
+CREATE TABLE IF NOT EXISTS chat_telemetry (
+    id SERIAL PRIMARY KEY,
+    user_id UUID REFERENCES users(id) ON DELETE SET NULL,
+    channel_id UUID REFERENCES channels(id) ON DELETE CASCADE,  -- Optional for widget-centric telemetry
+    widget_id UUID REFERENCES widgets(id) ON DELETE CASCADE,    -- Optional for channel-based telemetry
+    message_id UUID NOT NULL,
+    rtt_ms INTEGER NOT NULL,
+    ttft_ms INTEGER,
+    model_name VARCHAR(100) NOT NULL,
+    region VARCHAR(50),
+    is_error BOOLEAN DEFAULT FALSE,
+    is_partial BOOLEAN DEFAULT FALSE,
+    error_message TEXT,
+    created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+);
+
+-- Indexes for chat_telemetry table
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_channel_created ON chat_telemetry(channel_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_widget_created ON chat_telemetry(widget_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_model_created ON chat_telemetry(model_name, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_region_created ON chat_telemetry(region, created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_created ON chat_telemetry(created_at);
+CREATE INDEX IF NOT EXISTS idx_chat_telemetry_user_created ON chat_telemetry(user_id, created_at);
+
 -- Indexes for billing-related tables
 CREATE INDEX IF NOT EXISTS idx_users_stripe_customer_id ON users(stripe_customer_id);
 CREATE INDEX IF NOT EXISTS idx_users_subscription_status ON users(subscription_status);

@@ -12,6 +12,8 @@ import { Heading } from '../../../components/heading';
 import { Button } from '../../../components/button';
 import { Badge } from '../../../components/badge';
 import { TokenBalance } from '../../../components/token-balance';
+import { MessageTimer } from '../../channels/components/MessageTimer';
+import { TelemetryCollector } from '../../../services/telemetry/telemetryCollector';
 import {
   PaperAirplaneIcon
 } from '@heroicons/react/16/solid';
@@ -21,6 +23,7 @@ interface WidgetInfo {
   name: string;
   slug?: string;
   userId?: string;
+  channelId?: string;  // Optional - widgets can exist independently of channels
   config?: {
     greeting?: string;
     systemPrompt?: string;
@@ -141,6 +144,94 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     extractTokenUsage,
     estimateTokenConsumption
   } = useTokenTracking({ authenticatedFetch, logger });
+
+  // Telemetry and timer state
+  const telemetryCollectorRef = useRef<TelemetryCollector | null>(null);
+  const [messageTimers, setMessageTimers] = useState<Record<string, { elapsedMs: number; isRunning: boolean; isError: boolean }>>({});
+  const pendingAssistantMessageIdRef = useRef<string | null>(null);
+  const timerIntervalRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Initialize telemetry collector
+  useEffect(() => {
+    telemetryCollectorRef.current = new TelemetryCollector({
+      authenticatedFetch,
+      logger
+    });
+    return () => {
+      if (timerIntervalRef.current) {
+        clearInterval(timerIntervalRef.current);
+      }
+    };
+  }, [authenticatedFetch]);
+
+  // Timer helper functions
+  const startMessageTimer = useCallback((messageId: string, channelIdOrWidgetId: string, modelName: string, isWidget: boolean = false) => {
+    // Start telemetry tracking
+    logger.debug('startMessageTimer called', { messageId, channelIdOrWidgetId, modelName, isWidget });
+    telemetryCollectorRef.current?.startTracking(messageId, channelIdOrWidgetId, modelName, isWidget);
+
+    // Initialize timer state
+    setMessageTimers(prev => ({
+      ...prev,
+      [messageId]: { elapsedMs: 0, isRunning: true, isError: false }
+    }));
+
+    // Clear any existing interval
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+    }
+
+    // Start visual timer update interval
+    const startTime = performance.now();
+    timerIntervalRef.current = setInterval(() => {
+      const elapsed = Math.round(performance.now() - startTime);
+      setMessageTimers(prev => {
+        const timer = prev[messageId];
+        if (timer && timer.isRunning) {
+          return { ...prev, [messageId]: { ...timer, elapsedMs: elapsed } };
+        }
+        return prev;
+      });
+    }, 16); // ~60fps
+  }, []);
+
+  const recordFirstChunk = useCallback((messageId: string) => {
+    logger.debug('recordFirstChunk called', { messageId });
+    telemetryCollectorRef.current?.recordFirstChunk(messageId);
+  }, []);
+
+  const completeMessageTimer = useCallback(async (messageId: string, isError: boolean = false) => {
+    logger.debug('completeMessageTimer called', { messageId, isError });
+    // Stop the visual timer
+    if (timerIntervalRef.current) {
+      clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+
+    // Complete telemetry tracking
+    logger.debug('Calling telemetryCollector.completeTracking');
+    const rttMs = await telemetryCollectorRef.current?.completeTracking(messageId, { isError });
+    logger.debug('completeTracking returned', { rttMs });
+
+    // Update timer state to show final value
+    setMessageTimers(prev => {
+      const timer = prev[messageId];
+      if (timer) {
+        return {
+          ...prev,
+          [messageId]: {
+            ...timer,
+            isRunning: false,
+            isError,
+            elapsedMs: rttMs || timer.elapsedMs
+          }
+        };
+      }
+      return prev;
+    });
+
+    return rttMs;
+  }, []);
 
   // Fetch fresh token balance
   const fetchTokenBalance = useCallback(async () => {
@@ -605,6 +696,33 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       }
 
       if (message && message.content && message.id) {
+        // Handle timer transfer from temp ID to actual message ID
+        const pendingTimerId = pendingAssistantMessageIdRef.current;
+        logger.debug('Handling message update', { pendingTimerId, actualMessageId: message.id });
+        if (pendingTimerId) {
+          logger.debug('Transferring telemetry from temp ID to actual message ID', { from: pendingTimerId, to: message.id });
+          // Transfer timer from temp ID to actual assistant message ID
+          setMessageTimers(prev => {
+            const pendingTimer = prev[pendingTimerId];
+            if (pendingTimer) {
+              const { [pendingTimerId]: _, ...rest } = prev;
+              return { ...rest, [message.id]: pendingTimer };
+            }
+            return prev;
+          });
+
+          // Transfer telemetry tracking from temp ID to actual message ID
+          telemetryCollectorRef.current?.transferTracking(pendingTimerId, message.id);
+
+          // Record first chunk for TTFT
+          recordFirstChunk(message.id);
+
+          // Clear pending reference so we don't transfer again
+          pendingAssistantMessageIdRef.current = null;
+        } else {
+          logger.debug('No pending timer to transfer');
+        }
+
         setMessages(prev => {
           const existingIndex = prev.findIndex(msg => msg.id === message.id);
 
@@ -635,12 +753,18 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
         }
 
         persistenceTimeoutsRef.current[messageId] = setTimeout(async () => {
+          logger.debug('Persistence timeout triggered', { messageId });
           if (persistedMessagesRef.current.has(messageId)) {
+            logger.debug('Message already persisted, skipping', { messageId });
             delete persistenceTimeoutsRef.current[messageId];
             return;
           }
 
           try {
+            // Complete the timer - message streaming is done
+            logger.debug('Completing message timer for persistence', { messageId });
+            await completeMessageTimer(messageId, false);
+
             // Persist assistant message to widget chat database
             const persistentSessionId = currentSessionRef.current?.persistentSessionId;
             if (persistentSessionId) {
@@ -802,6 +926,12 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
         timestamp: new Date()
       };
 
+      // Start timer with temporary ID (will be transferred when assistant message arrives)
+      // For widgets, we pass widget.id with isWidget=true for proper telemetry tracking
+      const tempTimerId = `pending_${messageId}`;
+      pendingAssistantMessageIdRef.current = tempTimerId;
+      startMessageTimer(tempTimerId, widget.id, 'widget-chat', true);
+
       setMessages(prev => [...prev, userMessage]);
       setInputValue('');
       setEstimatedTokens(0);
@@ -949,15 +1079,25 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
                       {message.content}
                     </ReactMarkdown>
                   </div>
-                  <div className={`text-xs mt-1 ${
+                  <div className={`text-xs mt-1 flex items-center justify-between ${
                     message.sender === 'user'
                       ? 'text-blue-100'
                       : 'text-gray-500 dark:text-gray-400'
                   }`}>
-                    {message.timestamp instanceof Date && !isNaN(message.timestamp.getTime())
-                      ? message.timestamp.toLocaleTimeString()
-                      : 'Invalid Date'
-                    }
+                    <span>
+                      {message.timestamp instanceof Date && !isNaN(message.timestamp.getTime())
+                        ? message.timestamp.toLocaleTimeString()
+                        : 'Invalid Date'
+                      }
+                    </span>
+                    {/* Show timer for assistant messages */}
+                    {message.sender === 'assistant' && messageTimers[message.id] && (
+                      <MessageTimer
+                        elapsedMs={messageTimers[message.id].elapsedMs}
+                        isRunning={messageTimers[message.id].isRunning}
+                        isError={messageTimers[message.id].isError}
+                      />
+                    )}
                   </div>
                 </div>
               </div>

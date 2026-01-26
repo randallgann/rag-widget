@@ -219,9 +219,17 @@ class ClientChatService {
   ): Promise<any> {
     logger.debug(`Sending message to chat ${chatId} (contextSlug: ${contextSlug})`);
 
+    // Helper to check if a string is a valid UUID
+    const isValidUUID = (str: string): boolean => {
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      return uuidRegex.test(str);
+    };
+
     try {
       // Store user message in persistence if available
-      if (authenticatedFetch && userId) {
+      // Only attempt channel-based persistence if channelId is a valid UUID
+      // (Widgets pass slugs instead of UUIDs and handle persistence separately)
+      if (authenticatedFetch && userId && isValidUUID(channelId)) {
         try {
           // Find the persistent session
           const sessionResponse = await authenticatedFetch(`/api/chat/sessions/channel/${channelId}`);
@@ -363,12 +371,25 @@ class ClientChatService {
       contentLength: content?.length 
     });
 
+    // Helper to check if a string is a valid UUID
+    const isValidUUID = (str: string): boolean => {
+      const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+      return uuidRegex.test(str);
+    };
+
     if (!userId || !authenticatedFetch || !channelId) {
       logger.warn('Missing required parameters for assistant message persistence:', {
         hasUserId: !!userId,
         hasAuthenticatedFetch: !!authenticatedFetch,
         hasChannelId: !!channelId
       });
+      return;
+    }
+
+    // Skip channel-based persistence if channelId is not a valid UUID
+    // (Widgets pass slugs instead of UUIDs and handle persistence separately)
+    if (!isValidUUID(channelId)) {
+      logger.debug(`Skipping channel persistence for non-UUID channelId: ${channelId}`);
       return;
     }
 

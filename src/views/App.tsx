@@ -901,6 +901,20 @@ const App: React.FC = () => {
                       );
                     }} />
 
+                    {/* Telemetry Dashboard */}
+                    <Route exact path="/telemetry" render={(props) => {
+                      const TelemetryPage = React.lazy(() => import('./telemetry'));
+                      return (
+                        <React.Suspense fallback={<div className="p-8">Loading telemetry page...</div>}>
+                          <TelemetryPage
+                            {...props}
+                            authenticatedFetch={authenticatedFetch}
+                            user={authState.user}
+                          />
+                        </React.Suspense>
+                      );
+                    }} />
+
                     {/* Widgets Management */}
                     <Route exact path="/widgets" render={(props) => {
                       const WidgetsPage = React.lazy(() => import('./widgets'));

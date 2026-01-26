@@ -69,6 +69,7 @@ import UserApiKey from './db/models/UserApiKey';
 import ContentSource from './db/models/ContentSource';
 import UserActivityLog from './db/models/UserActivityLog';
 import WidgetUsp from './db/models/WidgetUsp';
+import _ChatTelemetry from './db/models/ChatTelemetry';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -92,6 +93,7 @@ import healthRoutes from './api/routes/healthRoutes';
 import widgetChatRoutes from './api/routes/widgetChatRoutes';
 import userActivityRoutes from './api/routes/userActivityRoutes';
 import uspRoutes from './api/routes/uspRoutes';
+import telemetryRoutes from './api/routes/telemetryRoutes';
 
 
 const app: Application = express();
@@ -298,6 +300,7 @@ app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
 app.use('/api/widget-chat', widgetChatRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
 app.use('/api/user', userActivityRoutes);
+app.use('/api/telemetry', telemetryRoutes);
 
 // Public Widget API (no Auth0 - uses API key authentication)
 // Note: CORS for this route is handled earlier in the middleware chain (before general CORS)
@@ -306,7 +309,7 @@ app.use('/api/v1/widget', publicWidgetRoutes);
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 
