@@ -1,4 +1,18 @@
 # Chat Copilot WebAPI Production Configuration
+# PersistentVolumeClaim for chat-copilot data (sessions, messages, user configs)
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: chat-copilot-data
+  namespace: rag-widget
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi
+  storageClassName: standard  # Use appropriate storage class for your cluster
+---
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -10,6 +24,9 @@ data:
   ASPNETCORE_PATHBASE: "/chat-copilot"
   GOOGLE_PROJECT_ID: "rag-widget"
   KernelMemory__Services__Qdrant__Endpoint: "http://qdrant:6333"
+  # Storage configuration - use filesystem for persistence
+  ChatStore__Type: "filesystem"
+  ChatStore__Filesystem__FilePath: "/app/data/chatstore.json"
   # Performance settings
   DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: "false"
   DOTNET_EnableDiagnostics: "0"
@@ -90,6 +107,8 @@ spec:
           readOnly: true
         - name: tmp-volume
           mountPath: /tmp
+        - name: chat-copilot-data
+          mountPath: "/app/data"
         securityContext:
           allowPrivilegeEscalation: false
           readOnlyRootFilesystem: true
@@ -106,6 +125,9 @@ spec:
             path: gcp-sa-key.json
       - name: tmp-volume
         emptyDir: {}
+      - name: chat-copilot-data
+        persistentVolumeClaim:
+          claimName: chat-copilot-data
 ---
 apiVersion: v1
 kind: Service
