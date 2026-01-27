@@ -1,0 +1,42 @@
+# GCP ConfigMap for SIT environment
+# Uses SIT-specific Pub/Sub topics and Storage buckets
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gcp-config
+data:
+  # Core GCP settings
+  GCP_PROJECT_ID: "rag-widget"
+  GCP_PUBSUB_TOPIC: "video-processing-requests-sit"
+  GCP_STORAGE_BUCKET: "rag-widget-sit-transcriptions"
+
+  # Transcription service configuration for SIT
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests-sit"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress-sit"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results-sit"
+
+  # SIT subscriptions
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-sit-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-sit-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-sit-sub"
+
+  TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-sit-transcriptions"
+  TRANSCRIPTION_TEMP_BUCKET: "rag-widget-sit-audio-chunks"
+
+  # Document Upload Processing configuration for SIT
+  UPLOAD_PROCESSING_TOPIC: "upload-processing-requests-sit"
+  UPLOAD_PROCESSING_SUBSCRIPTION: "upload-processing-requests-sit-sub"
+  GCS_UPLOAD_BUCKET: "rag-widget-sit-uploads"
+
+  # URL Content Crawling configuration for SIT
+  URL_PROCESSING_TOPIC: "url-processing-requests-sit"
+  URL_PROCESSING_SUBSCRIPTION: "url-processing-requests-sit-sub"
+
+  # Processing configuration (reduced for cost optimization)
+  MAX_CONCURRENT_JOBS: "2"
+  PROCESSING_TIMEOUT: "1800"
+  TEMP_CLEANUP_INTERVAL: "300"
+
+  # Model configuration
+  DEFAULT_MODEL_TYPE: "fast"
+  USE_WAV_FORMAT: "true"
