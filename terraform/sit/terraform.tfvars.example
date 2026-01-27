@@ -1,0 +1,24 @@
+# Example Terraform Variables for SIT Environment
+# Copy this file to terraform.tfvars and customize as needed
+
+# GCP Project Configuration
+project_id = "rag-widget"
+region     = "us-central1"
+zone       = "us-central1-a"
+
+# Environment Settings
+environment         = "sit"
+cluster_name        = "rag-widget-sit"
+auto_teardown_hours = 24
+
+# Node Pool Configuration
+node_machine_type = "e2-standard-4"  # 4 vCPU, 16GB RAM
+node_disk_size_gb = 100
+min_node_count    = 1
+max_node_count    = 5
+
+# Cost Optimization
+enable_spot_vms = true  # 60-91% cost savings
+
+# Security
+enable_network_policy = true  # Calico for network policies

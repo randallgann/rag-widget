@@ -79,3 +79,16 @@ tls-secret.yaml
 google-cloud-sdk/
 google-cloud-cli-*.tar.gz
 .worktrees
+
+# Terraform
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
