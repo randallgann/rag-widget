@@ -6,6 +6,7 @@ import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
 import { Button } from '@/components/button';
 import { TokenBalance } from '../../components/token-balance';
+import { PageLoader } from '../../components/loading';
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -429,7 +430,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   };
 
   if (loading) {
-    return <div className="loading">Loading dashboard...</div>;
+    return <PageLoader message="Loading dashboard..." />;
   }
 
   if (error) {

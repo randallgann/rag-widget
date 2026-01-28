@@ -5,6 +5,12 @@ import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
 import { UploadProvider } from '../contexts/UploadContext';
 import { DashboardLayout } from '../components/DashboardLayout';
+import { AnimatedRoutes } from '../components/AnimatedRoutes';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { PageLoader, PageTransition } from '../components/loading';
+import { ChannelsSkeleton } from '../components/loading/skeletons/ChannelsSkeleton';
+import { LibrarySkeleton } from '../components/loading/skeletons/LibrarySkeleton';
+import { TableSkeleton } from '../components/loading/skeletons/TableSkeleton';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
 
@@ -590,7 +596,7 @@ const App: React.FC = () => {
         render={(props) => {
           if (authState.isLoading) {
             logger.debug(`Loading state for protected route: ${rest.path}`);
-            return <div className="loading">Loading authentication status...</div>;
+            return <PageLoader message="Loading..." />;
           }
 
           if (authState.isAuthenticated) {
@@ -616,17 +622,17 @@ const App: React.FC = () => {
   // Redirect to dashboard if already authenticated
   const GuestRoute = ({ component: Component, ...rest }: any) => {
     logger.debug(`GuestRoute (${rest.path}) - auth state:`, {
-      isLoading: authState.isLoading, 
+      isLoading: authState.isLoading,
       isAuthenticated: authState.isAuthenticated
     });
-    
+
     return (
       <Route
         {...rest}
         render={(props) => {
           if (authState.isLoading) {
             logger.debug(`Loading state for guest route: ${rest.path}`);
-            return <div className="loading">Loading authentication status...</div>;
+            return <PageLoader message="Loading..." />;
           }
           
           if (!authState.isAuthenticated) {
@@ -762,7 +768,7 @@ const App: React.FC = () => {
             <Route path="*" render={() => {
               // Show loading state while checking authentication
               if (authState.isLoading) {
-                return <div className="loading">Loading authentication status...</div>;
+                return <PageLoader message="Loading..." />;
               }
 
               // Redirect to home if not authenticated
@@ -773,7 +779,8 @@ const App: React.FC = () => {
               // Render authenticated routes within DashboardLayout
               return (
                 <DashboardLayout user={authState.user} onLogout={handleLogout}>
-                  <Switch>
+                  <AnimatedRoutes>
+                    <Switch>
                     <Route exact path="/dashboard" render={(props) => (
                       <Dashboard
                         {...props}
@@ -785,9 +792,11 @@ const App: React.FC = () => {
                     <Route exact path="/channels" render={() => {
                       const ChannelsPage = React.lazy(() => import('./channels'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading channels page...</div>}>
-                          <ChannelsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load channels">
+                          <React.Suspense fallback={<ChannelsSkeleton />}>
+                            <ChannelsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -796,26 +805,30 @@ const App: React.FC = () => {
                     <Route exact path="/channels/:channelId" render={(props) => {
                       const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading channel details...</div>}>
-                          <ChannelDetailPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load channel details">
+                          <React.Suspense fallback={<PageLoader message="Loading channel details..." />}>
+                            <ChannelDetailPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
                     <Route path="/channels/:channelId/chat" render={(props) => {
                       const ChannelChat = React.lazy(() => import('./channels/chat'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading channel chat...</div>}>
-                          <ChannelChat
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load chat">
+                          <React.Suspense fallback={<PageLoader message="Loading chat..." />}>
+                            <ChannelChat
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -823,26 +836,30 @@ const App: React.FC = () => {
                     <Route exact path="/settings/billing" render={(props) => {
                       const BillingPage = React.lazy(() => import('./settings/billing'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading billing settings...</div>}>
-                          <BillingPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load billing">
+                          <React.Suspense fallback={<PageLoader message="Loading billing..." />}>
+                            <BillingPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
                     <Route exact path="/settings/account" render={(props) => {
                       const MyAccountPage = React.lazy(() => import('./settings/account'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading account settings...</div>}>
-                          <MyAccountPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load account settings">
+                          <React.Suspense fallback={<PageLoader message="Loading account settings..." />}>
+                            <MyAccountPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -850,26 +867,30 @@ const App: React.FC = () => {
                     <Route exact path="/upload" render={(props) => {
                       const UploadPage = React.lazy(() => import('./upload'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading upload page...</div>}>
-                          <UploadPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load upload page">
+                          <React.Suspense fallback={<PageLoader message="Loading upload..." />}>
+                            <UploadPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
                     <Route exact path="/library" render={(props) => {
                       const LibraryPage = React.lazy(() => import('./library'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading library page...</div>}>
-                          <LibraryPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load library">
+                          <React.Suspense fallback={<LibrarySkeleton />}>
+                            <LibraryPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -877,13 +898,15 @@ const App: React.FC = () => {
                     <Route exact path="/api-keys" render={(props) => {
                       const ApiKeysPage = React.lazy(() => import('./apiKeys'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading API keys page...</div>}>
-                          <ApiKeysPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load API keys">
+                          <React.Suspense fallback={<TableSkeleton rows={4} columns={4} />}>
+                            <ApiKeysPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -891,13 +914,15 @@ const App: React.FC = () => {
                     <Route exact path="/user-api-keys" render={(props) => {
                       const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading AI provider API keys page...</div>}>
-                          <UserApiKeysPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load AI provider keys">
+                          <React.Suspense fallback={<PageLoader message="Loading AI provider keys..." />}>
+                            <UserApiKeysPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -905,13 +930,15 @@ const App: React.FC = () => {
                     <Route exact path="/telemetry" render={(props) => {
                       const TelemetryPage = React.lazy(() => import('./telemetry'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading telemetry page...</div>}>
-                          <TelemetryPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load telemetry">
+                          <React.Suspense fallback={<PageLoader message="Loading telemetry..." />}>
+                            <TelemetryPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -919,26 +946,30 @@ const App: React.FC = () => {
                     <Route exact path="/widgets" render={(props) => {
                       const WidgetsPage = React.lazy(() => import('./widgets'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading widgets page...</div>}>
-                          <WidgetsPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load widgets">
+                          <React.Suspense fallback={<TableSkeleton rows={4} columns={5} />}>
+                            <WidgetsPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
                     <Route exact path="/widgets/:widgetId" render={(props) => {
                       const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
                       return (
-                        <React.Suspense fallback={<div className="p-8">Loading widget details...</div>}>
-                          <WidgetDetailPage
-                            {...props}
-                            authenticatedFetch={authenticatedFetch}
-                            user={authState.user}
-                          />
-                        </React.Suspense>
+                        <ErrorBoundary fallbackMessage="Failed to load widget details">
+                          <React.Suspense fallback={<PageLoader message="Loading widget details..." />}>
+                            <WidgetDetailPage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
                       );
                     }} />
 
@@ -948,6 +979,7 @@ const App: React.FC = () => {
                       return <Redirect to="/dashboard" />;
                     }} />
                   </Switch>
+                  </AnimatedRoutes>
                 </DashboardLayout>
               );
             }} />
