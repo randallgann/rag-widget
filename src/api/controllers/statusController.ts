@@ -210,6 +210,99 @@ export const setupWebSocketServer = (server: Server) => {
     logger.debug(`Sent document import error to ${sentCount}/${connections.length} active clients`);
   });
 
+  // Listen for widget content status updates (URL, upload, etc.)
+  transcriptMemoryService.on('contentSourceStatusUpdate', (statusUpdate) => {
+    const payload = JSON.stringify({
+      ...statusUpdate,
+      type: 'content_source_status',
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.debug(`Broadcasting content source status for ${statusUpdate.contentSourceId} to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent content source status to ${sentCount}/${connections.length} active clients`);
+  });
+
+  // Listen for widget content import success
+  transcriptMemoryService.on('widgetContentImported', (importResult) => {
+    const payload = JSON.stringify({
+      type: 'widget_content_imported',
+      contentSourceId: importResult.contentSourceId,
+      widgetId: importResult.widgetId,
+      messageId: importResult.messageId,
+      sourceType: importResult.sourceType,
+      collectionName: importResult.collectionName,
+      segmentsImported: importResult.segmentsImported,
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.info(`Broadcasting widget content import success for ${importResult.contentSourceId} (${importResult.segmentsImported} segments) to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent widget content import success to ${sentCount}/${connections.length} active clients`);
+  });
+
+  // Listen for widget content import errors
+  transcriptMemoryService.on('widgetContentImportError', (errorResult) => {
+    const payload = JSON.stringify({
+      type: 'widget_content_import_error',
+      contentSourceId: errorResult.contentSourceId,
+      widgetId: errorResult.widgetId,
+      sourceType: errorResult.sourceType,
+      messageId: errorResult.messageId,
+      error: errorResult.error,
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.error(`Broadcasting widget content import error for ${errorResult.contentSourceId} to ${connections.length} clients: ${errorResult.error}`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent widget content import error to ${sentCount}/${connections.length} active clients`);
+  });
+
+  // Listen for content source status updates from video processing subscriber
+  videoProcStatusSubscriber.on('contentSourceStatusUpdate', (statusUpdate) => {
+    const payload = JSON.stringify({
+      ...statusUpdate,
+      type: 'content_source_status',
+      serverTimestamp: new Date().toISOString()
+    });
+
+    logger.debug(`Broadcasting content source status (video) for ${statusUpdate.contentSourceId} to ${connections.length} clients`);
+
+    let sentCount = 0;
+    connections.forEach(client => {
+      if (client.readyState === WebSocket.OPEN) {
+        client.send(payload);
+        sentCount++;
+      }
+    });
+
+    logger.debug(`Sent content source status (video) to ${sentCount}/${connections.length} active clients`);
+  });
+
   transcriptMemoryService.on('transcriptImported', (importResult) => {
     // Broadcast successful import results
     const payload = JSON.stringify({

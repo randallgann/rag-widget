@@ -135,6 +135,7 @@ resource "google_project_iam_member" "workload_roles" {
   for_each = toset([
     "roles/pubsub.publisher",
     "roles/pubsub.subscriber",
+    "roles/pubsub.viewer",
     "roles/storage.objectAdmin",
     "roles/secretmanager.secretAccessor",
   ])
