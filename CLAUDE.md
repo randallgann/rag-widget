@@ -135,6 +135,37 @@ User uploads file → API Service → GCS bucket → Pub/Sub message
 - **Documents (PDF, DOCX, TXT)**: 100MB max
 - **Media (Audio/Video)**: 2GB max
 
+## GCP Billing Queries
+
+BigQuery billing export is configured for programmatic cost access.
+
+**Dataset**: `rag-widget.billing_export`
+**Billing Account**: `01E544-3E46D4-5D2BD4`
+
+```sql
+-- Total costs by service (current month)
+SELECT
+  service.description AS service,
+  SUM(cost) AS total_cost
+FROM `rag-widget.billing_export.gcp_billing_export_v1_01E544_3E46D4_5D2BD4`
+WHERE project.id = 'rag-widget'
+  AND invoice.month = FORMAT_DATE('%Y%m', CURRENT_DATE())
+GROUP BY 1
+ORDER BY 2 DESC;
+
+-- Daily costs for SIT environment
+SELECT
+  DATE(usage_start_time) AS date,
+  SUM(cost) AS daily_cost
+FROM `rag-widget.billing_export.gcp_billing_export_v1_01E544_3E46D4_5D2BD4`
+WHERE project.id = 'rag-widget'
+GROUP BY 1
+ORDER BY 1 DESC
+LIMIT 30;
+```
+
+Run queries via CLI: `bq query --use_legacy_sql=false 'YOUR_QUERY'`
+
 ## Project Commands
 - Build: `npm run build`
 - Development: `npm run dev`

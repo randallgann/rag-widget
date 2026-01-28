@@ -10,6 +10,12 @@ Each entry should include:
 
 ## Changes
 
+### 2026-01-28 (BigQuery Billing Export Setup)
+- **Feature**: Configured BigQuery billing export for programmatic cost queries
+- **Dataset**: `rag-widget.billing_export`
+- **Billing Account**: `01E544-3E46D4-5D2BD4` (billing_account_dev)
+- **Note**: Data available within 24-48 hours; current month backfilled automatically
+
 ### 2026-01-28 (SIT Environment Setup and Bug Fixes)
 - **Feature**: Completed SIT environment setup on GKE with working authentication
 - **Bug Fix**: Fixed `sit-secrets.sh` script exiting early due to bash arithmetic issue
