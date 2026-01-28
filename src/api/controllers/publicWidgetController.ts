@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import crypto from 'crypto';
 import { AppError } from '../middlewares/errorHandler';
 import { logger } from '../../config/logger';
 import { widgetService } from '../../services/widget/widgetService';
@@ -6,6 +7,7 @@ import { usageTracker } from '../../services/widget/usageTracker';
 import { uspService } from '../../services/usp';
 import { intentClassifier } from '../../services/guardrails/intentClassifier';
 import { EMBEDDING_TOKEN_COST, ESTIMATED_LLM_RESPONSE_TOKENS } from '../../services/guardrails/types';
+import { telemetryService } from '../../services/telemetry/telemetryService';
 import GuardrailEvent from '../../db/models/GuardrailEvent';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
@@ -436,6 +438,9 @@ export const sendWidgetMessage = async (
       res.setHeader('Connection', 'keep-alive');
       res.setHeader('X-Accel-Buffering', 'no'); // Disable nginx buffering
 
+      // Track time-to-first-token for telemetry
+      let firstChunkTime: number | null = null;
+
       // Stream the response
       const result = await widgetService.executeQuery({
         widget,
@@ -444,6 +449,7 @@ export const sendWidgetMessage = async (
         sessionId,
         streaming: true,
         onChunk: (chunk: string) => {
+          if (!firstChunkTime) firstChunkTime = Date.now();
           res.write(`data: ${JSON.stringify({ type: 'chunk', content: chunk })}\n\n`);
         }
       });
@@ -505,6 +511,19 @@ export const sendWidgetMessage = async (
         responseTimeMs: Date.now() - startTime,
         originDomain
       });
+
+      // Record telemetry (fire-and-forget)
+      telemetryService.ingest({
+        messageId: crypto.randomUUID(),
+        widgetId: widget.id,
+        rttMs: Date.now() - startTime,
+        ttftMs: firstChunkTime ? firstChunkTime - startTime : undefined,
+        modelName: 'chat-copilot',
+        isError: false,
+        isPartial: false
+      }).catch(err => {
+        logger.warn(`Failed to record widget telemetry: ${err.message}`);
+      });
     } else {
       // Non-streaming response
       const result = await widgetService.executeQuery({
@@ -559,6 +578,18 @@ export const sendWidgetMessage = async (
         completionTokens: result.usage?.completionTokens || 0,
         responseTimeMs: Date.now() - startTime,
         originDomain
+      });
+
+      // Record telemetry (fire-and-forget)
+      telemetryService.ingest({
+        messageId: crypto.randomUUID(),
+        widgetId: widget.id,
+        rttMs: Date.now() - startTime,
+        modelName: 'chat-copilot',
+        isError: false,
+        isPartial: false
+      }).catch(err => {
+        logger.warn(`Failed to record widget telemetry: ${err.message}`);
       });
 
       res.json({
