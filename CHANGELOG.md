@@ -10,6 +10,26 @@ Each entry should include:
 
 ## Changes
 
+### 2026-01-28 (SIT Environment Setup and Bug Fixes)
+- **Feature**: Completed SIT environment setup on GKE with working authentication
+- **Bug Fix**: Fixed `sit-secrets.sh` script exiting early due to bash arithmetic issue
+  - `((var++))` returns exit code 1 when var starts at 0, causing script to exit with `set -e`
+  - Changed to `var=$((var + 1))` syntax
+- **Bug Fix**: Fixed project ID detection in `sit-secrets.sh`
+  - Script was using `GCP_PROJECT_ID` env var which was set to wrong project
+  - Updated to fallback to `gcloud config get-value project`
+- **Configuration**: Switched from Let's Encrypt staging to production certificates
+  - Updated `kubernetes/overlays/sit/ingress-sit.yaml` to use `https://acme-v02.api.letsencrypt.org/directory`
+- **Bug Fix**: Fixed Auth0 audience configuration
+  - Code was prepending `https://` to audience value that already contained `https://`
+  - Updated `sit-auth0-audience` secret to not include protocol prefix
+- **Files Modified**:
+  - `scripts/sit/sit-secrets.sh` - Fixed arithmetic and project ID detection
+  - `kubernetes/overlays/sit/ingress-sit.yaml` - Switched to production Let's Encrypt
+- **Status**: SIT environment fully operational at https://sit.llmexpert.io
+
+---
+
 ### 2025-12-22 (Actual Token Usage Integration from Chat-Copilot)
 - **Feature**: Integrate actual token usage from chat-copilot SignalR for billing reconciliation
 - **Problem**: Estimated token consumption was inaccurate; needed actual usage from Semantic Kernel

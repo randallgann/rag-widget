@@ -14,7 +14,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
 # Configuration
-PROJECT_ID="${GCP_PROJECT_ID:-rag-widget}"
+# Use GCP_PROJECT_ID env var, then gcloud config, then default to rag-widget
+PROJECT_ID="${GCP_PROJECT_ID:-$(gcloud config get-value project 2>/dev/null || echo "rag-widget")}"
 NAMESPACE="rag-widget-sit"
 
 # Colors
@@ -141,14 +142,14 @@ sync_secrets() {
             if [ -n "$value" ]; then
                 print_status "  Found: $gcp_name -> $k8s_name.$key"
                 secret_data["$k8s_name:$key"]="$value"
-                ((succeeded++))
+                succeeded=$((succeeded + 1))
             else
                 print_warning "  Empty: $gcp_name"
-                ((failed++))
+                failed=$((failed + 1))
             fi
         else
             print_warning "  Missing: $gcp_name (will need manual creation)"
-            ((failed++))
+            failed=$((failed + 1))
         fi
     done
 
@@ -220,7 +221,7 @@ verify_secrets() {
 
         if ! gcp_secret_exists "$gcp_name"; then
             print_error "  Missing GCP secret: $gcp_name"
-            ((missing_gcp++))
+            missing_gcp=$((missing_gcp + 1))
         fi
     done
 
@@ -244,7 +245,7 @@ verify_secrets() {
             print_success "  Found: $k8s_name"
         else
             print_error "  Missing: $k8s_name"
-            ((missing_k8s++))
+            missing_k8s=$((missing_k8s + 1))
         fi
     done
 

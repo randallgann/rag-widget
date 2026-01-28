@@ -8,9 +8,8 @@ metadata:
   name: letsencrypt-sit
 spec:
   acme:
-    # Use Let's Encrypt staging for testing
-    # Switch to https://acme-v02.api.letsencrypt.org/directory for production
-    server: https://acme-staging-v02.api.letsencrypt.org/directory
+    # Production Let's Encrypt server
+    server: https://acme-v02.api.letsencrypt.org/directory
     email: admin@llmexpert.io
     privateKeySecretRef:
       name: letsencrypt-sit-account-key
