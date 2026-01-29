@@ -10,6 +10,35 @@ module.exports = {
   moduleNameMapper: {
     '@/(.*)': '<rootDir>/src/$1',
   },
+  // Use jsdom for React component tests, node for everything else
+  testEnvironmentOptions: {
+    customExportConditions: ['node', 'node-addons'],
+  },
+  projects: [
+    {
+      displayName: 'node',
+      testEnvironment: 'node',
+      testMatch: ['<rootDir>/tests/**/*.test.ts'],
+      moduleNameMapper: {
+        '@/(.*)': '<rootDir>/src/$1',
+      },
+      transform: {
+        '^.+\\.tsx?$': 'ts-jest',
+      },
+    },
+    {
+      displayName: 'jsdom',
+      testEnvironment: 'jsdom',
+      testMatch: ['<rootDir>/tests/**/*.test.tsx'],
+      moduleNameMapper: {
+        '@/(.*)': '<rootDir>/src/$1',
+      },
+      transform: {
+        '^.+\\.tsx?$': 'ts-jest',
+      },
+      setupFilesAfterEnv: ['<rootDir>/tests/setupTests.ts'],
+    },
+  ],
   collectCoverageFrom: [
     'src/**/*.{ts,tsx}',
     '!src/**/*.d.ts',

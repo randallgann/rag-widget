@@ -175,7 +175,7 @@ export const createWidget = async (req: Request, res: Response, next: NextFuncti
 export const updateWidget = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { id } = req.params;
-    const { name, config, branding, showPoweredBy, status } = req.body;
+    const { name, config, branding, showPoweredBy, status, homeViewConfig } = req.body;
 
     if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
@@ -218,6 +218,7 @@ export const updateWidget = async (req: Request, res: Response, next: NextFuncti
     if (branding !== undefined) widget.branding = { ...widget.branding, ...branding };
     if (showPoweredBy !== undefined) widget.showPoweredBy = showPoweredBy;
     if (status !== undefined) widget.status = status;
+    if (homeViewConfig !== undefined) widget.homeViewConfig = homeViewConfig;
 
     await widget.save();
 

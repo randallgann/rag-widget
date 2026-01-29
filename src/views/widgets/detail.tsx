@@ -8,6 +8,7 @@ import { Button } from '../../components/button';
 import { ModelSelector } from '../../components/model-selector';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { USPSettings } from '../../components/usp-settings';
+import { HomeViewSettings } from '../../components/home-view-settings';
 import { ContentManager } from './components/ContentManager';
 import { WidgetChatHistory } from './components/WidgetChatHistory';
 import { WidgetChatInterface } from './components/WidgetChatInterface';
@@ -421,6 +422,19 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 <USPSettings
                   widgetId={widgetId!}
                   authenticatedFetch={authenticatedFetch}
+                />
+              </div>
+
+              {/* Home View Settings */}
+              <div className="mt-6 pt-6 border-t border-gray-200">
+                <Heading level={3} className="mb-2">Home View (Help Center)</Heading>
+                <Text className="text-gray-500 text-sm mb-4">
+                  Configure a help center landing page that shows before the chat interface.
+                </Text>
+                <HomeViewSettings
+                  widgetId={widgetId!}
+                  authenticatedFetch={authenticatedFetch}
+                  onUpdate={fetchWidget}
                 />
               </div>
 
