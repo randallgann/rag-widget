@@ -32,15 +32,15 @@ export const getWidgetConfig = async (
     const channel = req.channel; // May be undefined for new-style widgets
 
     // Get base greeting
-    let greeting = widget.config?.greeting || 'Hello! How can I help you today?';
+    const greeting = widget.config?.greeting || 'Hello! How can I help you today?';
 
-    // Check if USP is enabled and prepend active USP to greeting
+    // Check if USP is enabled and fetch active USP text
+    let uspText: string | null = null;
     if (widget.uspEnabled) {
       try {
         const activeUSP = await uspService.getActiveUSP(widget.id);
         if (activeUSP && activeUSP.uspText) {
-          // Prepend USP to greeting with a separator
-          greeting = `${activeUSP.uspText}\n\n${greeting}`;
+          uspText = activeUSP.uspText;
 
           // Track the USP display (non-blocking)
           uspService.trackDisplay(activeUSP.id).catch(err => {
@@ -58,6 +58,7 @@ export const getWidgetConfig = async (
       widgetId: widget.id,
       name: widget.name,
       greeting,
+      uspText,
       placeholder: widget.config?.placeholder || 'Ask a question...',
       primaryColor: widget.branding?.primaryColor || '#007bff',
       position: widget.branding?.position || 'bottom-right',

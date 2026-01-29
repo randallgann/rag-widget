@@ -110,8 +110,15 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       </div>
 
       <div className="rag-chat-messages">
-        {messages.length === 0 && config?.greeting && (
-          <div className="rag-chat-greeting">{config.greeting}</div>
+        {messages.length === 0 && (config?.uspText || config?.greeting) && (
+          <div className="rag-chat-greeting">
+            {config?.uspText && (
+              <p className="rag-chat-usp-text">{config.uspText}</p>
+            )}
+            {config?.greeting && (
+              <p className="rag-chat-greeting-text">{config.greeting}</p>
+            )}
+          </div>
         )}
 
         {messages.map(message => (

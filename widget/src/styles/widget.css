@@ -369,6 +369,16 @@
   color: #666;
 }
 
+.rag-chat-usp-text {
+  font-weight: 700;
+  margin: 0 0 12px 0;
+  color: #333;
+}
+
+.rag-chat-greeting-text {
+  margin: 0;
+}
+
 /* Responsive */
 @media (max-width: 480px) {
   .rag-chat-window {

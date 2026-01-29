@@ -81,6 +81,10 @@ export interface UrlMetadata {
   characterCount?: number;
   chunkCount?: number;
   lastCrawledAt?: string;        // ISO 8601 date
+  // Partial success tracking
+  partialSuccess?: boolean;      // True if some pages succeeded but others failed
+  pagesFailed?: number;          // Number of pages that failed to crawl
+  failedUrls?: string[];         // URLs that failed (limited to avoid DB bloat)
 }
 
 /**

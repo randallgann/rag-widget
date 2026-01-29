@@ -20,8 +20,22 @@ export interface CrawlResult {
     language?: string;
     author?: string;
     publishedDate?: string;
+    statusCode?: number;
     [key: string]: unknown;
   };
+}
+
+/**
+ * Summary of a crawl operation including partial success info
+ */
+export interface CrawlSummary {
+  results: CrawlResult[];
+  totalRequested: number;
+  totalSucceeded: number;
+  totalFailed: number;
+  failedUrls: string[];
+  partialSuccess: boolean;
+  errorMessage?: string;
 }
 
 // Firecrawl API configuration
@@ -154,11 +168,30 @@ class FirecrawlClient {
 
   /**
    * Crawl a site (multiple pages)
+   * Returns CrawlResult[] for backward compatibility
+   * Use crawlSiteWithSummary for detailed success/failure information
    */
   async crawlSite(
     url: string,
     options: FirecrawlCrawlOptions = {}
   ): Promise<CrawlResult[]> {
+    const summary = await this.crawlSiteWithSummary(url, options);
+
+    // For backward compatibility, throw if no results at all
+    if (summary.results.length === 0) {
+      throw new Error(summary.errorMessage || 'No content extracted from URL');
+    }
+
+    return summary.results;
+  }
+
+  /**
+   * Crawl a site with detailed summary including partial success info
+   */
+  async crawlSiteWithSummary(
+    url: string,
+    options: FirecrawlCrawlOptions = {}
+  ): Promise<CrawlSummary> {
     if (!this.isConfigured()) {
       throw new Error('Firecrawl API key not configured');
     }
@@ -203,15 +236,23 @@ class FirecrawlClient {
 
     // Poll for completion
     const crawlId = startResult.id;
-    const results = await this.pollCrawlStatus(crawlId);
+    const summary = await this.pollCrawlStatusWithSummary(crawlId, limit);
 
-    return results;
+    return summary;
   }
 
   /**
-   * Poll for crawl completion
+   * Poll for crawl completion (backward compatible)
    */
   private async pollCrawlStatus(crawlId: string): Promise<CrawlResult[]> {
+    const summary = await this.pollCrawlStatusWithSummary(crawlId, 100);
+    return summary.results;
+  }
+
+  /**
+   * Poll for crawl completion with detailed summary
+   */
+  private async pollCrawlStatusWithSummary(crawlId: string, totalRequested: number): Promise<CrawlSummary> {
     const maxAttempts = 120; // 10 minutes max
     const pollInterval = 5000; // 5 seconds
 
@@ -229,19 +270,20 @@ class FirecrawlClient {
 
       const result: FirecrawlCrawlResponse = await response.json();
 
-      if (result.status === 'completed' && result.data) {
-        logger.info(`Crawl completed: ${result.data.length} pages`);
-        return result.data.map((page) => ({
-          url: page.metadata?.sourceURL || '',
-          title: page.metadata?.title || '',
-          content: page.markdown || '',
-          markdown: page.markdown || '',
-          html: page.html,
-          metadata: page.metadata,
-        }));
+      // Handle completed status - check if we have any data
+      if (result.status === 'completed') {
+        return this.buildCrawlSummary(result.data || [], totalRequested, result.total);
       }
 
+      // Handle failed status - but still check if we have partial data
       if (result.status === 'failed') {
+        // Even on failure, we might have partial results
+        if (result.data && result.data.length > 0) {
+          logger.warn(`Crawl failed but has ${result.data.length} partial results. Error: ${result.error}`);
+          const summary = this.buildCrawlSummary(result.data, totalRequested, result.total);
+          summary.errorMessage = result.error || 'Crawl completed with errors';
+          return summary;
+        }
         throw new Error(result.error || 'Crawl failed');
       }
 
@@ -255,6 +297,64 @@ class FirecrawlClient {
     }
 
     throw new Error('Crawl timed out');
+  }
+
+  /**
+   * Build a summary from crawl results, filtering successful vs failed
+   */
+  private buildCrawlSummary(
+    data: FirecrawlCrawlResponse['data'],
+    totalRequested: number,
+    totalFromApi?: number
+  ): CrawlSummary {
+    const results: CrawlResult[] = [];
+    const failedUrls: string[] = [];
+
+    for (const page of data || []) {
+      const statusCode = page.metadata?.statusCode as number | undefined;
+      const pageUrl = page.metadata?.sourceURL || '';
+
+      // Consider a page successful if it has content and status code is 2xx (or undefined)
+      const hasContent = !!(page.markdown || page.html);
+      const isSuccessStatus = statusCode === undefined || (statusCode >= 200 && statusCode < 400);
+
+      if (hasContent && isSuccessStatus) {
+        results.push({
+          url: pageUrl,
+          title: page.metadata?.title || '',
+          content: page.markdown || '',
+          markdown: page.markdown || '',
+          html: page.html,
+          metadata: page.metadata,
+        });
+      } else {
+        if (pageUrl) {
+          failedUrls.push(pageUrl);
+        }
+        logger.warn(`Crawl page failed or empty: ${pageUrl} (status: ${statusCode})`);
+      }
+    }
+
+    const totalFromData = data?.length || 0;
+    const actualTotal = totalFromApi || totalFromData || totalRequested;
+    const totalFailed = failedUrls.length + Math.max(0, actualTotal - totalFromData);
+
+    const summary: CrawlSummary = {
+      results,
+      totalRequested,
+      totalSucceeded: results.length,
+      totalFailed,
+      failedUrls,
+      partialSuccess: results.length > 0 && totalFailed > 0,
+    };
+
+    if (summary.partialSuccess) {
+      logger.info(`Crawl partial success: ${results.length} succeeded, ${totalFailed} failed`);
+    } else {
+      logger.info(`Crawl completed: ${results.length} pages`);
+    }
+
+    return summary;
   }
 
   /**

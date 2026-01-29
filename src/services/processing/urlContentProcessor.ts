@@ -8,7 +8,7 @@ import { EventEmitter } from 'events';
 import crypto from 'crypto';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
-import { firecrawlClient, CrawlResult } from '../crawling/firecrawlClient';
+import { firecrawlClient, CrawlResult, CrawlSummary } from '../crawling/firecrawlClient';
 import Widget from '../../db/models/Widget';
 import ContentSource from '../../db/models/ContentSource';
 import { chunkText, getChunkStats } from './chunker';
@@ -284,11 +284,14 @@ export class UrlContentProcessorService extends EventEmitter {
       });
 
       let crawlResults: CrawlResult[];
+      let crawlSummary: CrawlSummary | null = null;
+
       if (crawlDepth > 1) {
-        crawlResults = await firecrawlClient.crawlSite(url, {
+        crawlSummary = await firecrawlClient.crawlSiteWithSummary(url, {
           maxDepth: crawlDepth,
           limit: 100,
         });
+        crawlResults = crawlSummary.results;
       } else {
         const result = await firecrawlClient.scrapeUrl(url);
         crawlResults = [result];
@@ -296,6 +299,14 @@ export class UrlContentProcessorService extends EventEmitter {
 
       if (crawlResults.length === 0) {
         throw new Error('No content extracted from URL');
+      }
+
+      // Log partial success info if applicable
+      if (crawlSummary?.partialSuccess) {
+        logger.warn(`[URL_PROCESSOR] Partial crawl success for ${url}: ${crawlSummary.totalSucceeded} succeeded, ${crawlSummary.totalFailed} failed`);
+        if (crawlSummary.failedUrls.length > 0) {
+          logger.warn(`[URL_PROCESSOR] Failed URLs: ${crawlSummary.failedUrls.slice(0, 10).join(', ')}${crawlSummary.failedUrls.length > 10 ? '...' : ''}`);
+        }
       }
 
       // Update status - extracting
@@ -346,7 +357,19 @@ export class UrlContentProcessorService extends EventEmitter {
         contentHash,
         characterCount: stats.totalCharacters,
         chunkCount: stats.totalChunks,
+        pagesProcessed: crawlResults.length,
+        ...(crawlSummary?.partialSuccess && {
+          partialSuccess: true,
+          pagesFailed: crawlSummary.totalFailed,
+          failedUrls: crawlSummary.failedUrls.slice(0, 20), // Store up to 20 failed URLs
+        }),
       };
+
+      // Build processing message for partial success
+      let processingNote = '';
+      if (crawlSummary?.partialSuccess) {
+        processingNote = `Processed ${crawlResults.length} pages successfully. ${crawlSummary.totalFailed} pages failed (likely expired or inaccessible URLs).`;
+      }
 
       await contentSource.update({
         title: mainTitle,
@@ -356,6 +379,7 @@ export class UrlContentProcessorService extends EventEmitter {
         processingStage: 'awaiting_import',
         processingLastUpdated: new Date(),
         metadata: urlMetadata,
+        ...(processingNote && { processingError: processingNote }), // Store as note, not error
       });
 
       // Publish completion message using widget_content type
@@ -379,6 +403,10 @@ export class UrlContentProcessorService extends EventEmitter {
           chunkCount: stats.totalChunks,
           totalCharacters: stats.totalCharacters,
           contentHash,
+          ...(crawlSummary?.partialSuccess && {
+            partialSuccess: true,
+            pagesFailed: crawlSummary.totalFailed,
+          }),
         },
         timestamp: new Date().toISOString(),
       });

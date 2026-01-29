@@ -63,19 +63,29 @@ const getSourceTypeIcon = (sourceType: ContentSourceType) => {
 /**
  * Get badge color for processing status
  */
-const getStatusBadgeColor = (status: ContentProcessingStatus): 'yellow' | 'blue' | 'green' | 'red' => {
+const getStatusBadgeColor = (status: ContentProcessingStatus, hasPartialSuccess?: boolean): 'yellow' | 'blue' | 'green' | 'red' | 'orange' => {
   switch (status) {
     case 'pending':
       return 'yellow';
     case 'processing':
       return 'blue';
     case 'completed':
-      return 'green';
+      return hasPartialSuccess ? 'orange' : 'green';
     case 'failed':
       return 'red';
     default:
       return 'yellow';
   }
+};
+
+/**
+ * Check if URL metadata indicates partial success
+ */
+const hasPartialSuccess = (metadata: ContentMetadata): boolean => {
+  if (isUrlMetadata(metadata)) {
+    return (metadata as UrlMetadata).partialSuccess === true;
+  }
+  return false;
 };
 
 /**
@@ -198,13 +208,21 @@ export const ContentList: React.FC<ContentListProps> = ({
               </TableCell>
               <TableCell>
                 <div className="flex flex-col gap-1">
-                  <Badge color={getStatusBadgeColor(item.processingStatus)}>
-                    {item.processingStatus}
+                  <Badge color={getStatusBadgeColor(item.processingStatus, hasPartialSuccess(item.metadata))}>
+                    {hasPartialSuccess(item.metadata) && item.processingStatus === 'completed'
+                      ? 'partial'
+                      : item.processingStatus}
                   </Badge>
                   {item.processingStatus === 'processing' && item.processingStage && (
                     <span className="text-xs text-gray-500">
                       {item.processingStage} ({item.processingProgress}%)
                     </span>
+                  )}
+                  {item.processingStatus === 'completed' && hasPartialSuccess(item.metadata) && item.processingError && (
+                    <div className="flex items-center gap-1 text-xs text-orange-600" title={item.processingError}>
+                      <ExclamationCircleIcon className="h-3 w-3" />
+                      <span className="truncate max-w-[150px]">{item.processingError}</span>
+                    </div>
                   )}
                   {item.processingStatus === 'failed' && item.processingError && (
                     <div className="flex items-center gap-1 text-xs text-red-600" title={item.processingError}>

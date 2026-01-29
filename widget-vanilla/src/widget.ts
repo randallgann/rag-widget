@@ -77,7 +77,15 @@ export class Widget {
         (message) => this.sendMessage(message)
       );
 
-      // Add greeting message if configured
+      // Add USP message if present, then greeting
+      if (this.config.uspText) {
+        this.addMessage({
+          id: 'usp',
+          role: 'assistant',
+          content: `**${this.config.uspText}**`,
+          timestamp: new Date(),
+        });
+      }
       if (this.config.greeting) {
         this.addMessage({
           id: 'greeting',
@@ -234,7 +242,15 @@ export class Widget {
   clearMessages(): void {
     this.messages = [];
     this.sessionId = null;
-    // Re-add greeting if configured
+    // Re-add USP and greeting if configured
+    if (this.config?.uspText) {
+      this.addMessage({
+        id: 'usp',
+        role: 'assistant',
+        content: `**${this.config.uspText}**`,
+        timestamp: new Date(),
+      });
+    }
     if (this.config?.greeting) {
       this.addMessage({
         id: 'greeting',

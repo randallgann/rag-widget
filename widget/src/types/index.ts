@@ -2,6 +2,7 @@ export interface WidgetConfig {
   widgetId: string;
   name: string;
   greeting: string;
+  uspText?: string | null;
   placeholder: string;
   primaryColor: string;
   position: 'bottom-right' | 'bottom-left' | 'top-right' | 'top-left';
