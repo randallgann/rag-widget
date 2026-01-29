@@ -1,3 +1,30 @@
+// Home View Types
+export type WidgetView = 'home' | 'chat';
+
+export interface TicketCategory {
+  id: string;
+  label: string;
+  icon: string;
+  enabled: boolean;
+}
+
+export interface Bookmark {
+  id: string;
+  label: string;
+  icon: string;
+  url: string;
+}
+
+export interface HomeViewConfig {
+  enabled: boolean;
+  greeting: string;
+  logoUrl?: string;
+  showStartChat: boolean;
+  ticketCategories: TicketCategory[];
+  bookmarks: Bookmark[];
+}
+
+// Widget Configuration Types
 export interface WidgetConfig {
   widgetId: string;
   name: string;
@@ -11,6 +38,7 @@ export interface WidgetConfig {
   channelName: string;
   allowedMessageLength: number;
   maxMessagesPerSession: number;
+  homeView?: HomeViewConfig;
 }
 
 export interface Message {

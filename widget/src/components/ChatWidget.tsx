@@ -1,8 +1,10 @@
 import React, { useState } from 'react';
 import { useChatWidget } from '../hooks/useChatWidget';
+import { useViewNavigation } from '../hooks/useViewNavigation';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
-import type { ChatWidgetProps } from '../types';
+import { HomeView } from './views/HomeView';
+import type { ChatWidgetProps, WidgetView } from '../types';
 import '../styles/widget.css';
 
 export const ChatWidget: React.FC<ChatWidgetProps> = ({
@@ -26,7 +28,6 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   const {
     messages,
     isLoading,
-    isConnected,
     config,
     error,
     sendMessage,
@@ -50,6 +51,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     showPoweredBy: showPoweredBy !== undefined ? showPoweredBy : config.showPoweredBy
   } : null;
 
+  // Determine initial view based on home view configuration
+  const homeViewEnabled = mergedConfig?.homeView?.enabled ?? false;
+  const initialView: WidgetView = homeViewEnabled ? 'home' : 'chat';
+
+  const {
+    currentView,
+    canGoBack,
+    navigateToChat,
+    navigateToHome,
+  } = useViewNavigation(initialView);
+
   const handleToggle = () => {
     setIsOpen(prev => !prev);
   };
@@ -58,6 +70,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     setIsOpen(false);
   };
 
+  const handleStartChat = () => {
+    navigateToChat();
+  };
+
+  const handleBack = () => {
+    navigateToHome();
+  };
+
+  const effectivePrimaryColor = mergedConfig?.primaryColor || primaryColor || '#007bff';
+  const effectivePosition = mergedConfig?.position || position || 'bottom-right';
+
   // Show error state in the window if there's an error
   if (error && isOpen) {
     return (
@@ -65,13 +88,18 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
         <ChatBubble
           isOpen={isOpen}
           onClick={handleToggle}
-          primaryColor={primaryColor || '#007bff'}
-          position={position || 'bottom-right'}
+          primaryColor={effectivePrimaryColor}
+          position={effectivePosition}
         />
-        <div className={`rag-chat-window ${position || 'bottom-right'}`}>
-          <div className="rag-chat-header" style={{ backgroundColor: primaryColor || '#007bff' }}>
+        <div className={`rag-chat-window ${effectivePosition}`}>
+          <div className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
             <h3 className="rag-chat-header-title">Chat</h3>
-            <button className="rag-chat-header-close" onClick={handleClose} type="button">
+            <button
+              className="rag-chat-header-close"
+              onClick={handleClose}
+              type="button"
+              aria-label="Close chat"
+            >
               <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
                 <path
                   fill="currentColor"
@@ -93,25 +121,198 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     );
   }
 
+  // Determine which view to render
+  const shouldShowHomeView = currentView === 'home' && homeViewEnabled && mergedConfig;
+  const shouldShowChatView = currentView === 'chat' || !homeViewEnabled;
+
   return (
     <div className="rag-chat-widget">
       <ChatBubble
         isOpen={isOpen}
         onClick={handleToggle}
-        primaryColor={mergedConfig?.primaryColor || primaryColor || '#007bff'}
-        position={mergedConfig?.position || position || 'bottom-right'}
+        primaryColor={effectivePrimaryColor}
+        position={effectivePosition}
       />
-      {mergedConfig && (
-        <ChatWindow
-          isOpen={isOpen}
-          onClose={handleClose}
-          config={mergedConfig}
-          messages={messages}
-          isLoading={isLoading}
-          onSendMessage={sendMessage}
-        />
+      {isOpen && mergedConfig && (
+        <div
+          className={`rag-chat-window ${effectivePosition}`}
+          style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}
+        >
+          {/* Header */}
+          <div className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
+            <div className="rag-chat-header-left">
+              {canGoBack && (
+                <button
+                  className="rag-chat-header-back"
+                  onClick={handleBack}
+                  type="button"
+                  aria-label="Back to home"
+                >
+                  <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                    <path
+                      fill="currentColor"
+                      d="M20 11H7.83l5.59-5.59L12 4l-8 8 8 8 1.41-1.41L7.83 13H20v-2z"
+                    />
+                  </svg>
+                </button>
+              )}
+              <h3 className="rag-chat-header-title">{mergedConfig.name || 'Chat'}</h3>
+            </div>
+            <button
+              className="rag-chat-header-close"
+              onClick={handleClose}
+              aria-label="Close chat"
+              type="button"
+            >
+              <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+                <path
+                  fill="currentColor"
+                  d="M19 6.41L17.59 5 12 10.59 6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 12 13.41 17.59 19 19 17.59 13.41 12z"
+                />
+              </svg>
+            </button>
+          </div>
+
+          {/* View Container */}
+          <div className="rag-view-container">
+            {shouldShowHomeView && (
+              <HomeView
+                config={mergedConfig}
+                onStartChat={handleStartChat}
+              />
+            )}
+            {shouldShowChatView && (
+              <ChatWindowContent
+                config={mergedConfig}
+                messages={messages}
+                isLoading={isLoading}
+                onSendMessage={sendMessage}
+              />
+            )}
+          </div>
+        </div>
       )}
     </div>
+  );
+};
+
+// Extracted chat window content (without header)
+interface ChatWindowContentProps {
+  config: NonNullable<ReturnType<typeof useChatWidget>['config']>;
+  messages: ReturnType<typeof useChatWidget>['messages'];
+  isLoading: boolean;
+  onSendMessage: (message: string) => Promise<void>;
+}
+
+const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
+  config,
+  messages,
+  isLoading,
+  onSendMessage,
+}) => {
+  const [inputValue, setInputValue] = React.useState('');
+  const messagesEndRef = React.useRef<HTMLDivElement>(null);
+  const inputRef = React.useRef<HTMLTextAreaElement>(null);
+
+  // Scroll to bottom when new messages arrive
+  React.useEffect(() => {
+    if (messagesEndRef.current && typeof messagesEndRef.current.scrollIntoView === 'function') {
+      messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
+  }, [messages]);
+
+  // Focus input when content mounts
+  React.useEffect(() => {
+    inputRef.current?.focus();
+  }, []);
+
+  const handleSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (inputValue.trim() && !isLoading) {
+      onSendMessage(inputValue.trim());
+      setInputValue('');
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      handleSubmit(e);
+    }
+  };
+
+  return (
+    <>
+      <div className="rag-chat-messages">
+        {messages.length === 0 && (config.uspText || config.greeting) && (
+          <div className="rag-chat-greeting">
+            {config.uspText && (
+              <p className="rag-chat-usp-text">{config.uspText}</p>
+            )}
+            {config.greeting && (
+              <p className="rag-chat-greeting-text">{config.greeting}</p>
+            )}
+          </div>
+        )}
+
+        {messages.map(message => (
+          <div key={message.id} className={`rag-chat-message ${message.role}`}>
+            {message.isStreaming && !message.content ? (
+              <div className="rag-chat-loading">
+                <div className="rag-chat-loading-dot" />
+                <div className="rag-chat-loading-dot" />
+                <div className="rag-chat-loading-dot" />
+              </div>
+            ) : (
+              <p className="rag-chat-message-content">{message.content}</p>
+            )}
+            {message.sources && message.sources.length > 0 && (
+              <div className="rag-chat-message-sources">
+                <div className="rag-chat-message-sources-title">Sources:</div>
+                {message.sources.map((source, index) => (
+                  <div key={index} className="rag-chat-message-source">
+                    {source.title}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        ))}
+
+        <div ref={messagesEndRef} />
+      </div>
+
+      <form className="rag-chat-input-container" onSubmit={handleSubmit}>
+        <textarea
+          ref={inputRef}
+          className="rag-chat-input"
+          value={inputValue}
+          onChange={e => setInputValue(e.target.value)}
+          onKeyDown={handleKeyDown}
+          placeholder={config.placeholder || 'Type a message...'}
+          rows={1}
+          maxLength={config.allowedMessageLength || 2000}
+          disabled={isLoading}
+        />
+        <button
+          type="submit"
+          className="rag-chat-send-button"
+          disabled={!inputValue.trim() || isLoading}
+          style={{ backgroundColor: config.primaryColor }}
+          aria-label="Send message"
+        >
+          <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
+            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
+          </svg>
+        </button>
+      </form>
+
+      {config.showPoweredBy && (
+        <div className="rag-chat-powered-by">
+          Powered by <a href="https://rag-widget.com" target="_blank" rel="noopener noreferrer">RAG Widget</a>
+        </div>
+      )}
+    </>
   );
 };
 
