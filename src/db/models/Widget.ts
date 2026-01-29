@@ -1,6 +1,6 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
-import { WidgetKernelStatus, WidgetQdrantStatus } from '../../types/contentSource';
+import { WidgetKernelStatus, WidgetQdrantStatus, HomeViewConfig } from '../../types/contentSource';
 import { GuardrailMode, GuardrailConfig, DEFAULT_GUARDRAIL_CONFIG } from '../../services/guardrails/types';
 
 export interface WidgetBranding {
@@ -49,6 +49,9 @@ export interface WidgetAttributes {
   guardrailMode: GuardrailMode;
   guardrailConfig: GuardrailConfig;
 
+  // Home View configuration (help center landing page)
+  homeViewConfig: HomeViewConfig | null;
+
   retryCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -61,7 +64,7 @@ interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
-  'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig'
+  'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig' | 'homeViewConfig'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
@@ -96,6 +99,9 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   // Guardrail configuration for token efficiency
   public guardrailMode!: GuardrailMode;
   public guardrailConfig!: GuardrailConfig;
+
+  // Home View configuration (help center landing page)
+  public homeViewConfig!: HomeViewConfig | null;
 
   public retryCount!: number;
   public createdAt!: Date;
@@ -271,6 +277,13 @@ Widget.init(
       type: DataTypes.JSONB,
       defaultValue: DEFAULT_GUARDRAIL_CONFIG,
       field: 'guardrail_config'
+    },
+    // Home View configuration (help center landing page)
+    homeViewConfig: {
+      type: DataTypes.JSONB,
+      allowNull: true,
+      defaultValue: null,
+      field: 'home_view_config'
     },
     retryCount: {
       type: DataTypes.INTEGER,

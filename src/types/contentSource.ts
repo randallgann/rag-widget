@@ -252,3 +252,41 @@ export type WidgetKernelStatus = 'pending' | 'creating' | 'created' | 'failed';
  * Widget Qdrant collection status types (matches database CHECK constraint)
  */
 export type WidgetQdrantStatus = 'pending' | 'creating' | 'created' | 'failed';
+
+/**
+ * Home View Configuration Types
+ * Configuration for the help center landing page in the widget
+ */
+
+/**
+ * Ticket category displayed in home view
+ */
+export interface TicketCategory {
+  id: string;
+  label: string;
+  icon: string;
+  enabled: boolean;
+}
+
+/**
+ * Bookmark/quick link displayed in home view
+ */
+export interface Bookmark {
+  id: string;
+  label: string;
+  icon: string;
+  url: string;
+}
+
+/**
+ * Home view configuration for widget
+ * Stored in widgets.home_view_config JSONB column
+ */
+export interface HomeViewConfig {
+  enabled: boolean;
+  greeting: string;
+  logoUrl?: string;
+  showStartChat: boolean;
+  ticketCategories: TicketCategory[];
+  bookmarks: Bookmark[];
+}

@@ -11,6 +11,56 @@ import { telemetryService } from '../../services/telemetry/telemetryService';
 import GuardrailEvent from '../../db/models/GuardrailEvent';
 import ChatMessage from '../../db/models/ChatMessage';
 import ChatSession from '../../db/models/ChatSession';
+import { HomeViewConfig, TicketCategory, Bookmark } from '../../types/contentSource';
+
+/**
+ * Sanitize a URL to prevent XSS attacks
+ * Only allows http and https protocols
+ */
+function isSafeUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Process home view config for safe API response
+ * - Filters out disabled ticket categories
+ * - Sanitizes bookmark URLs (removes javascript:, data:, etc.)
+ * - Falls back to widget greeting if homeView greeting is empty
+ */
+function processHomeViewConfig(
+  homeViewConfig: HomeViewConfig,
+  fallbackGreeting: string
+): Omit<HomeViewConfig, 'ticketCategories' | 'bookmarks'> & {
+  ticketCategories: TicketCategory[];
+  bookmarks: Bookmark[];
+} {
+  // Filter enabled ticket categories only
+  const enabledCategories = homeViewConfig.ticketCategories?.filter(
+    (cat) => cat.enabled
+  ) || [];
+
+  // Filter bookmarks with safe URLs only
+  const safeBookmarks = homeViewConfig.bookmarks?.filter(
+    (bookmark) => isSafeUrl(bookmark.url)
+  ) || [];
+
+  // Use fallback greeting if homeView greeting is empty
+  const greeting = homeViewConfig.greeting || fallbackGreeting;
+
+  return {
+    enabled: homeViewConfig.enabled,
+    greeting,
+    logoUrl: homeViewConfig.logoUrl,
+    showStartChat: homeViewConfig.showStartChat,
+    ticketCategories: enabledCategories,
+    bookmarks: safeBookmarks
+  };
+}
 
 /**
  * Get widget configuration for embedding
@@ -54,7 +104,7 @@ export const getWidgetConfig = async (
     }
 
     // Build safe public configuration (no sensitive data)
-    const config = {
+    const config: Record<string, any> = {
       widgetId: widget.id,
       name: widget.name,
       greeting,
@@ -68,6 +118,11 @@ export const getWidgetConfig = async (
       allowedMessageLength: 2000,
       maxMessagesPerSession: 50
     };
+
+    // Include home view config only if enabled
+    if (widget.homeViewConfig?.enabled) {
+      config.homeView = processHomeViewConfig(widget.homeViewConfig, greeting);
+    }
 
     res.json({
       status: 'success',

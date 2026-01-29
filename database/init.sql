@@ -830,3 +830,19 @@ GROUP BY widget_id, DATE_TRUNC('day', created_at);
 COMMENT ON TABLE guardrail_events IS 'Telemetry table for tracking guardrail decisions and token savings';
 COMMENT ON COLUMN widgets.guardrail_mode IS 'Guardrail strictness: strict, balanced, permissive, or disabled';
 COMMENT ON COLUMN widgets.guardrail_config IS 'JSON configuration for guardrail behavior including thresholds and patterns';
+
+-- ==========================================
+-- Home View Configuration for Widgets
+-- Migration: 003_add_home_view_config.sql
+-- ==========================================
+
+-- Add home_view_config column to widgets table
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS home_view_config JSONB DEFAULT NULL;
+
+-- Add comment for documentation
+COMMENT ON COLUMN widgets.home_view_config IS 'Home view configuration for help center landing page. Schema: {enabled: boolean, greeting: string, logoUrl?: string, showStartChat: boolean, ticketCategories: Array<{id, label, icon, enabled}>, bookmarks: Array<{id, label, icon, url}>}';
+
+-- Create an index for querying widgets with home view enabled
+CREATE INDEX IF NOT EXISTS idx_widgets_home_view_enabled
+  ON widgets ((home_view_config->>'enabled'))
+  WHERE home_view_config IS NOT NULL;
