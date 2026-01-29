@@ -10,6 +10,59 @@ Each entry should include:
 
 ## Changes
 
+### 2026-01-29 (Help Center Home View Feature - COMPLETED)
+- **Feature**: Added help center home view to the embedded chat widget (Pylon-inspired design)
+- **Summary**: Users now see a configurable landing page when opening the widget, with options to start a chat, access quick links (bookmarks), and view ticket categories (placeholder for future use).
+
+**Phase 1: React Widget Home View**
+- Created HomeView, HeaderSection, StartChatCard, TicketCategoryList, BookmarksRow components
+- Added useViewNavigation hook for view state management
+- Added CSS transitions for view changes
+- 71 widget tests
+
+**Phase 2: Backend API Configuration**
+- Added `home_view_config` JSONB column to widgets table
+- Updated publicWidgetController to return homeView configuration
+- Added URL sanitization to prevent XSS in bookmark URLs
+- Created database migration `003_add_home_view_config.sql`
+- 9 backend tests
+
+**Phase 3: Dashboard UI Configuration**
+- Created HomeViewSettings component for admin dashboard
+- Features: enable toggle, greeting input, logo URL, bookmark management, live preview
+- Integrated into widget detail Settings tab
+- Set up React Testing Library for component tests
+- 26 component tests
+
+**Phase 4: Polish & Accessibility**
+- Added ARIA attributes (role="region", aria-label, etc.)
+- Implemented keyboard navigation with focus management
+- Added screen reader support with proper heading hierarchy
+- Added @media (prefers-reduced-motion) CSS styles
+- 14 accessibility tests
+
+**Total Test Coverage**: 120 new tests
+
+**Files Created**:
+- `widget/src/components/views/HomeView.tsx` and supporting components
+- `widget/src/hooks/useViewNavigation.ts`
+- `src/components/home-view-settings.tsx`
+- `database/migrations/003_add_home_view_config.sql`
+- Multiple test files
+
+**Files Modified**:
+- `widget/src/components/ChatWidget.tsx` - View switching logic
+- `widget/src/styles/widget.css` - Home view styles
+- `src/api/controllers/publicWidgetController.ts` - Home view API
+- `src/api/controllers/widgetController.ts` - Dashboard settings save
+- `src/views/widgets/detail.tsx` - Settings tab integration
+- `src/db/models/Widget.ts` - homeViewConfig field
+- `src/types/contentSource.ts` - Type definitions
+
+**Plan Document**: `plans/feat-help-center-home-view-widget.md`
+
+---
+
 ### 2026-01-28 (BigQuery Billing Export Setup)
 - **Feature**: Configured BigQuery billing export for programmatic cost queries
 - **Dataset**: `rag-widget.billing_export`
