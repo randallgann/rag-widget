@@ -699,6 +699,35 @@
   align-items: center;
 }
 
+/* Reduced Motion Preference */
+@media (prefers-reduced-motion: reduce) {
+  .rag-chat-bubble,
+  .rag-chat-window,
+  .rag-start-chat-card,
+  .rag-ticket-category,
+  .rag-bookmark,
+  .rag-chat-header-close,
+  .rag-chat-header-back,
+  .rag-chat-send-button {
+    transition: none;
+  }
+
+  .rag-chat-window {
+    animation: none;
+  }
+
+  .rag-view-enter,
+  .rag-view-exit,
+  .rag-view-enter-back,
+  .rag-view-exit-back {
+    animation: none;
+  }
+
+  .rag-chat-loading-dot {
+    animation: none;
+  }
+}
+
 /* Responsive */
 @media (max-width: 480px) {
   .rag-chat-window {

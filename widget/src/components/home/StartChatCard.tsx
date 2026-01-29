@@ -41,10 +41,10 @@ const ArrowIcon: React.FC = () => (
   </svg>
 );
 
-export const StartChatCard: React.FC<StartChatCardProps> = ({
+export const StartChatCard = React.forwardRef<HTMLButtonElement, StartChatCardProps>(({
   onStartChat,
   subtitle,
-}) => {
+}, ref) => {
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
@@ -54,11 +54,12 @@ export const StartChatCard: React.FC<StartChatCardProps> = ({
 
   return (
     <button
+      ref={ref}
       type="button"
       className="rag-start-chat-card"
       onClick={onStartChat}
       onKeyDown={handleKeyDown}
-      aria-label="Start new chat"
+      aria-label="Start new chat conversation"
     >
       <ChatIcon />
       <div className="rag-start-chat-card__content">
@@ -70,4 +71,7 @@ export const StartChatCard: React.FC<StartChatCardProps> = ({
       <ArrowIcon />
     </button>
   );
-};
+});
+
+// Display name for debugging
+StartChatCard.displayName = 'StartChatCard';

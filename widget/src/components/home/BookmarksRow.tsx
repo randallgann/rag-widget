@@ -11,9 +11,9 @@ export const BookmarksRow: React.FC<BookmarksRowProps> = ({ bookmarks }) => {
   }
 
   return (
-    <div className="rag-bookmarks-section">
-      <div className="rag-bookmarks-section__title">Bookmarks</div>
-      <div className="rag-bookmarks-row">
+    <nav className="rag-bookmarks-section" role="navigation" aria-label="Quick links">
+      <div className="rag-bookmarks-section__title" id="bookmarks-title">Bookmarks</div>
+      <div className="rag-bookmarks-row" aria-labelledby="bookmarks-title">
         {bookmarks.map((bookmark) => (
           <a
             key={bookmark.id}
@@ -21,13 +21,13 @@ export const BookmarksRow: React.FC<BookmarksRowProps> = ({ bookmarks }) => {
             target="_blank"
             rel="noopener noreferrer"
             className="rag-bookmark"
-            aria-label={`Open ${bookmark.label}`}
+            aria-label={`${bookmark.label} - opens in new tab`}
           >
-            <span className="rag-bookmark__icon">{bookmark.icon}</span>
+            <span className="rag-bookmark__icon" aria-hidden="true">{bookmark.icon}</span>
             <span className="rag-bookmark__label">{bookmark.label}</span>
           </a>
         ))}
       </div>
-    </div>
+    </nav>
   );
 };

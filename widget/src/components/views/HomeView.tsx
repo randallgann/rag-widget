@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect, useRef } from 'react';
 import type { WidgetConfig } from '../../types';
 import { HeaderSection } from '../home/HeaderSection';
 import { StartChatCard } from '../home/StartChatCard';
@@ -9,14 +9,24 @@ export interface HomeViewProps {
   config: WidgetConfig;
   onStartChat: () => void;
   onTicketCategoryClick?: (categoryId: string) => void;
+  autoFocus?: boolean;
 }
 
 export const HomeView: React.FC<HomeViewProps> = ({
   config,
   onStartChat,
   onTicketCategoryClick,
+  autoFocus = false,
 }) => {
   const homeConfig = config.homeView;
+  const startChatRef = useRef<HTMLButtonElement>(null);
+
+  // Auto-focus first interactive element when autoFocus is enabled
+  useEffect(() => {
+    if (autoFocus && startChatRef.current) {
+      startChatRef.current.focus();
+    }
+  }, [autoFocus]);
 
   // Don't render if home view is not enabled or missing
   if (!homeConfig?.enabled) {
@@ -36,7 +46,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
   };
 
   return (
-    <div className="rag-home-view">
+    <div className="rag-home-view" role="region" aria-label="Help Center Home">
       <HeaderSection
         greeting={greeting}
         logoUrl={homeConfig.logoUrl}
@@ -44,6 +54,7 @@ export const HomeView: React.FC<HomeViewProps> = ({
 
       {homeConfig.showStartChat && (
         <StartChatCard
+          ref={startChatRef}
           onStartChat={onStartChat}
           subtitle="How can we help you?"
         />
