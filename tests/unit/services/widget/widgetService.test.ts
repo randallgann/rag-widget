@@ -6,6 +6,7 @@ jest.mock('../../../../src/config/logger', () => ({
     debug: jest.fn(),
     error: jest.fn(),
     info: jest.fn(),
+    warn: jest.fn(),
   },
 }));
 
