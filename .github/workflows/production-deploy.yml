@@ -129,7 +129,7 @@ jobs:
       if: matrix.service == 'frontend'
       uses: actions/checkout@v4
       with:
-        repository: randallgann/test-landing-page  # Update with actual repo
+        repository: randallgann/electric-landing-page-template
         token: ${{ secrets.FRONTEND_REPO_TOKEN }}
         path: frontend
 

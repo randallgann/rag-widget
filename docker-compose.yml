@@ -1,10 +1,10 @@
 version: '3'
 
 services:
-  # Landing Page Frontend
+  # Landing Page Frontend (llmexpert.io)
   frontend:
     build:
-      context: /home/rgann/rag-widget-minikube-cluster/test-landing-page
+      context: /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template
     ports:
       - "3003:80"
     environment:

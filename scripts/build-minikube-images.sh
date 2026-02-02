@@ -163,9 +163,9 @@ fi
 
 # Build frontend image
 if should_build "frontend"; then
-    if [ -d "/home/rgann/rag-widget-minikube-cluster/test-landing-page" ]; then
+    if [ -d "/home/rgann/rag-widget-minikube-cluster/electric-landing-page-template" ]; then
       print_status "Building frontend image (tag: ${IMAGE_TAG})..."
-      docker build -t rag-widget-frontend:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/test-landing-page/Dockerfile /home/rgann/rag-widget-minikube-cluster/test-landing-page >/dev/null 2>&1
+      docker build -t rag-widget-frontend:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template/Dockerfile /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template >/dev/null 2>&1
       if [[ $? -eq 0 ]]; then
           print_success "frontend image built successfully (rag-widget-frontend:${IMAGE_TAG})"
       else
@@ -173,7 +173,7 @@ if should_build "frontend"; then
           exit 1
       fi
     else
-      print_warning "Frontend directory not found at /home/rgann/rag-widget-minikube-cluster/test-landing-page"
+      print_warning "Frontend directory not found at /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template"
       print_warning "Skipping frontend image build"
     fi
 fi

@@ -66,14 +66,14 @@ docker build \
 USER_HOME=$(eval echo ~$USER)
 
 # Build Frontend (if landing page repo is available)
-# Check multiple possible locations
+# Check multiple possible locations (electric-landing-page-template is the new primary)
 LANDING_PAGE_DIR=""
-if [ -d "$USER_HOME/landing-page" ]; then
+if [ -d "$USER_HOME/rag-widget-minikube-cluster/electric-landing-page-template" ]; then
+    LANDING_PAGE_DIR="$USER_HOME/rag-widget-minikube-cluster/electric-landing-page-template"
+elif [ -d "$USER_HOME/electric-landing-page-template" ]; then
+    LANDING_PAGE_DIR="$USER_HOME/electric-landing-page-template"
+elif [ -d "$USER_HOME/landing-page" ]; then
     LANDING_PAGE_DIR="$USER_HOME/landing-page"
-elif [ -d "$USER_HOME/test-landing-page" ]; then
-    LANDING_PAGE_DIR="$USER_HOME/test-landing-page"
-elif [ -d "$USER_HOME/rag-widget-landing-page" ]; then
-    LANDING_PAGE_DIR="$USER_HOME/rag-widget-landing-page"
 fi
 
 if [ -n "$LANDING_PAGE_DIR" ]; then
@@ -86,9 +86,9 @@ if [ -n "$LANDING_PAGE_DIR" ]; then
 else
     print_error "Frontend source not found in $USER_HOME"
     print_error "Please ensure the landing page repository is available at one of:"
+    print_error "  - $USER_HOME/rag-widget-minikube-cluster/electric-landing-page-template"
+    print_error "  - $USER_HOME/electric-landing-page-template"
     print_error "  - $USER_HOME/landing-page"
-    print_error "  - $USER_HOME/test-landing-page"
-    print_error "  - $USER_HOME/rag-widget-landing-page"
     exit 1
 fi
 
