@@ -38,6 +38,8 @@ metadata:
     nginx.ingress.kubernetes.io/cors-allow-origin: "https://sit.llmexpert.io"
     nginx.ingress.kubernetes.io/cors-allow-methods: "GET, POST, PUT, DELETE, PATCH, OPTIONS"
     nginx.ingress.kubernetes.io/cors-allow-headers: "DNT,User-Agent,X-Requested-With,If-Modified-Since,Cache-Control,Content-Type,Range,Authorization"
+    # Enable regex matching for static files
+    nginx.ingress.kubernetes.io/use-regex: "true"
 spec:
   ingressClassName: nginx
   tls:
@@ -165,6 +167,14 @@ spec:
                   number: 3001
           - path: /images
             pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 3001
+          # Static files (svg, png, jpg, etc.) from api-service
+          - path: /.*\.(svg|png|jpg|jpeg|gif|ico|webp)$
+            pathType: ImplementationSpecific
             backend:
               service:
                 name: api-service
