@@ -27,9 +27,6 @@ import {
   KeyIcon,
   LockClosedIcon,
   UserCircleIcon,
-  Cog8ToothIcon,
-  ShieldCheckIcon,
-  LightBulbIcon,
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
 } from '@heroicons/react/16/solid';
@@ -73,20 +70,6 @@ function AccountDropdownMenu({
       <DropdownItem href="/settings/account">
         <UserCircleIcon />
         <DropdownLabel>My Account</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="/settings/preferences">
-        <Cog8ToothIcon />
-        <DropdownLabel>Preferences</DropdownLabel>
-      </DropdownItem>
-      <DropdownDivider />
-      <DropdownItem href="#">
-        <ShieldCheckIcon />
-        <DropdownLabel>Privacy policy</DropdownLabel>
-      </DropdownItem>
-      <DropdownItem href="#">
-        <LightBulbIcon />
-        <DropdownLabel>Share feedback</DropdownLabel>
       </DropdownItem>
       <DropdownDivider />
       <DropdownItem onClick={onLogout}>
