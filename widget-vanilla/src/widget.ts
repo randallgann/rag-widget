@@ -2,7 +2,10 @@ import type { InitOptions, WidgetConfig, Message, WidgetError } from './types';
 import { ApiClient } from './api-client';
 import { ChatBubble } from './ui/chat-bubble';
 import { ChatWindow } from './ui/chat-window';
+import { HomeView } from './ui/home-view';
 import styles from './styles/widget.css';
+
+type WidgetView = 'home' | 'chat';
 
 export class Widget {
   private options: InitOptions;
@@ -13,11 +16,13 @@ export class Widget {
   private isOpen: boolean = false;
   private isLoading: boolean = false;
   private streamingContent: string = '';
+  private currentView: WidgetView = 'chat';
 
   private container: HTMLElement;
   private shadowRoot: ShadowRoot;
   private bubble: ChatBubble | null = null;
   private window: ChatWindow | null = null;
+  private homeView: HomeView | null = null;
 
   constructor(options: InitOptions) {
     this.options = options;
@@ -70,6 +75,22 @@ export class Widget {
         () => this.toggle()
       );
 
+      // Check if home view is enabled
+      const homeViewEnabled = this.config.homeView?.enabled ?? false;
+
+      if (homeViewEnabled && this.config.homeView) {
+        // Create home view as initial view
+        this.currentView = 'home';
+        this.homeView = new HomeView(
+          this.shadowRoot,
+          this.config,
+          this.config.homeView,
+          () => this.navigateToChat(),
+          () => this.close()
+        );
+      }
+
+      // Always create chat window (may be hidden initially if home view is enabled)
       this.window = new ChatWindow(
         this.shadowRoot,
         this.config,
@@ -213,19 +234,40 @@ export class Widget {
   open(): void {
     this.isOpen = true;
     this.bubble?.setOpen(true);
-    this.window?.setOpen(true);
+    // Show the appropriate view based on current state
+    if (this.currentView === 'home' && this.homeView) {
+      this.homeView.setOpen(true);
+      this.window?.setOpen(false);
+    } else {
+      this.homeView?.setOpen(false);
+      this.window?.setOpen(true);
+    }
     this.options.onOpen?.();
   }
 
   close(): void {
     this.isOpen = false;
     this.bubble?.setOpen(false);
+    this.homeView?.setOpen(false);
     this.window?.setOpen(false);
     this.options.onClose?.();
   }
 
+  private navigateToChat(): void {
+    this.currentView = 'chat';
+    this.homeView?.setOpen(false);
+    this.window?.setOpen(true);
+  }
+
+  private navigateToHome(): void {
+    this.currentView = 'home';
+    this.window?.setOpen(false);
+    this.homeView?.setOpen(true);
+  }
+
   destroy(): void {
     this.bubble?.destroy();
+    this.homeView?.destroy();
     this.window?.destroy();
     this.container.remove();
   }

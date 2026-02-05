@@ -1,3 +1,24 @@
+export interface TicketCategory {
+  id: string;
+  label: string;
+  enabled: boolean;
+}
+
+export interface Bookmark {
+  id: string;
+  label: string;
+  url: string;
+}
+
+export interface HomeViewConfig {
+  enabled: boolean;
+  greeting: string;
+  logoUrl?: string;
+  showStartChat: boolean;
+  ticketCategories: TicketCategory[];
+  bookmarks: Bookmark[];
+}
+
 export interface WidgetConfig {
   widgetId: string;
   name: string;
@@ -11,6 +32,7 @@ export interface WidgetConfig {
   channelName: string;
   allowedMessageLength: number;
   maxMessagesPerSession: number;
+  homeView?: HomeViewConfig;
 }
 
 export interface InitOptions {
