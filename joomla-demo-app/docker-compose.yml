@@ -1,0 +1,68 @@
+version: '3.8'
+
+services:
+  joomla:
+    image: joomla:5-apache
+    container_name: joomla-demo
+    restart: unless-stopped
+    ports:
+      - "8080:80"
+    environment:
+      JOOMLA_DB_HOST: db
+      JOOMLA_DB_USER: joomla
+      JOOMLA_DB_PASSWORD: joomla_password
+      JOOMLA_DB_NAME: joomla
+    volumes:
+      - joomla_data:/var/www/html
+      # Mount plugin for easy access
+      - ../joomla-plugin/dist:/var/www/html/tmp/ragwidget-plugin:ro
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - joomla-net
+
+  db:
+    image: mariadb:10.11
+    container_name: joomla-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: root_password
+      MYSQL_DATABASE: joomla
+      MYSQL_USER: joomla
+      MYSQL_PASSWORD: joomla_password
+    volumes:
+      - db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - joomla-net
+
+  # Optional: phpMyAdmin for database management
+  phpmyadmin:
+    image: phpmyadmin:latest
+    container_name: joomla-phpmyadmin
+    restart: unless-stopped
+    ports:
+      - "8081:80"
+    environment:
+      PMA_HOST: db
+      PMA_USER: joomla
+      PMA_PASSWORD: joomla_password
+    depends_on:
+      - db
+    networks:
+      - joomla-net
+    profiles:
+      - tools
+
+volumes:
+  joomla_data:
+  db_data:
+
+networks:
+  joomla-net:
+    driver: bridge
