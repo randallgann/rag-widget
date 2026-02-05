@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useChatWidget } from '../hooks/useChatWidget';
 import { useViewNavigation } from '../hooks/useViewNavigation';
 import { ChatBubble } from './ChatBubble';
@@ -61,6 +61,14 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     navigateToChat,
     navigateToHome,
   } = useViewNavigation(initialView);
+
+  // Update view when config loads - fixes race condition where config isn't
+  // available on first render but homeView.enabled is true
+  useEffect(() => {
+    if (mergedConfig?.homeView?.enabled && currentView === 'chat') {
+      navigateToHome();
+    }
+  }, [mergedConfig?.homeView?.enabled]);
 
   const handleToggle = () => {
     setIsOpen(prev => !prev);
