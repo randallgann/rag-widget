@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useLocation } from 'react-router-dom';
 import { UserProfileResponse } from '../../types/api';
 import { Heading } from '../../components/heading';
 import { Text, Strong } from '../../components/text';
@@ -79,6 +80,7 @@ interface WidgetsPageProps {
 }
 
 const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: initialUser }) => {
+  const location = useLocation();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -102,6 +104,15 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [formShowPoweredBy, setFormShowPoweredBy] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [createMode, setCreateMode] = useState<'widget-centric' | 'channel-based'>('widget-centric');
+
+  // Auto-open create modal when navigated with ?create=true
+  useEffect(() => {
+    const params = new URLSearchParams(location.search);
+    if (params.get('create') === 'true') {
+      resetForm();
+      setShowCreateModal(true);
+    }
+  }, [location.search]);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {

@@ -683,7 +683,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         <div>
           <div className="mb-4 flex items-center justify-between">
             <Heading level={3} className="font-medium">Your Widgets</Heading>
-            <Button href="/widgets/new" color="blue">
+            <Button href="/widgets?create=true" color="blue">
               <PlusIcon className="w-5 h-5 mr-2" />
               New Widget
             </Button>
@@ -725,7 +725,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
               <CodeBracketIcon className="mx-auto h-12 w-12 text-zinc-400" />
               <Heading level={4} className="mt-2 font-medium">No widgets yet</Heading>
               <Text color="subtle" className="mb-4">Create your first widget to embed on your website.</Text>
-              <Button href="/widgets/new" color="blue">
+              <Button href="/widgets?create=true" color="blue">
                 <PlusIcon className="w-5 h-5 mr-2" />
                 Create Your First Widget
               </Button>
