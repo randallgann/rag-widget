@@ -163,9 +163,10 @@ fi
 
 # Build frontend image
 if should_build "frontend"; then
-    if [ -d "/home/rgann/rag-widget-minikube-cluster/electric-landing-page-template" ]; then
+    FRONTEND_DIR="${FRONTEND_DIR:-/Users/rgann/source/llmexpert-platform/electric-landing-page-template}"
+    if [ -d "$FRONTEND_DIR" ]; then
       print_status "Building frontend image (tag: ${IMAGE_TAG})..."
-      docker build -t rag-widget-frontend:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template/Dockerfile /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template >/dev/null 2>&1
+      docker build -t rag-widget-frontend:${IMAGE_TAG} -f "$FRONTEND_DIR/Dockerfile" "$FRONTEND_DIR" >/dev/null 2>&1
       if [[ $? -eq 0 ]]; then
           print_success "frontend image built successfully (rag-widget-frontend:${IMAGE_TAG})"
       else
@@ -173,7 +174,7 @@ if should_build "frontend"; then
           exit 1
       fi
     else
-      print_warning "Frontend directory not found at /home/rgann/rag-widget-minikube-cluster/electric-landing-page-template"
+      print_warning "Frontend directory not found at $FRONTEND_DIR"
       print_warning "Skipping frontend image build"
     fi
 fi
@@ -192,9 +193,10 @@ fi
 
 # Build chat-copilot-webapi image
 if should_build "chat-copilot"; then
-    if [ -d "/home/rgann/rag-widget-minikube-cluster/chat-copilot" ]; then
+    CHAT_COPILOT_DIR="${CHAT_COPILOT_DIR:-/Users/rgann/source/llmexpert-platform/chat-copilot}"
+    if [ -d "$CHAT_COPILOT_DIR" ]; then
       print_status "Building chat-copilot-webapi image (tag: ${IMAGE_TAG})..."
-      docker build -t chat-copilot-webapi:${IMAGE_TAG} -f /home/rgann/rag-widget-minikube-cluster/chat-copilot/docker/webapi/Dockerfile /home/rgann/rag-widget-minikube-cluster/chat-copilot >/dev/null 2>&1
+      docker build -t chat-copilot-webapi:${IMAGE_TAG} -f "$CHAT_COPILOT_DIR/docker/webapi/Dockerfile" "$CHAT_COPILOT_DIR" >/dev/null 2>&1
       if [[ $? -eq 0 ]]; then
           print_success "chat-copilot-webapi image built successfully (chat-copilot-webapi:${IMAGE_TAG})"
       else
@@ -202,14 +204,15 @@ if should_build "chat-copilot"; then
           exit 1
       fi
     else
-      print_warning "Chat-copilot directory not found at /home/rgann/rag-widget-minikube-cluster/chat-copilot"
+      print_warning "Chat-copilot directory not found at $CHAT_COPILOT_DIR"
       print_warning "Skipping chat-copilot-webapi image build"
     fi
 fi
 
 # Build youtube-video-transcriptor image
 if should_build "transcriptor"; then
-    if [ -d "/home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor" ]; then
+    TRANSCRIPTOR_DIR="${TRANSCRIPTOR_DIR:-/Users/rgann/source/llmexpert-platform/youtube-video-transcriptor}"
+    if [ -d "$TRANSCRIPTOR_DIR" ]; then
       # Transcriptor uses 'optimized' as base, append custom tag if not 'latest'
       if [[ "$IMAGE_TAG" == "latest" ]]; then
           TRANSCRIPTOR_TAG="optimized"
@@ -217,10 +220,10 @@ if should_build "transcriptor"; then
           TRANSCRIPTOR_TAG="${IMAGE_TAG}"
       fi
       print_status "Building youtube-video-transcriptor image (tag: ${TRANSCRIPTOR_TAG})..."
-      cd /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor
+      cd "$TRANSCRIPTOR_DIR"
       docker build -t youtube-video-transcriptor:${TRANSCRIPTOR_TAG} -f Dockerfile.optimized . >/dev/null 2>&1
       build_result=$?
-      cd /home/rgann/rag-widget-minikube-cluster/rag-widget  # Return to main directory
+      cd - > /dev/null  # Return to previous directory
       if [[ $build_result -eq 0 ]]; then
           print_success "youtube-video-transcriptor image built successfully (youtube-video-transcriptor:${TRANSCRIPTOR_TAG})"
       else
@@ -228,7 +231,7 @@ if should_build "transcriptor"; then
           exit 1
       fi
     else
-      print_warning "YouTube Video Transcriptor directory not found at /home/rgann/rag-widget-minikube-cluster/youtube-video-transcriptor"
+      print_warning "YouTube Video Transcriptor directory not found at $TRANSCRIPTOR_DIR"
       print_warning "Skipping youtube-video-transcriptor image build"
     fi
 fi

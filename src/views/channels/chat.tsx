@@ -1367,13 +1367,13 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           {error && (
             <div className={`mb-2 p-3 rounded-lg text-center ${
               error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
-                ? 'bg-amber-50 border border-amber-200'
-                : 'bg-red-50 border border-red-200'
+                ? 'bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800'
+                : 'bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800'
             }`}>
               <div className={`text-sm ${
                 error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
-                  ? 'text-amber-700'
-                  : 'text-red-700'
+                  ? 'text-amber-700 dark:text-amber-400'
+                  : 'text-red-700 dark:text-red-400'
               }`}>
                 {error}
               </div>
@@ -1389,8 +1389,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                 onClick={() => setError(null)}
                 className={`ml-4 text-sm ${
                   error.toLowerCase().includes('model') || error.toLowerCase().includes('api keys')
-                    ? 'text-amber-500 hover:text-amber-700'
-                    : 'text-red-500 hover:text-red-700'
+                    ? 'text-amber-500 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-300'
+                    : 'text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300'
                 }`}
               >
                 Dismiss
@@ -1400,8 +1400,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           
           {/* Token error message */}
           {tokenError && (
-            <div className="mb-2 p-3 bg-red-50 border border-red-200 rounded-lg text-center">
-              <div className="text-red-700 font-medium mb-2">{tokenError}</div>
+            <div className="mb-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-center">
+              <div className="text-red-700 dark:text-red-400 font-medium mb-2">{tokenError}</div>
               <a
                 href="/settings/billing"
                 className="text-red-600 hover:text-red-800 underline text-sm"

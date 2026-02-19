@@ -161,7 +161,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
       <div className="flex items-center justify-center h-screen">
         <div className="text-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-2 text-gray-600">Loading...</p>
+          <p className="mt-2 text-gray-600 dark:text-gray-400">Loading...</p>
         </div>
       </div>
     );
@@ -170,7 +170,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   if (!user) {
     return (
       <div className="flex items-center justify-center h-screen">
-        <div className="text-center text-red-600">
+        <div className="text-center text-red-600 dark:text-red-400">
           <p>Failed to load user data. Please refresh the page.</p>
         </div>
       </div>
@@ -181,7 +181,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
     return (
       <div className="flex items-center justify-center h-screen">
         <div className="text-center">
-          <p className="text-gray-600">Widget not found</p>
+          <p className="text-gray-600 dark:text-gray-400">Widget not found</p>
           <Button className="mt-4" onClick={() => history.push('/widgets')}>
             Back to Widgets
           </Button>
@@ -196,7 +196,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
         <div className="flex items-center gap-4 mb-6">
           <button
             onClick={() => history.push('/widgets')}
-            className="p-2 hover:bg-gray-100 rounded-lg"
+            className="p-2 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded-lg"
           >
             <ArrowLeftIcon className="h-5 w-5 text-gray-500" />
           </button>
@@ -221,20 +221,20 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
 
         {/* Error display */}
         {error && (
-          <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg">
-            <Text className="text-red-700">{error}</Text>
+          <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+            <Text className="text-red-700 dark:text-red-400">{error}</Text>
           </div>
         )}
 
         {/* Tabs */}
-        <div className="border-b border-gray-200 mb-6">
+        <div className="border-b border-gray-200 dark:border-zinc-700 mb-6">
           <nav className="flex gap-6">
             <button
               onClick={() => setActiveTab('content')}
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'content'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <DocumentDuplicateIcon className="h-4 w-4" />
@@ -245,7 +245,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'chat'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <ChatBubbleLeftRightIcon className="h-4 w-4" />
@@ -256,7 +256,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'history'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <ClockIcon className="h-4 w-4" />
@@ -267,7 +267,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'guardrails'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <ShieldCheckIcon className="h-4 w-4" />
@@ -278,7 +278,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'settings'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <CogIcon className="h-4 w-4" />
@@ -289,7 +289,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'embed'
                   ? 'border-blue-600 text-blue-600'
-                  : 'border-transparent text-gray-500 hover:text-gray-700 hover:border-gray-300'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
               }`}
             >
               <CodeBracketIcon className="h-4 w-4" />
@@ -336,12 +336,12 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
           )}
 
           {activeTab === 'settings' && (
-            <div className="bg-white rounded-lg border border-gray-200 p-6">
+            <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 p-6">
               <Heading level={3} className="mb-4">Widget Settings</Heading>
               <div className="space-y-4">
                 <div>
                   <Text className="font-medium">Name</Text>
-                  <Text className="text-gray-600">{widget.name}</Text>
+                  <Text className="text-gray-600 dark:text-zinc-400">{widget.name}</Text>
                 </div>
                 {widget.slug && (
                   <div>
@@ -351,21 +351,21 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 )}
                 <div>
                   <Text className="font-medium">Greeting</Text>
-                  <Text className="text-gray-600">{widget.config?.greeting || 'Default greeting'}</Text>
+                  <Text className="text-gray-600 dark:text-zinc-400">{widget.config?.greeting || 'Default greeting'}</Text>
                 </div>
                 <div>
                   <Text className="font-medium">Placeholder</Text>
-                  <Text className="text-gray-600">{widget.config?.placeholder || 'Default placeholder'}</Text>
+                  <Text className="text-gray-600 dark:text-zinc-400">{widget.config?.placeholder || 'Default placeholder'}</Text>
                 </div>
                 <div className="flex items-center gap-4">
                   <div>
                     <Text className="font-medium">Primary Color</Text>
                     <div className="flex items-center gap-2 mt-1">
                       <div
-                        className="w-6 h-6 rounded border border-gray-300"
+                        className="w-6 h-6 rounded border border-gray-300 dark:border-zinc-600"
                         style={{ backgroundColor: widget.branding?.primaryColor || '#3B82F6' }}
                       />
-                      <Text className="text-gray-600">{widget.branding?.primaryColor || '#3B82F6'}</Text>
+                      <Text className="text-gray-600 dark:text-zinc-400">{widget.branding?.primaryColor || '#3B82F6'}</Text>
                     </div>
                   </div>
                   <div>
@@ -375,7 +375,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 </div>
                 <div>
                   <Text className="font-medium">Show Powered By</Text>
-                  <Text className="text-gray-600">{widget.showPoweredBy ? 'Yes' : 'No'}</Text>
+                  <Text className="text-gray-600 dark:text-zinc-400">{widget.showPoweredBy ? 'Yes' : 'No'}</Text>
                 </div>
                 {widget.qdrantCollectionName && (
                   <div>
@@ -386,9 +386,9 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               </div>
 
               {/* AI Model Selection */}
-              <div className="mt-6 pt-6 border-t border-gray-200">
+              <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
                 <Heading level={3} className="mb-2">AI Model Configuration</Heading>
-                <Text className="text-gray-500 text-sm mb-4">
+                <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
                   Choose which AI model powers this widget's chat responses.
                 </Text>
                 <ModelSelector
@@ -400,9 +400,9 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               </div>
 
               {/* System Description Settings */}
-              <div className="mt-6 pt-6 border-t border-gray-200">
+              <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
                 <Heading level={3} className="mb-2">System Description</Heading>
-                <Text className="text-gray-500 text-sm mb-4">
+                <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
                   Configure how the AI assistant behaves and responds in this widget's chat.
                 </Text>
                 <SystemDescriptionSettings
@@ -414,9 +414,9 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               </div>
 
               {/* USP Settings */}
-              <div className="mt-6 pt-6 border-t border-gray-200">
+              <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
                 <Heading level={3} className="mb-2">AI-Generated USP</Heading>
-                <Text className="text-gray-500 text-sm mb-4">
+                <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
                   Generate a unique selling point that appears in the chat greeting.
                 </Text>
                 <USPSettings
@@ -426,9 +426,9 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               </div>
 
               {/* Home View Settings */}
-              <div className="mt-6 pt-6 border-t border-gray-200">
+              <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
                 <Heading level={3} className="mb-2">Home View (Help Center)</Heading>
-                <Text className="text-gray-500 text-sm mb-4">
+                <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
                   Configure a help center landing page that shows before the chat interface.
                 </Text>
                 <HomeViewSettings
@@ -447,12 +447,12 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
           )}
 
           {activeTab === 'embed' && (
-            <div className="bg-white rounded-lg border border-gray-200 p-6">
+            <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 p-6">
               <Heading level={3} className="mb-4">Embed Code</Heading>
 
               {embedCode?.apiKeys?.length === 0 && (
-                <div className="mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
-                  <Text className="text-yellow-700">
+                <div className="mb-4 p-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+                  <Text className="text-yellow-700 dark:text-yellow-400">
                     No API keys found. Create an API key for this widget to enable public access.
                   </Text>
                 </div>
@@ -492,7 +492,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                       <Text className="font-medium mb-2">React / npm</Text>
                       <div className="mb-2">
                         <div className="flex items-center justify-between mb-1">
-                          <Text className="text-sm text-gray-500">Install package:</Text>
+                          <Text className="text-sm text-gray-500 dark:text-gray-400">Install package:</Text>
                           <button
                             onClick={() => copyToClipboard(embedCode.embedCode.npmInstall, 'npm')}
                             className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800"
@@ -507,7 +507,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                       {embedCode.embedCode.react && (
                         <div>
                           <div className="flex items-center justify-between mb-1">
-                            <Text className="text-sm text-gray-500">Component usage:</Text>
+                            <Text className="text-sm text-gray-500 dark:text-gray-400">Component usage:</Text>
                             <button
                               onClick={() => copyToClipboard(embedCode.embedCode.react, 'react')}
                               className="flex items-center gap-1 text-xs text-blue-600 hover:text-blue-800"
@@ -525,7 +525,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 </div>
               ) : (
                 <div className="text-center py-8">
-                  <Text className="text-gray-500">
+                  <Text className="text-gray-500 dark:text-gray-400">
                     Unable to load embed code. Please try refreshing the page.
                   </Text>
                 </div>

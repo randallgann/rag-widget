@@ -164,9 +164,9 @@ export const ContentList: React.FC<ContentListProps> = ({
 
   if (filteredContent.length === 0) {
     return (
-      <div className="text-center p-8 bg-gray-50 rounded-lg border-2 border-dashed border-gray-300">
+      <div className="text-center p-8 bg-gray-50 dark:bg-zinc-800 rounded-lg border-2 border-dashed border-gray-300 dark:border-zinc-600">
         <DocumentTextIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
-        <Text className="text-gray-500 font-medium">No content added yet</Text>
+        <Text className="text-gray-500 dark:text-gray-400 font-medium">No content added yet</Text>
         <Text className="text-gray-400 text-sm mt-1">
           Add YouTube videos, documents, or URLs to build your widget's knowledge base.
         </Text>
@@ -175,7 +175,7 @@ export const ContentList: React.FC<ContentListProps> = ({
   }
 
   return (
-    <div className="bg-white rounded-lg border border-gray-200 overflow-hidden">
+    <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 overflow-hidden">
       <Table>
         <TableHead>
           <TableRow>
@@ -193,7 +193,7 @@ export const ContentList: React.FC<ContentListProps> = ({
               <TableCell>
                 <div className="flex items-center gap-2">
                   {getSourceTypeIcon(item.sourceType)}
-                  <span className="text-xs text-gray-500 capitalize">{item.sourceType}</span>
+                  <span className="text-xs text-gray-500 dark:text-gray-400 capitalize">{item.sourceType}</span>
                 </div>
               </TableCell>
               <TableCell className="max-w-xs">
@@ -201,7 +201,7 @@ export const ContentList: React.FC<ContentListProps> = ({
                   <Strong className="block truncate" title={item.title}>
                     {item.title}
                   </Strong>
-                  <span className="text-xs text-gray-500 truncate block">
+                  <span className="text-xs text-gray-500 dark:text-gray-400 truncate block">
                     {getSourceDetail(item.sourceType, item.metadata)}
                   </span>
                 </div>
@@ -214,7 +214,7 @@ export const ContentList: React.FC<ContentListProps> = ({
                       : item.processingStatus}
                   </Badge>
                   {item.processingStatus === 'processing' && item.processingStage && (
-                    <span className="text-xs text-gray-500">
+                    <span className="text-xs text-gray-500 dark:text-gray-400">
                       {item.processingStage} ({item.processingProgress}%)
                     </span>
                   )}
@@ -238,7 +238,7 @@ export const ContentList: React.FC<ContentListProps> = ({
                 </Text>
               </TableCell>
               <TableCell>
-                <Text className="text-sm text-gray-600">
+                <Text className="text-sm text-gray-600 dark:text-zinc-400">
                   {formatDate(item.createdAt)}
                 </Text>
               </TableCell>
@@ -247,7 +247,7 @@ export const ContentList: React.FC<ContentListProps> = ({
                   {item.processingStatus === 'failed' && (
                     <button
                       onClick={() => onRetry(item.id)}
-                      className="p-1 hover:bg-gray-100 rounded"
+                      className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                       title="Retry processing"
                     >
                       <ArrowPathIcon className="h-4 w-4 text-blue-500" />
@@ -255,7 +255,7 @@ export const ContentList: React.FC<ContentListProps> = ({
                   )}
                   <button
                     onClick={() => onDelete(item.id)}
-                    className="p-1 hover:bg-gray-100 rounded"
+                    className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                     title="Delete content"
                     disabled={item.processingStatus === 'processing'}
                   >

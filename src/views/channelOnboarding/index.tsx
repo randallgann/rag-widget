@@ -962,7 +962,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
               </div>
               
               <div className="space-y-4">
-                <Button color="blue" className="w-full justify-center" onClick={() => window.location.href = '/widgets/new'}>
+                <Button color="blue" className="w-full justify-center" onClick={() => window.location.href = '/widgets?create=true'}>
                   <PlusIcon className="mr-2 h-5 w-5" />
                   Create Widget Now
                 </Button>

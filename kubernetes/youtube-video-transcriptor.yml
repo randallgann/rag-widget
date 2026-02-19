@@ -206,16 +206,8 @@ spec:
       # Graceful shutdown
       terminationGracePeriodSeconds: 300
       
-      # Node selection for cost optimization
-      nodeSelector:
-        kubernetes.io/arch: amd64
-      
-      # Tolerations for preemptible nodes
-      tolerations:
-      - key: "cloud.google.com/gke-preemptible"
-        operator: "Equal"
-        value: "true"
-        effect: "NoSchedule"
+      # Node selection - removed amd64 selector and GKE tolerations for local dev
+      # Re-add for SIT/production: kubernetes.io/arch: amd64 + gke-preemptible toleration
 
 ---
 apiVersion: v1

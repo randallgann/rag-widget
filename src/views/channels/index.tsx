@@ -245,11 +245,11 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
 
       {/* Success Message */}
       {successMessage && (
-        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
-          <Text className="text-green-800">{successMessage}</Text>
-          <button 
+        <div className="mb-4 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg flex items-center justify-between">
+          <Text className="text-green-800 dark:text-green-400">{successMessage}</Text>
+          <button
             onClick={() => setSuccessMessage(null)}
-            className="text-green-600 hover:text-green-800"
+            className="text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-300"
           >
             ×
           </button>
@@ -258,11 +258,11 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
 
       {/* Error Message */}
       {errorMessage && (
-        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between">
-          <Text className="text-red-800">{errorMessage}</Text>
-          <button 
+        <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center justify-between">
+          <Text className="text-red-800 dark:text-red-400">{errorMessage}</Text>
+          <button
             onClick={() => setErrorMessage(null)}
-            className="text-red-600 hover:text-red-800"
+            className="text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
           >
             ×
           </button>

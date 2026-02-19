@@ -674,10 +674,10 @@ const App: React.FC = () => {
     };
 
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50">
-        <div className="max-w-md w-full px-6 py-8 bg-white shadow-md rounded-lg">
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950">
+        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg">
           <h1 className="text-3xl font-bold text-center mb-6">llmexpert.io</h1>
-          <p className="text-gray-600 text-center mb-8">
+          <p className="text-gray-600 dark:text-zinc-400 text-center mb-8">
             A SaaS service that enables YouTube content creators to add an AI-powered Q&A widget to their websites.
           </p>
           <div className="flex justify-center">

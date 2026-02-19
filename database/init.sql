@@ -3,7 +3,7 @@
 -- Create extensions
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 CREATE EXTENSION IF NOT EXISTS "pg_trgm";
-CREATE EXTENSION IF NOT EXISTS "vector";
+-- pgvector not needed - Qdrant handles vector storage
 
 -- ENUM types (need to be created before tables that use them)
 DROP TYPE IF EXISTS user_role_enum CASCADE;

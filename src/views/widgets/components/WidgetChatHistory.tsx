@@ -197,15 +197,15 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
     return (
       <div className="flex items-center justify-center py-12">
         <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600"></div>
-        <span className="ml-2 text-gray-600">Loading chat history...</span>
+        <span className="ml-2 text-gray-600 dark:text-gray-400">Loading chat history...</span>
       </div>
     );
   }
 
   if (error) {
     return (
-      <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-        <Text className="text-red-700">{error}</Text>
+      <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+        <Text className="text-red-700 dark:text-red-400">{error}</Text>
         <Button className="mt-2" onClick={fetchSessions}>
           Retry
         </Button>
@@ -219,11 +219,11 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
       <div className="flex items-center justify-between">
         <Heading level={3}>Chat History</Heading>
         <div className="flex items-center gap-2">
-          <Text className="text-sm text-gray-500">Filter by:</Text>
+          <Text className="text-sm text-gray-500 dark:text-gray-400">Filter by:</Text>
           <select
             value={originFilter}
             onChange={(e) => setOriginFilter(e.target.value)}
-            className="text-sm border border-gray-300 rounded-md px-3 py-1.5 focus:ring-blue-500 focus:border-blue-500"
+            className="text-sm border border-gray-300 dark:border-zinc-600 dark:bg-zinc-800 dark:text-white rounded-md px-3 py-1.5 focus:ring-blue-500 focus:border-blue-500"
           >
             <option value="all">All Sources</option>
             <option value="embed">Embedded Widget</option>
@@ -236,10 +236,10 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
 
       {/* Sessions list */}
       {sessions.length === 0 ? (
-        <div className="text-center py-12 bg-gray-50 rounded-lg border border-gray-200">
+        <div className="text-center py-12 bg-gray-50 dark:bg-zinc-800 rounded-lg border border-gray-200 dark:border-zinc-700">
           <ChatBubbleLeftRightIcon className="h-12 w-12 text-gray-400 mx-auto mb-3" />
-          <Text className="text-gray-600">No chat sessions found</Text>
-          <Text className="text-gray-500 text-sm mt-1">
+          <Text className="text-gray-600 dark:text-zinc-400">No chat sessions found</Text>
+          <Text className="text-gray-500 dark:text-gray-400 text-sm mt-1">
             Chat sessions will appear here when users interact with your widget
           </Text>
         </div>
@@ -248,11 +248,11 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
           {sessions.map(session => (
             <div
               key={session.id}
-              className="bg-white border border-gray-200 rounded-lg overflow-hidden"
+              className="bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-700 rounded-lg overflow-hidden"
             >
               {/* Session header */}
               <div
-                className="flex items-center justify-between p-4 cursor-pointer hover:bg-gray-50"
+                className="flex items-center justify-between p-4 cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800"
                 onClick={() => toggleSession(session.id)}
               >
                 <div className="flex items-center gap-3 flex-1 min-w-0">
@@ -271,7 +271,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
 
                   <div className="min-w-0 flex-1">
                     <Strong className="block truncate">{session.title}</Strong>
-                    <div className="flex items-center gap-3 text-sm text-gray-500">
+                    <div className="flex items-center gap-3 text-sm text-gray-500 dark:text-gray-400">
                       <span className="flex items-center gap-1">
                         <ClockIcon className="h-3 w-3" />
                         {formatDate(session.createdAt)}
@@ -305,11 +305,11 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
 
               {/* Expanded messages */}
               {expandedSession === session.id && (
-                <div className="border-t border-gray-200 bg-gray-50 p-4">
+                <div className="border-t border-gray-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800 p-4">
                   {loadingMessages === session.id ? (
                     <div className="flex items-center justify-center py-4">
                       <div className="animate-spin rounded-full h-5 w-5 border-b-2 border-blue-600"></div>
-                      <span className="ml-2 text-sm text-gray-600">Loading messages...</span>
+                      <span className="ml-2 text-sm text-gray-600 dark:text-gray-400">Loading messages...</span>
                     </div>
                   ) : sessionMessages[session.id]?.length > 0 ? (
                     <div className="space-y-3 max-h-96 overflow-y-auto">
@@ -318,17 +318,17 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
                           key={message.id}
                           className={`p-3 rounded-lg ${
                             message.authorRole === 'user'
-                              ? 'bg-blue-100 ml-8'
+                              ? 'bg-blue-100 dark:bg-blue-900/30 ml-8'
                               : message.authorRole === 'assistant'
-                              ? 'bg-white border border-gray-200 mr-8'
-                              : 'bg-gray-200 text-center text-sm'
+                              ? 'bg-white dark:bg-zinc-900 border border-gray-200 dark:border-zinc-700 mr-8'
+                              : 'bg-gray-200 dark:bg-zinc-700 text-center text-sm'
                           }`}
                         >
                           <div className="flex items-center gap-2 mb-1">
                             <Badge color={message.authorRole === 'user' ? 'blue' : 'green'}>
                               {message.authorRole === 'user' ? 'User' : 'Assistant'}
                             </Badge>
-                            <span className="text-xs text-gray-500">
+                            <span className="text-xs text-gray-500 dark:text-gray-400">
                               {formatDate(message.timestamp)}
                             </span>
                           </div>
@@ -340,7 +340,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
                     </div>
                   ) : (
                     <div className="text-center py-4">
-                      <Text className="text-gray-500 text-sm">No messages in this session</Text>
+                      <Text className="text-gray-500 dark:text-gray-400 text-sm">No messages in this session</Text>
                     </div>
                   )}
                 </div>
@@ -352,7 +352,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
 
       {/* Summary stats */}
       {sessions.length > 0 && (
-        <div className="flex items-center gap-4 text-sm text-gray-500 pt-4 border-t border-gray-200">
+        <div className="flex items-center gap-4 text-sm text-gray-500 dark:text-gray-400 pt-4 border-t border-gray-200 dark:border-zinc-700">
           <span>Total: {sessions.length} sessions</span>
           <span>|</span>
           <span>Active: {sessions.filter(s => s.isActive).length}</span>

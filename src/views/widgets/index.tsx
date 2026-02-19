@@ -381,7 +381,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       <div className="flex items-center justify-center h-screen">
         <div className="text-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-2 text-gray-600">Loading...</p>
+          <p className="mt-2 text-gray-600 dark:text-gray-400">Loading...</p>
         </div>
       </div>
     );
@@ -390,7 +390,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   if (!user) {
     return (
       <div className="flex items-center justify-center h-screen">
-        <div className="text-center text-red-600">
+        <div className="text-center text-red-600 dark:text-red-400">
           <ExclamationTriangleIcon className="h-8 w-8 mx-auto mb-2" />
           <p>Failed to load user data. Please refresh the page.</p>
         </div>
@@ -413,18 +413,18 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       </div>
 
         {error && (
-          <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg">
-            <Text className="text-red-700">{error}</Text>
+          <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+            <Text className="text-red-700 dark:text-red-400">{error}</Text>
           </div>
         )}
 
         {/* Create Widget Modal */}
         {showCreateModal && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-lg p-6 max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
+            <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <Heading level={3}>Create Widget</Heading>
-                <button onClick={() => setShowCreateModal(false)} className="p-1 hover:bg-gray-100 rounded">
+                <button onClick={() => setShowCreateModal(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded">
                   <XMarkIcon className="h-5 w-5" />
                 </button>
               </div>
@@ -432,19 +432,19 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
               <div className="space-y-4">
                 {/* Creation Mode Toggle */}
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Widget Type</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-2">Widget Type</label>
                   <div className="grid grid-cols-2 gap-2">
                     <button
                       type="button"
                       onClick={() => setCreateMode('widget-centric')}
                       className={`p-3 border rounded-lg text-left ${
                         createMode === 'widget-centric'
-                          ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
-                          : 'border-gray-300 hover:border-gray-400'
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
+                          : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
                       }`}
                     >
                       <Strong className="block text-sm">Standalone Widget</Strong>
-                      <Text className="text-xs text-gray-500">
+                      <Text className="text-xs text-gray-500 dark:text-gray-400">
                         Add content directly to this widget
                       </Text>
                     </button>
@@ -453,12 +453,12 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       onClick={() => setCreateMode('channel-based')}
                       className={`p-3 border rounded-lg text-left ${
                         createMode === 'channel-based'
-                          ? 'border-blue-500 bg-blue-50 ring-2 ring-blue-200'
-                          : 'border-gray-300 hover:border-gray-400'
+                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
+                          : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
                       }`}
                     >
                       <Strong className="block text-sm">Channel-based</Strong>
-                      <Text className="text-xs text-gray-500">
+                      <Text className="text-xs text-gray-500 dark:text-gray-400">
                         Connect to an existing channel
                       </Text>
                     </button>
@@ -466,7 +466,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Name</label>
                   <Input
                     value={formName}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormName(e.target.value)}
@@ -477,11 +477,11 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 {/* Only show channel selection in channel-based mode */}
                 {createMode === 'channel-based' && (
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Channel</label>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Channel</label>
                     <select
                       value={formChannelId}
                       onChange={(e) => setFormChannelId(e.target.value)}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
+                      className="w-full rounded-lg border border-gray-300 dark:border-zinc-600 dark:bg-zinc-800 dark:text-white px-3 py-2"
                     >
                       <option value="">Select a channel...</option>
                       {channels.map(channel => (
@@ -489,7 +489,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       ))}
                     </select>
                     {channels.length === 0 && (
-                      <Text className="text-sm text-gray-500 mt-1">
+                      <Text className="text-sm text-gray-500 dark:text-gray-400 mt-1">
                         No channels found. Create a channel first.
                       </Text>
                     )}
@@ -497,7 +497,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 )}
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Greeting Message</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Greeting Message</label>
                   <Input
                     value={formGreeting}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormGreeting(e.target.value)}
@@ -506,7 +506,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Input Placeholder</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Input Placeholder</label>
                   <Input
                     value={formPlaceholder}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormPlaceholder(e.target.value)}
@@ -516,13 +516,13 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Primary Color</label>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Primary Color</label>
                     <div className="flex items-center gap-2">
                       <input
                         type="color"
                         value={formPrimaryColor}
                         onChange={(e) => setFormPrimaryColor(e.target.value)}
-                        className="h-10 w-16 rounded border border-gray-300 cursor-pointer"
+                        className="h-10 w-16 rounded border border-gray-300 dark:border-zinc-600 cursor-pointer"
                       />
                       <Input
                         value={formPrimaryColor}
@@ -532,11 +532,11 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     </div>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Position</label>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Position</label>
                     <select
                       value={formPosition}
                       onChange={(e) => setFormPosition(e.target.value as any)}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
+                      className="w-full rounded-lg border border-gray-300 dark:border-zinc-600 dark:bg-zinc-800 dark:text-white px-3 py-2"
                     >
                       <option value="bottom-right">Bottom Right</option>
                       <option value="bottom-left">Bottom Left</option>
@@ -554,7 +554,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     onChange={(e) => setFormShowPoweredBy(e.target.checked)}
                     className="rounded border-gray-300"
                   />
-                  <label htmlFor="showPoweredBy" className="text-sm text-gray-700">
+                  <label htmlFor="showPoweredBy" className="text-sm text-gray-700 dark:text-zinc-300">
                     Show "Powered by RAG Widget" footer
                   </label>
                 </div>
@@ -576,17 +576,17 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
         {/* Edit Widget Modal */}
         {showEditModal && selectedWidget && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-lg p-6 max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
+            <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-lg w-full mx-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <Heading level={3}>Edit Widget</Heading>
-                <button onClick={() => setShowEditModal(false)} className="p-1 hover:bg-gray-100 rounded">
+                <button onClick={() => setShowEditModal(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded">
                   <XMarkIcon className="h-5 w-5" />
                 </button>
               </div>
 
               <div className="space-y-4">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Name</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Name</label>
                   <Input
                     value={formName}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormName(e.target.value)}
@@ -594,7 +594,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Greeting Message</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Greeting Message</label>
                   <Input
                     value={formGreeting}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormGreeting(e.target.value)}
@@ -603,7 +603,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-1">Input Placeholder</label>
+                  <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Input Placeholder</label>
                   <Input
                     value={formPlaceholder}
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setFormPlaceholder(e.target.value)}
@@ -613,13 +613,13 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
                 <div className="grid grid-cols-2 gap-4">
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Primary Color</label>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Primary Color</label>
                     <div className="flex items-center gap-2">
                       <input
                         type="color"
                         value={formPrimaryColor}
                         onChange={(e) => setFormPrimaryColor(e.target.value)}
-                        className="h-10 w-16 rounded border border-gray-300 cursor-pointer"
+                        className="h-10 w-16 rounded border border-gray-300 dark:border-zinc-600 cursor-pointer"
                       />
                       <Input
                         value={formPrimaryColor}
@@ -629,11 +629,11 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     </div>
                   </div>
                   <div>
-                    <label className="block text-sm font-medium text-gray-700 mb-1">Position</label>
+                    <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Position</label>
                     <select
                       value={formPosition}
                       onChange={(e) => setFormPosition(e.target.value as any)}
-                      className="w-full rounded-lg border border-gray-300 px-3 py-2"
+                      className="w-full rounded-lg border border-gray-300 dark:border-zinc-600 dark:bg-zinc-800 dark:text-white px-3 py-2"
                     >
                       <option value="bottom-right">Bottom Right</option>
                       <option value="bottom-left">Bottom Left</option>
@@ -651,7 +651,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     onChange={(e) => setFormShowPoweredBy(e.target.checked)}
                     className="rounded border-gray-300"
                   />
-                  <label htmlFor="editShowPoweredBy" className="text-sm text-gray-700">
+                  <label htmlFor="editShowPoweredBy" className="text-sm text-gray-700 dark:text-zinc-300">
                     Show "Powered by RAG Widget" footer
                   </label>
                 </div>
@@ -670,32 +670,32 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
         {/* Embed Code Modal */}
         {showEmbedModal && embedCode && (
           <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-            <div className="bg-white rounded-lg p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
+            <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-2xl w-full mx-4 max-h-[90vh] overflow-y-auto">
               <div className="flex items-center justify-between mb-4">
                 <Heading level={3}>Embed {embedCode.widgetName}</Heading>
-                <button onClick={() => setShowEmbedModal(false)} className="p-1 hover:bg-gray-100 rounded">
+                <button onClick={() => setShowEmbedModal(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded">
                   <XMarkIcon className="h-5 w-5" />
                 </button>
               </div>
 
               {embedCode.apiKeys.length === 0 && (
-                <div className="mb-4 p-4 bg-yellow-50 border border-yellow-200 rounded-lg">
-                  <Text className="text-yellow-700">
+                <div className="mb-4 p-4 bg-yellow-50 dark:bg-yellow-900/20 border border-yellow-200 dark:border-yellow-800 rounded-lg">
+                  <Text className="text-yellow-700 dark:text-yellow-400">
                     <Strong>No API keys found.</Strong> Create an API key for this widget to enable public access.
                   </Text>
                 </div>
               )}
 
               <div className="mb-4">
-                <div className="flex border-b border-gray-200">
+                <div className="flex border-b border-gray-200 dark:border-zinc-700">
                   <button
-                    className={`px-4 py-2 text-sm font-medium ${activeEmbedTab === 'script' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:text-gray-700'}`}
+                    className={`px-4 py-2 text-sm font-medium ${activeEmbedTab === 'script' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300'}`}
                     onClick={() => setActiveEmbedTab('script')}
                   >
                     Script Tag
                   </button>
                   <button
-                    className={`px-4 py-2 text-sm font-medium ${activeEmbedTab === 'react' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 hover:text-gray-700'}`}
+                    className={`px-4 py-2 text-sm font-medium ${activeEmbedTab === 'react' ? 'text-blue-600 border-b-2 border-blue-600' : 'text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300'}`}
                     onClick={() => setActiveEmbedTab('react')}
                   >
                     React/npm
@@ -794,7 +794,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
         )}
 
         {/* Widgets Table */}
-        <div className="bg-white rounded-lg border border-gray-200">
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700">
           {widgets.length === 0 ? (
             <div className="p-8 text-center">
               <ChatBubbleLeftRightIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
@@ -821,7 +821,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                   <TableRow key={widget.id}>
                     <TableCell>
                       <Strong>{widget.name}</Strong>
-                      <div className="text-xs text-gray-500 font-mono">
+                      <div className="text-xs text-gray-500 dark:text-gray-400 font-mono">
                         {widget.slug || widget.id.substring(0, 8) + '...'}
                       </div>
                     </TableCell>
@@ -853,28 +853,28 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       <div className="flex items-center gap-1">
                         <a
                           href={`/widgets/${widget.id}`}
-                          className="p-1 hover:bg-gray-100 rounded"
+                          className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                           title="Manage widget content"
                         >
                           <GlobeAltIcon className="h-4 w-4 text-green-500" />
                         </a>
                         <button
                           onClick={() => openEmbedModal(widget)}
-                          className="p-1 hover:bg-gray-100 rounded"
+                          className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                           title="Get embed code"
                         >
                           <CodeBracketIcon className="h-4 w-4 text-blue-500" />
                         </button>
                         <button
                           onClick={() => openEditModal(widget)}
-                          className="p-1 hover:bg-gray-100 rounded"
+                          className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                           title="Edit widget"
                         >
                           <PaintBrushIcon className="h-4 w-4 text-gray-500" />
                         </button>
                         <button
                           onClick={() => handleDeleteWidget(widget.id)}
-                          className="p-1 hover:bg-gray-100 rounded"
+                          className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
                           title="Delete widget"
                         >
                           <TrashIcon className="h-4 w-4 text-red-500" />

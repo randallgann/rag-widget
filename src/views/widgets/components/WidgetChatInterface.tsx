@@ -996,11 +996,11 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
         {/* Error message */}
         {error && (
-          <div className="mb-2 p-3 bg-red-50 border border-red-200 rounded-lg text-center">
-            <div className="text-sm text-red-700">{error}</div>
+          <div className="mb-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-center">
+            <div className="text-sm text-red-700 dark:text-red-400">{error}</div>
             <button
               onClick={() => setError(null)}
-              className="ml-4 text-sm text-red-500 hover:text-red-700"
+              className="ml-4 text-sm text-red-500 hover:text-red-700 dark:text-red-400 dark:hover:text-red-300"
             >
               Dismiss
             </button>
@@ -1009,8 +1009,8 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
         {/* Token error */}
         {tokenError && (
-          <div className="mb-2 p-3 bg-red-50 border border-red-200 rounded-lg text-center">
-            <div className="text-red-700 font-medium mb-2">{tokenError}</div>
+          <div className="mb-2 p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg text-center">
+            <div className="text-red-700 dark:text-red-400 font-medium mb-2">{tokenError}</div>
             <a
               href="/settings/billing"
               className="text-red-600 hover:text-red-800 underline text-sm"

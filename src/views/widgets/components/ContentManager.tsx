@@ -242,7 +242,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
           <DocumentDuplicateIcon className="h-6 w-6 text-blue-600" />
           <div>
             <Heading level={3}>Content Sources</Heading>
-            <Text className="text-gray-500 text-sm">
+            <Text className="text-gray-500 dark:text-gray-400 text-sm">
               Manage the knowledge base content for your widget.
             </Text>
           </div>
@@ -256,27 +256,27 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
       {/* Stats */}
       {stats && stats.total > 0 && (
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
-          <div className="bg-gray-50 rounded-lg p-4 text-center">
-            <div className="text-2xl font-bold text-gray-900">{stats.total}</div>
-            <div className="text-xs text-gray-500">Total Sources</div>
+          <div className="bg-gray-50 dark:bg-zinc-800 rounded-lg p-4 text-center">
+            <div className="text-2xl font-bold text-gray-900 dark:text-white">{stats.total}</div>
+            <div className="text-xs text-gray-500 dark:text-gray-400">Total Sources</div>
           </div>
-          <div className="bg-red-50 rounded-lg p-4 text-center cursor-pointer hover:bg-red-100" onClick={() => setFilterType(filterType === 'youtube' ? 'all' : 'youtube')}>
+          <div className="bg-red-50 dark:bg-red-900/20 rounded-lg p-4 text-center cursor-pointer hover:bg-red-100 dark:hover:bg-red-900/30" onClick={() => setFilterType(filterType === 'youtube' ? 'all' : 'youtube')}>
             <div className="text-2xl font-bold text-red-600">{stats.byType.youtube}</div>
-            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+            <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center justify-center gap-1">
               <VideoCameraIcon className="h-3 w-3" />
               YouTube
             </div>
           </div>
-          <div className="bg-blue-50 rounded-lg p-4 text-center cursor-pointer hover:bg-blue-100" onClick={() => setFilterType(filterType === 'upload' ? 'all' : 'upload')}>
+          <div className="bg-blue-50 dark:bg-blue-900/20 rounded-lg p-4 text-center cursor-pointer hover:bg-blue-100 dark:hover:bg-blue-900/30" onClick={() => setFilterType(filterType === 'upload' ? 'all' : 'upload')}>
             <div className="text-2xl font-bold text-blue-600">{stats.byType.upload}</div>
-            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+            <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center justify-center gap-1">
               <DocumentTextIcon className="h-3 w-3" />
               Documents
             </div>
           </div>
-          <div className="bg-green-50 rounded-lg p-4 text-center cursor-pointer hover:bg-green-100" onClick={() => setFilterType(filterType === 'url' ? 'all' : 'url')}>
+          <div className="bg-green-50 dark:bg-green-900/20 rounded-lg p-4 text-center cursor-pointer hover:bg-green-100 dark:hover:bg-green-900/30" onClick={() => setFilterType(filterType === 'url' ? 'all' : 'url')}>
             <div className="text-2xl font-bold text-green-600">{stats.byType.url}</div>
-            <div className="text-xs text-gray-500 flex items-center justify-center gap-1">
+            <div className="text-xs text-gray-500 dark:text-gray-400 flex items-center justify-center gap-1">
               <GlobeAltIcon className="h-3 w-3" />
               URLs
             </div>
@@ -286,9 +286,9 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
 
       {/* Processing status alert */}
       {stats && (stats.byStatus.pending > 0 || stats.byStatus.processing > 0) && (
-        <div className="p-3 bg-blue-50 border border-blue-200 rounded-lg flex items-center gap-3">
+        <div className="p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg flex items-center gap-3">
           <div className="animate-spin rounded-full h-4 w-4 border-b-2 border-blue-600"></div>
-          <Text className="text-blue-700 text-sm">
+          <Text className="text-blue-700 dark:text-blue-400 text-sm">
             {stats.byStatus.processing} processing, {stats.byStatus.pending} pending
           </Text>
         </div>
@@ -298,7 +298,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
       {filterType !== 'all' && (
         <div className="flex items-center gap-2">
           <FunnelIcon className="h-4 w-4 text-gray-400" />
-          <Text className="text-sm text-gray-600">
+          <Text className="text-sm text-gray-600 dark:text-zinc-400">
             Filtering by: <Badge color="blue">{filterType}</Badge>
           </Text>
           <button
@@ -312,8 +312,8 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
 
       {/* Error display */}
       {error && (
-        <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-          <Text className="text-red-700">{error}</Text>
+        <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+          <Text className="text-red-700 dark:text-red-400">{error}</Text>
         </div>
       )}
 

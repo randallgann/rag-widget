@@ -516,11 +516,11 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
 
       {/* Success Message */}
       {successMessage && (
-        <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center justify-between">
-          <Text className="text-green-800">{successMessage}</Text>
-          <button 
+        <div className="mb-4 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg flex items-center justify-between">
+          <Text className="text-green-800 dark:text-green-400">{successMessage}</Text>
+          <button
             onClick={() => setSuccessMessage(null)}
-            className="text-green-600 hover:text-green-800"
+            className="text-green-600 hover:text-green-800 dark:text-green-400 dark:hover:text-green-300"
           >
             ×
           </button>
@@ -529,11 +529,11 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
 
       {/* Error Message */}
       {errorMessage && (
-        <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center justify-between">
-          <Text className="text-red-800">{errorMessage}</Text>
-          <button 
+        <div className="mb-4 p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg flex items-center justify-between">
+          <Text className="text-red-800 dark:text-red-400">{errorMessage}</Text>
+          <button
             onClick={() => setErrorMessage(null)}
-            className="text-red-600 hover:text-red-800"
+            className="text-red-600 hover:text-red-800 dark:text-red-400 dark:hover:text-red-300"
           >
             ×
           </button>
@@ -696,8 +696,8 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
                   <div className="mb-3 flex items-center justify-between">
                     <Heading level={4} className="font-medium">{widget.name}</Heading>
                     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                      widget.status === 'active' ? 'bg-green-100 text-green-800' : 
-                      widget.status === 'draft' ? 'bg-yellow-100 text-yellow-800' : 'bg-gray-100 text-gray-800'
+                      widget.status === 'active' ? 'bg-green-100 text-green-800 dark:bg-green-900/30 dark:text-green-400' :
+                      widget.status === 'draft' ? 'bg-yellow-100 text-yellow-800 dark:bg-yellow-900/30 dark:text-yellow-400' : 'bg-gray-100 text-gray-800 dark:bg-zinc-800 dark:text-gray-400'
                     }`}>
                       {widget.status}
                     </span>
