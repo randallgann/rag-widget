@@ -80,6 +80,9 @@ google-cloud-sdk/
 google-cloud-cli-*.tar.gz
 .worktrees
 
+# Runtime state files
+scripts/sit/.sit-pause-state
+
 # Terraform
 **/.terraform/
 *.tfstate
