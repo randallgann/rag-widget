@@ -1,0 +1,42 @@
+# GCP ConfigMap for Production environment
+# Uses -prod suffixed Pub/Sub topics and Storage buckets (isolated from dev)
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gcp-config
+data:
+  # Core GCP settings
+  GCP_PROJECT_ID: "rag-widget"
+  GCP_PUBSUB_TOPIC: "video-processing-requests-prod"
+  GCP_STORAGE_BUCKET: "rag-widget-prod-transcriptions"
+
+  # Transcription service configuration
+  TRANSCRIPTION_PUBSUB_TOPIC: "video-processing-requests-prod"
+  TRANSCRIPTION_PROGRESS_TOPIC: "video-processing-progress-prod"
+  TRANSCRIPTION_RESULTS_TOPIC: "video-processing-results-prod"
+
+  # Subscriptions
+  TRANSCRIPTION_SUBSCRIPTION: "video-processing-requests-prod-sub"
+  TRANSCRIPTION_PROGRESS_SUBSCRIPTION: "video-processing-progress-prod-sub"
+  TRANSCRIPTION_RESULTS_SUBSCRIPTION: "video-processing-results-prod-sub"
+
+  TRANSCRIPTION_OUTPUT_BUCKET: "rag-widget-prod-transcriptions"
+  TRANSCRIPTION_TEMP_BUCKET: "rag-widget-prod-audio-chunks"
+
+  # Document Upload Processing configuration
+  UPLOAD_PROCESSING_TOPIC: "upload-processing-requests-prod"
+  UPLOAD_PROCESSING_SUBSCRIPTION: "upload-processing-requests-prod-sub"
+  GCS_UPLOAD_BUCKET: "rag-widget-prod-uploads"
+
+  # URL Content Crawling configuration
+  URL_PROCESSING_TOPIC: "url-processing-requests-prod"
+  URL_PROCESSING_SUBSCRIPTION: "url-processing-requests-prod-sub"
+
+  # Processing configuration (production settings)
+  MAX_CONCURRENT_JOBS: "5"
+  PROCESSING_TIMEOUT: "3600"
+  TEMP_CLEANUP_INTERVAL: "300"
+
+  # Model configuration
+  DEFAULT_MODEL_TYPE: "openai"
+  USE_WAV_FORMAT: "true"
