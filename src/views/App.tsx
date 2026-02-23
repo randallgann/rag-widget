@@ -905,22 +905,6 @@ const App: React.FC = () => {
                       );
                     }} />
 
-                    {/* API Keys Management */}
-                    <Route exact path="/api-keys" render={(props) => {
-                      const ApiKeysPage = React.lazy(() => import('./apiKeys'));
-                      return (
-                        <ErrorBoundary fallbackMessage="Failed to load API keys">
-                          <React.Suspense fallback={<TableSkeleton rows={4} columns={4} />}>
-                            <ApiKeysPage
-                              {...props}
-                              authenticatedFetch={authenticatedFetch}
-                              user={authState.user}
-                            />
-                          </React.Suspense>
-                        </ErrorBoundary>
-                      );
-                    }} />
-
                     {/* User AI Provider API Keys Management */}
                     <Route exact path="/user-api-keys" render={(props) => {
                       const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));

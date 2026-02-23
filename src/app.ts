@@ -337,7 +337,7 @@ app.use('/api/v1/widget', publicWidgetRoutes);
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/api-keys', '/api-keys/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/settings', '/settings/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 
