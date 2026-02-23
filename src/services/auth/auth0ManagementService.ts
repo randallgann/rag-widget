@@ -43,7 +43,7 @@ class Auth0ManagementService {
    *
    * @param auth0UserId  e.g. "auth0|abc123"
    */
-  async getRoleFromAppMetadata(auth0UserId: string): Promise<'admin' | 'user'> {
+  async getRoleFromAppMetadata(auth0UserId: string): Promise<'admin' | 'user' | null> {
     try {
       const mgmt = this.getClient();
       const user = await (mgmt as any).getUser({ id: auth0UserId });
@@ -58,15 +58,15 @@ class Auth0ManagementService {
 
       return 'user';
     } catch (error: any) {
-      // Non-blocking: if Management API is not configured or call fails, default to 'user'
+      // Non-blocking: return null so caller knows to skip the DB update
       if (error.message?.includes('not configured')) {
-        logger.warn('Auth0 Management API not configured — skipping role sync, defaulting to user');
+        logger.warn('Auth0 Management API not configured — skipping role sync');
       } else {
-        logger.warn('Failed to read app_metadata.role from Auth0 — defaulting to user', {
+        logger.warn('Failed to read app_metadata.role from Auth0 — skipping role sync', {
           error: error.message,
         });
       }
-      return 'user';
+      return null;
     }
   }
 }
