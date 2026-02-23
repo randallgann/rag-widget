@@ -7,6 +7,7 @@ import { generateCodeVerifier, generateCodeChallenge, extractPayloadAttributes }
 import { getSessionForUser, updateUserSession, storeUserRefreshToken } from '../../services/sessionService';
 import { userService } from '../../services/userService';
 import { userActivityService } from '../../services/userActivityService';
+import { auth0ManagementService } from '../../services/auth/auth0ManagementService';
 import { createLogger } from '../../utils/logger';
 
 const logger = createLogger('AUTH');
@@ -43,14 +44,14 @@ export const initiateLogin = (req: Request, res: Response) => {
   // Generate PKCE code verifier and challenge
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = generateCodeChallenge(codeVerifier);
-  
+
   // Store the code verifier in session to use during callback
   req.session!.codeVerifier = codeVerifier;
-  
+
   // Generate state parameter to prevent CSRF attacks
   const state = crypto.randomBytes(16).toString('hex');
   req.session!.authState = state;
-  
+
   // Construct Auth0 authorization URL with PKCE parameters
   const authUrl = `https://${config.auth.auth0.domain}/authorize?` +
     `response_type=code&` +
@@ -61,9 +62,21 @@ export const initiateLogin = (req: Request, res: Response) => {
     `scope=openid%20profile%20email%20offline_access&` + // Include offline_access for refresh tokens
     `audience=https://${config.auth.auth0.audience}&` +
     `state=${state}`;
-  
-  // Redirect user to Auth0 login
-  res.redirect(authUrl);
+
+  // Ensure session is persisted to the store before redirecting.
+  // Without this, the async write to PostgreSQL may not complete before
+  // Auth0 redirects back to the callback, causing a "Invalid state" error.
+  req.session.save((err) => {
+    if (err) {
+      logger.error('Failed to save session before login redirect', { error: err });
+    }
+    logger.debug('Login session saved, redirecting to Auth0', {
+      sessionID: req.sessionID?.substring(0, 8),
+      hasCodeVerifier: !!req.session?.codeVerifier,
+      hasAuthState: !!req.session?.authState
+    });
+    res.redirect(authUrl);
+  });
 };
 
 /**
@@ -73,10 +86,10 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
   try {
     logger.info('Auth0 callback received');
     const { code, state } = req.query;
-    
+
     // Log session details for debugging
-    logger.debug('Session details', { 
-      sessionID: req.sessionID?.substring(0, 6) || 'none',
+    logger.debug('Callback session details', {
+      sessionID: req.sessionID?.substring(0, 8) || 'none',
       hasAuthState: !!req.session?.authState,
       hasCodeVerifier: !!req.session?.codeVerifier
     });
@@ -152,9 +165,10 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       logger.debug('Setting refresh_token cookie');
       
       // Critical: Ensure cookie settings are correct for browser compatibility
+      const isDeployed = process.env.NODE_ENV !== 'development';
       const cookieOptions = {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: isDeployed,
         sameSite: 'lax',
         path: '/',
         maxAge: 30 * 24 * 60 * 60 * 1000
@@ -192,6 +206,23 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
     try {
       const user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
       logger.info(`User created/updated in database: ${userEmail}`);
+
+      // Sync role from Auth0 app_metadata on every login
+      // Non-blocking: if Management API is unavailable, retain existing DB role
+      try {
+        const roleFromAuth0 = await auth0ManagementService.getRoleFromAppMetadata(userId);
+        if (roleFromAuth0) {
+          await userService.updateUser(user.id, { role: roleFromAuth0 as any });
+          logger.debug('Role synced from Auth0 app_metadata', {
+            userId: user.id.substring(0, 6) + '...',
+            role: roleFromAuth0,
+          });
+        }
+      } catch (roleSyncError) {
+        logger.warn('Role sync from Auth0 failed (non-blocking), user retains current role', {
+          error: roleSyncError,
+        });
+      }
 
       // Log the login activity
       try {
@@ -369,9 +400,10 @@ export const refreshToken = async (req: Request, res: Response, next: NextFuncti
     // With refresh token rotation enabled, Auth0 will always return a new refresh token
     // Always update the refresh token cookie with the new value
     if (tokenResponse.refresh_token) {
+      const isDeployed = process.env.NODE_ENV !== 'development';
       res.cookie('refresh_token', tokenResponse.refresh_token, {
         httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
+        secure: isDeployed,
         // Use 'lax' instead of 'strict' to support browsers with strict privacy controls
         sameSite: 'lax',
         maxAge: 30 * 24 * 60 * 60 * 1000 // 30 days (matching Auth0 absolute expiration)

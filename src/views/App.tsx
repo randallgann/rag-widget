@@ -776,6 +776,9 @@ const App: React.FC = () => {
                 return <Redirect to="/" />;
               }
 
+              // Derive admin status for route guards
+              const isAdmin = authState.user?.role === 'admin';
+
               // Render authenticated routes within DashboardLayout
               return (
                 <DashboardLayout user={authState.user} onLogout={handleLogout}>
@@ -790,6 +793,7 @@ const App: React.FC = () => {
                     )} />
 
                     <Route exact path="/channels" render={() => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelsPage = React.lazy(() => import('./channels'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channels">
@@ -800,9 +804,13 @@ const App: React.FC = () => {
                       );
                     }} />
 
-                    <Route path="/channels/new" component={AddChannelButton} />
+                    <Route path="/channels/new" render={() => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
+                      return <AddChannelButton />;
+                    }} />
 
                     <Route exact path="/channels/:channelId" render={(props) => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channel details">
@@ -818,6 +826,7 @@ const App: React.FC = () => {
                     }} />
 
                     <Route path="/channels/:channelId/chat" render={(props) => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelChat = React.lazy(() => import('./channels/chat'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load chat">
@@ -865,6 +874,7 @@ const App: React.FC = () => {
 
                     {/* Upload & Library Routes */}
                     <Route exact path="/upload" render={(props) => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const UploadPage = React.lazy(() => import('./upload'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load upload page">
@@ -880,6 +890,7 @@ const App: React.FC = () => {
                     }} />
 
                     <Route exact path="/library" render={(props) => {
+                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const LibraryPage = React.lazy(() => import('./library'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load library">

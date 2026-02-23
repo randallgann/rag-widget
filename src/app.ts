@@ -102,9 +102,19 @@ const app: Application = express();
 // Always use port 3001 unless explicitly set via PORT env variable
 const PORT = parseInt(process.env.PORT || '3001', 10);
 
+// Determine if running in a deployed (non-development) environment
+const isDeployed = process.env.NODE_ENV !== 'development';
+
+// Trust reverse proxy (nginx ingress) so Express correctly reads
+// X-Forwarded-Proto/For headers. Required for secure session cookies
+// behind TLS-terminating proxies.
+if (isDeployed) {
+  app.set('trust proxy', 1);
+}
+
 // Session configuration - extract domain from callback URL for cookie domain
 const getSessionCookieDomain = (): string | undefined => {
-  if (process.env.NODE_ENV !== 'production') {
+  if (!isDeployed) {
     return undefined; // No domain restriction in development
   }
   
@@ -130,7 +140,7 @@ const sessionConfig: session.SessionOptions = {
   resave: false,
   saveUninitialized: false,
   cookie: {
-    secure: process.env.NODE_ENV === 'production',
+    secure: isDeployed,
     httpOnly: true,
     maxAge: 24 * 60 * 60 * 1000, // 24 hours
     sameSite: 'lax',
@@ -138,7 +148,7 @@ const sessionConfig: session.SessionOptions = {
     domain: getSessionCookieDomain()
   },
   name: 'rag-widget.sid',
-  proxy: process.env.NODE_ENV === 'production' // Trust proxy in production
+  proxy: isDeployed // Trust proxy in deployed environments (SIT, production, etc.)
 };
 
 // Log session configuration for debugging
@@ -149,6 +159,21 @@ logger.info('Session configuration', {
   trustProxy: sessionConfig.proxy,
   sessionName: sessionConfig.name,
   storeType: sessionStore.constructor.name
+});
+
+// Clear stale domainless session cookies that conflict with domain-scoped ones.
+// When the session cookie domain configuration changed (e.g., from no domain to
+// Domain=sit.llmexpert.io), browsers may retain both cookies and send duplicates.
+// Express picks the first (stale) one, causing auth failures.
+app.use((req: Request, res: Response, next: NextFunction) => {
+  const cookies = req.headers.cookie || '';
+  const matches = cookies.match(/rag-widget\.sid/g);
+  if (matches && matches.length > 1) {
+    logger.info('Clearing duplicate session cookies', { count: matches.length });
+    // Expire the domainless cookie; the session middleware will set the correct domain-scoped one
+    res.clearCookie('rag-widget.sid', { path: '/' });
+  }
+  next();
 });
 
 // Middleware

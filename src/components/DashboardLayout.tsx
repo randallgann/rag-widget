@@ -1,5 +1,6 @@
 import React from 'react';
 import { useLocation } from 'react-router-dom';
+import { useRole } from '../views/hooks/useRole';
 import { SidebarLayout } from './sidebar-layout';
 import {
   Sidebar,
@@ -23,24 +24,21 @@ import {
 import {
   VideoCameraIcon,
   CloudArrowUpIcon,
-  // FolderIcon, // Unused while Library is hidden
+  FolderIcon,
   KeyIcon,
-  LockClosedIcon,
   UserCircleIcon,
   ArrowRightStartOnRectangleIcon,
   ChevronUpIcon,
 } from '@heroicons/react/16/solid';
 
 // Navigation configuration - single source of truth
+// adminOnly: true items are hidden for normal users
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
-  { href: '/api-keys', label: 'Widget API Keys', icon: LockClosedIcon },
-  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
-  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon },
-  // Library hidden: unclear value proposition, overlaps with Upload/YouTube sections
-  // Route still works at /library for direct access. See todos/034-pending-p3-library-section-decision.md
-  // { href: '/library', label: 'Library', icon: FolderIcon },
+  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true },
+  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true },
+  { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
   { href: '/settings/billing', label: 'Billing', icon: TicketIcon },
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },
@@ -48,11 +46,11 @@ const navigationItems = [
 
 // Footer items hidden until we have actual content for Support and Changelog
 // See todos/033-pending-p3-sidebar-support-changelog-decision.md for future plans
-const footerItems: typeof navigationItems = [];
+const footerItems: Array<typeof navigationItems[0]> = [];
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
-  user: { name?: string; email?: string; picture?: string | null } | null;
+  user: { name?: string; email?: string; picture?: string | null; role?: 'admin' | 'user' } | null;
   navbar?: React.ReactNode;
   onLogout: () => void;
 }
@@ -87,6 +85,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   onLogout
 }) => {
   const location = useLocation();
+  const { isAdmin } = useRole(user);
+  const visibleItems = navigationItems.filter(item => !item.adminOnly || isAdmin);
 
   // Automatically determine active item based on current route
   const isActive = (href: string, exact?: boolean) => {
@@ -109,7 +109,7 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 
           <SidebarBody>
             <SidebarSection>
-              {navigationItems.map((item) => (
+              {visibleItems.map((item) => (
                 <SidebarItem
                   key={item.href}
                   href={item.href}

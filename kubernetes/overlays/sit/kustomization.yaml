@@ -123,6 +123,16 @@ patches:
               secretKeyRef:
                 name: auth0-secret
                 key: AUTH0_AUDIENCE
+          - name: AUTH0_MANAGEMENT_CLIENT_ID
+            valueFrom:
+              secretKeyRef:
+                name: auth0-management-secret
+                key: AUTH0_MANAGEMENT_CLIENT_ID
+          - name: AUTH0_MANAGEMENT_CLIENT_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: auth0-management-secret
+                key: AUTH0_MANAGEMENT_CLIENT_SECRET
           - name: SESSION_KEY
             valueFrom:
               secretKeyRef:
