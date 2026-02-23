@@ -7,6 +7,7 @@ import { generateCodeVerifier, generateCodeChallenge, extractPayloadAttributes }
 import { getSessionForUser, updateUserSession, storeUserRefreshToken } from '../../services/sessionService';
 import { userService } from '../../services/userService';
 import { userActivityService } from '../../services/userActivityService';
+import { auth0ManagementService } from '../../services/auth/auth0ManagementService';
 import { createLogger } from '../../utils/logger';
 
 const logger = createLogger('AUTH');
@@ -192,6 +193,21 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
     try {
       const user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
       logger.info(`User created/updated in database: ${userEmail}`);
+
+      // Sync role from Auth0 app_metadata on every login
+      // Non-blocking: failure defaults to 'user' and logs a warning
+      try {
+        const roleFromAuth0 = await auth0ManagementService.getRoleFromAppMetadata(userId);
+        await userService.updateUser(user.id, { role: roleFromAuth0 as any });
+        logger.debug('Role synced from Auth0 app_metadata', {
+          userId: user.id.substring(0, 6) + '...',
+          role: roleFromAuth0,
+        });
+      } catch (roleSyncError) {
+        logger.warn('Role sync from Auth0 failed (non-blocking), user retains current role', {
+          error: roleSyncError,
+        });
+      }
 
       // Log the login activity
       try {

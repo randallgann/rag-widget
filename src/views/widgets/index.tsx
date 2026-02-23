@@ -104,6 +104,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [formShowPoweredBy, setFormShowPoweredBy] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [createMode, setCreateMode] = useState<'widget-centric' | 'channel-based'>('widget-centric');
+  const isAdmin = user?.role === 'admin';
 
   // Auto-open create modal when navigated with ?create=true
   useEffect(() => {
@@ -433,36 +434,47 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 {/* Creation Mode Toggle */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-2">Widget Type</label>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode('widget-centric')}
-                      className={`p-3 border rounded-lg text-left ${
-                        createMode === 'widget-centric'
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
-                          : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
-                      }`}
-                    >
-                      <Strong className="block text-sm">Standalone Widget</Strong>
-                      <Text className="text-xs text-gray-500 dark:text-gray-400">
-                        Add content directly to this widget
-                      </Text>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setCreateMode('channel-based')}
-                      className={`p-3 border rounded-lg text-left ${
-                        createMode === 'channel-based'
-                          ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
-                          : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
-                      }`}
-                    >
-                      <Strong className="block text-sm">Channel-based</Strong>
-                      <Text className="text-xs text-gray-500 dark:text-gray-400">
-                        Connect to an existing channel
-                      </Text>
-                    </button>
-                  </div>
+                  {isAdmin ? (
+                    <div className="grid grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setCreateMode('widget-centric')}
+                        className={`p-3 border rounded-lg text-left ${
+                          createMode === 'widget-centric'
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
+                            : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
+                        }`}
+                      >
+                        <Strong className="block text-sm">Standalone Widget</Strong>
+                        <Text className="text-xs text-gray-500 dark:text-gray-400">
+                          Add content directly to this widget
+                        </Text>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCreateMode('channel-based')}
+                        className={`p-3 border rounded-lg text-left ${
+                          createMode === 'channel-based'
+                            ? 'border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800'
+                            : 'border-gray-300 dark:border-zinc-600 hover:border-gray-400 dark:hover:border-zinc-500'
+                        }`}
+                      >
+                        <Strong className="block text-sm">Channel-based</Strong>
+                        <Text className="text-xs text-gray-500 dark:text-gray-400">
+                          Connect to an existing channel
+                        </Text>
+                      </button>
+                    </div>
+                  ) : (
+                    <div className="grid grid-cols-1 gap-2">
+                      <div className="p-3 border border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800 rounded-lg cursor-not-allowed opacity-75">
+                        <Strong className="block text-sm">Standalone Widget</Strong>
+                        <Text className="text-xs text-gray-500 dark:text-gray-400">
+                          Add content directly to this widget
+                        </Text>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 <div>
