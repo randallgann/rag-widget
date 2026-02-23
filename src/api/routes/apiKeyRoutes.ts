@@ -65,3 +65,10 @@ widgetApiKeyRoutes.get('/', validateAuth0Token, requireAuth, getWidgetApiKeys);
  * @access  Private
  */
 widgetApiKeyRoutes.post('/', validateAuth0Token, requireAuth, createApiKey);
+
+/**
+ * @route   DELETE /api/widgets/:widgetId/api-keys/:id
+ * @desc    Delete an API key for a specific widget
+ * @access  Private
+ */
+widgetApiKeyRoutes.delete('/:id', validateAuth0Token, requireAuth, deleteApiKey);
