@@ -14,6 +14,7 @@ import { WidgetChatHistory } from './components/WidgetChatHistory';
 import { WidgetChatInterface } from './components/WidgetChatInterface';
 import { GuardrailSettings } from './components/GuardrailSettings';
 import { GuardrailAnalytics } from './components/GuardrailAnalytics';
+import WidgetApiKeys from './components/WidgetApiKeys';
 import {
   ArrowLeftIcon,
   Cog6ToothIcon as CogIcon,
@@ -23,7 +24,8 @@ import {
   CheckIcon,
   ChatBubbleLeftRightIcon,
   ClockIcon,
-  ShieldCheckIcon
+  ShieldCheckIcon,
+  KeyIcon
 } from '@heroicons/react/16/solid';
 
 interface WidgetData {
@@ -67,7 +69,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
-  const [activeTab, setActiveTab] = useState<'content' | 'chat' | 'history' | 'guardrails' | 'settings' | 'embed'>('content');
+  const [activeTab, setActiveTab] = useState<'content' | 'chat' | 'history' | 'guardrails' | 'apiKeys' | 'settings' | 'embed'>('content');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [embedCode, setEmbedCode] = useState<any>(null);
 
@@ -274,6 +276,17 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               Guardrails
             </button>
             <button
+              onClick={() => setActiveTab('apiKeys')}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                activeTab === 'apiKeys'
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
+              }`}
+            >
+              <KeyIcon className="h-4 w-4" />
+              API Keys
+            </button>
+            <button
               onClick={() => setActiveTab('settings')}
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'settings'
@@ -333,6 +346,13 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 authenticatedFetch={authenticatedFetch}
               />
             </div>
+          )}
+
+          {activeTab === 'apiKeys' && (
+            <WidgetApiKeys
+              widgetId={widgetId!}
+              authenticatedFetch={authenticatedFetch}
+            />
           )}
 
           {activeTab === 'settings' && (
