@@ -23,16 +23,22 @@ interface SubscriptionPlan {
   stripePriceId: string;
 }
 
+interface SubscriptionObject {
+  id: string;
+  status: string;
+  planName: string;
+  priceMonthly: number;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+}
+
 interface SubscriptionDetails {
   hasSubscription: boolean;
-  subscription: {
-    id: string;
-    status: string;
-    planName: string;
-    currentPeriodStart: string;
-    currentPeriodEnd: string;
-    cancelAtPeriodEnd: boolean;
-  } | null;
+  isNewUser: boolean;
+  source: 'stripe' | 'cache';
+  subscriptions: SubscriptionObject[] | null;
+  subscription: SubscriptionObject | null;
 }
 
 export default function BillingSettings({ authenticatedFetch, user: initialUser }: BillingSettingsProps) {
