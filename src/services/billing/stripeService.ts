@@ -143,6 +143,22 @@ export class StripeService {
   }
 
   /**
+   * List all subscriptions for a customer
+   */
+  async listSubscriptionsForCustomer(customerId: string): Promise<Stripe.Subscription[]> {
+    try {
+      const response = await this.stripe.subscriptions.list({
+        customer: customerId,
+        limit: 10,
+      });
+      return response.data;
+    } catch (error: any) {
+      logger.error('Error listing subscriptions for customer:', error);
+      throw error;
+    }
+  }
+
+  /**
    * Retrieve a subscription from Stripe
    */
   async retrieveSubscription(subscriptionId: string): Promise<Stripe.Subscription> {

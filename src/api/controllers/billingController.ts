@@ -589,6 +589,7 @@ export const getSubscriptionDetails = async (req: Request, res: Response, next: 
 
     const userRecord = await User.findByPk(user.id, {
       attributes: [
+        'stripeCustomerId',
         'subscriptionStatus',
         'subscriptionPlanId',
         'tokenBalance',
@@ -606,34 +607,132 @@ export const getSubscriptionDetails = async (req: Request, res: Response, next: 
       });
     }
 
-    // Get plan details if subscribed
-    let plan = null;
-    if (userRecord.subscriptionPlanId) {
-      const planRecord = await SubscriptionPlan.findByPk(userRecord.subscriptionPlanId);
-      if (planRecord) {
-        plan = {
-          id: planRecord.id,
-          name: planRecord.name,
-          description: planRecord.description,
-          priceMonthly: planRecord.priceCents / 100,
-          tokensIncluded: planRecord.tokensIncluded,
-          widgetsIncluded: planRecord.widgetsIncluded,
-          features: planRecord.features
-        };
-      }
+    // New user gate: no Stripe customer means no subscription history
+    if (!userRecord.stripeCustomerId) {
+      return res.status(200).json({
+        status: 'success',
+        data: {
+          hasSubscription: false,
+          isNewUser: true,
+          source: 'cache' as const,
+          subscriptions: null,
+          subscription: null
+        }
+      });
     }
 
-    return res.status(200).json({
-      status: 'success',
-      data: {
-        status: userRecord.subscriptionStatus,
-        plan,
-        tokenBalance: userRecord.tokenBalance,
-        trialTokensRemaining: userRecord.trialTokensRemaining,
-        currentPeriodEnd: userRecord.currentPeriodEnd,
-        cancelAtPeriodEnd: userRecord.cancelAtPeriodEnd
+    // Attempt real-time Stripe check
+    try {
+      const stripeSubscriptions = await stripeService.listSubscriptionsForCustomer(userRecord.stripeCustomerId);
+
+      const hasSubscription = stripeSubscriptions.some(
+        sub => sub.status === 'active' || sub.status === 'trialing'
+      );
+
+      // Build SubscriptionObject array from Stripe subscriptions
+      const subscriptions = await Promise.all(
+        stripeSubscriptions.map(async sub => {
+          // Look up plan name from DB if available, otherwise fall back to 'Unknown Plan'
+          let planName = 'Unknown Plan';
+          let priceMonthly = 0;
+
+          if (userRecord.subscriptionPlanId) {
+            const planRecord = await SubscriptionPlan.findByPk(userRecord.subscriptionPlanId);
+            if (planRecord) {
+              planName = planRecord.name;
+              priceMonthly = planRecord.priceCents / 100;
+            }
+          }
+
+          // Fall back to price unit_amount from Stripe if not found in DB
+          if (priceMonthly === 0 && sub.items.data[0]?.price?.unit_amount) {
+            priceMonthly = sub.items.data[0].price.unit_amount / 100;
+          }
+
+          // In Stripe API 2025-07-30.basil, period dates are on SubscriptionItem, not Subscription
+          const firstItem = sub.items.data[0];
+          const periodStart = firstItem?.current_period_start ?? sub.start_date;
+          const periodEnd = firstItem?.current_period_end ?? sub.billing_cycle_anchor;
+
+          return {
+            id: sub.id,
+            status: sub.status,
+            planName,
+            priceMonthly,
+            // CRITICAL: Stripe timestamps are Unix seconds — multiply by 1000 for JS milliseconds
+            currentPeriodStart: new Date(periodStart * 1000).toISOString(),
+            currentPeriodEnd: new Date(periodEnd * 1000).toISOString(),
+            cancelAtPeriodEnd: sub.cancel_at_period_end
+          };
+        })
+      );
+
+      // Convenience field: first active subscription, or first subscription if none active, or null
+      const subscription =
+        subscriptions.find((_, idx) => stripeSubscriptions[idx].status === 'active') ||
+        subscriptions[0] ||
+        null;
+
+      return res.status(200).json({
+        status: 'success',
+        data: {
+          hasSubscription,
+          isNewUser: false,
+          source: 'stripe' as const,
+          subscriptions: subscriptions.length > 0 ? subscriptions : null,
+          subscription
+        }
+      });
+    } catch (stripeError: any) {
+      // Stripe API unavailable — fall back to database values
+      logger.warn('Stripe API unavailable, falling back to database:', stripeError.message);
+
+      const hasSubscription = userRecord.subscriptionStatus === 'active';
+
+      let subscriptions = null;
+      let subscription = null;
+
+      if (hasSubscription) {
+        let planName = 'Unknown Plan';
+        let priceMonthly = 0;
+
+        if (userRecord.subscriptionPlanId) {
+          const planRecord = await SubscriptionPlan.findByPk(userRecord.subscriptionPlanId);
+          if (planRecord) {
+            planName = planRecord.name;
+            priceMonthly = planRecord.priceCents / 100;
+          }
+        }
+
+        const dbSubscription = {
+          id: userRecord.stripeCustomerId,
+          status: userRecord.subscriptionStatus,
+          planName,
+          priceMonthly,
+          currentPeriodStart: userRecord.currentPeriodStart
+            ? userRecord.currentPeriodStart.toISOString()
+            : new Date().toISOString(),
+          currentPeriodEnd: userRecord.currentPeriodEnd
+            ? userRecord.currentPeriodEnd.toISOString()
+            : new Date().toISOString(),
+          cancelAtPeriodEnd: userRecord.cancelAtPeriodEnd
+        };
+
+        subscriptions = [dbSubscription];
+        subscription = dbSubscription;
       }
-    });
+
+      return res.status(200).json({
+        status: 'success',
+        data: {
+          hasSubscription,
+          isNewUser: false,
+          source: 'cache' as const,
+          subscriptions,
+          subscription
+        }
+      });
+    }
   } catch (error: any) {
     logger.error('Error getting subscription details:', error);
     next(error);
