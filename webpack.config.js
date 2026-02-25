@@ -1,5 +1,6 @@
 const path = require('path');
 const webpack = require('webpack');
+const TerserPlugin = require('terser-webpack-plugin');
 
 // Default to production mode for all builds
 // This ensures CSP compatibility and smaller bundles
@@ -37,4 +38,16 @@ module.exports = {
     // Removed DefinePlugin - using config API for environment detection
   ],
   devtool: mode === 'production' ? 'source-map' : 'eval-source-map',
+  optimization: {
+    minimizer: [
+      new TerserPlugin({
+        terserOptions: {
+          compress: {
+            drop_console: false,
+            pure_funcs: ['console.log', 'console.debug', 'console.info'],
+          },
+        },
+      }),
+    ],
+  },
 };

@@ -7,6 +7,9 @@
  */
 
 import { TelemetryTimestamps, TelemetryIngestPayload } from '../../types/telemetry';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('TELEMETRY');
 
 interface TelemetryCollectorOptions {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -39,8 +42,8 @@ export class TelemetryCollector {
   constructor(options: TelemetryCollectorOptions) {
     this.authenticatedFetch = options.authenticatedFetch;
     this.logger = options.logger || {
-      debug: (message: string, data?: unknown) => console.log(`[TELEMETRY DEBUG] ${message}`, data || ''),
-      error: (message: string, data?: unknown) => console.error(`[TELEMETRY ERROR] ${message}`, data || '')
+      debug: (message: string, data?: unknown) => logger.debug(message, data),
+      error: (message: string, data?: unknown) => logger.error(message, data)
     };
   }
 
