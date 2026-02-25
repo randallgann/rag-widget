@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { createLogger } from '../../utils/logger';
 import { UserProfileResponse, ChannelResponse } from '@/types/api';
 import { ChannelOnboardingModal } from '@/views/channelOnboarding';
 import { Heading } from '@/components/heading';
@@ -14,6 +15,8 @@ import {
   TrashIcon,
   ArrowPathIcon
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('CHANNELS');
 
 interface ChannelsPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -50,18 +53,6 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
   const [refreshingChannelId, setRefreshingChannelId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
-
-  // Create a simple logger for the channels page
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[CHANNELS DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[CHANNELS ERROR] ${message}`, data || '');
-    }
-  };
 
   useEffect(() => {
     fetchChannels();

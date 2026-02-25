@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BrowserRouter as Router, Route, Redirect, Switch } from 'react-router-dom';
 import { UserProfileResponse } from '@/types/api';
+import { createLogger } from '../utils/logger';
 import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
 import { UploadProvider } from '../contexts/UploadContext';
@@ -20,22 +21,7 @@ interface AppConfig {
   showDebug: boolean;
 }
 
-// Create a simple logger that respects environment
-const logger = {
-  debug: (message: string, data?: any) => {
-    // Always log debug in development, will be controlled by config fetch
-    console.log(`[DEBUG] ${message}`, data || '');
-  },
-  info: (message: string, data?: any) => {
-    console.log(`[INFO] ${message}`, data || '');
-  },
-  warn: (message: string, data?: any) => {
-    console.warn(`[WARN] ${message}`, data || '');
-  },
-  error: (message: string, data?: any) => {
-    console.error(`[ERROR] ${message}`, data || '');
-  }
-};
+const logger = createLogger('APP');
 
 interface AuthState {
   isAuthenticated: boolean;
@@ -726,7 +712,7 @@ const App: React.FC = () => {
               clearTokenRefreshTimer();
               fetch('/api/auth/logout', { method: 'POST', credentials: 'include' })
                 .then(() => window.location.href = window.location.origin)
-                .catch(err => console.error('Logout failed:', err));
+                .catch(err => logger.error('Logout failed', err));
             }} 
             style={{ textDecoration: 'underline' }}
           >

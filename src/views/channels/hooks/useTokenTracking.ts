@@ -1,6 +1,7 @@
 import { useState, useRef, useCallback } from 'react';
 import { ActualTokenUsage } from '../../../types/tokenUsage';
 import { ChatVariable } from '../../../services/chat/types';
+import { createLogger, Logger } from '../../../utils/logger';
 
 /**
  * SignalR message structure for token usage extraction
@@ -13,10 +14,7 @@ interface TokenUsageMessage {
 
 interface UseTokenTrackingOptions {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
-  logger?: {
-    debug: (message: string, data?: unknown) => void;
-    error: (message: string, data?: unknown) => void;
-  };
+  logger?: Logger;
 }
 
 interface UseTokenTrackingReturn {
@@ -39,10 +37,7 @@ interface UseTokenTrackingReturn {
  */
 export function useTokenTracking({
   authenticatedFetch,
-  logger = {
-    debug: (message: string, data?: unknown) => console.log(`[TOKEN TRACKING DEBUG] ${message}`, data || ''),
-    error: (message: string, data?: unknown) => console.error(`[TOKEN TRACKING ERROR] ${message}`, data || '')
-  }
+  logger = createLogger('TOKEN_TRACKING')
 }: UseTokenTrackingOptions): UseTokenTrackingReturn {
   // Token estimation state
   const [estimatedTokens, setEstimatedTokens] = useState<number>(0);

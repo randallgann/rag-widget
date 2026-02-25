@@ -1,4 +1,5 @@
 import React, { SetStateAction, useState } from 'react';
+import { createLogger } from '../../utils/logger';
 import { Dialog, DialogBody, DialogDescription, DialogTitle } from '@/components/dialog';
 import { Button } from '@/components/button';
 import { Text } from '@/components/text';
@@ -14,6 +15,8 @@ import { PlusIcon } from '@heroicons/react/20/solid';
 import { CollectionSelector, Collection } from '@/components/collection-selector';
 import { CreateCollectionModal } from '@/components/create-collection-modal';
 // We'll use fetch to call our backend API instead of directly using the YouTube service
+
+const logger = createLogger('CHANNEL_ONBOARDING');
 
 // Step names for the wizard
 const STEPS = {
@@ -103,17 +106,6 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
     { id: '2', name: 'Cooking with Code', videoCount: 28, subscriberCount: '3.1K', imageUrl: '/api/placeholder/48/48' }
   ];
 
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[CHANNELS DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[CHANNELS ERROR] ${message}`, data || '');
-    }
-  };
-
   // Get an authentication token for the chat-copilot webapi
   const getAuthToken = async (): Promise<string> => {
     try {
@@ -162,7 +154,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
 
   const handleYouTubeAuth = () => {
     // In a real implementation, this would trigger the OAuth flow
-    console.log('Initializing YouTube OAuth...');
+    logger.debug('Initializing YouTube OAuth...');
     // Mock successful authentication
     setCurrentStep(STEPS.OWN_CHANNEL_SELECT);
   };
@@ -217,7 +209,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
       // Proceed to the next step
       setCurrentStep(STEPS.PUBLIC_CHANNEL_LEGAL);
     } catch (error) {
-      console.error('Error validating channel:', error);
+      logger.error('Error validating channel', error);
       setChannelError('Failed to validate the channel. Please check your input and try again.');
     }
   };
@@ -349,7 +341,7 @@ const ChannelOnboardingModal: React.FC<ChannelOnboardingModalProps> = ({
         onChannelCreated(createdChannel);
       }
     } catch (error) {
-      console.error('Error creating channel:', error);
+      logger.error('Error creating channel', error);
       
       // Update status to show error
       setProcessingStatus(prev => ({

@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { createLogger } from '../../utils/logger';
 import { UserProfileResponse, ChannelResponse, VideoResponse } from '../../types/api';
 import { StatusChangeEvent, useVideoProcessing } from '../../contexts/VideoProcessingContext';
 import { VideoProcessingStatus } from '../../components/video-processing-status';
@@ -24,6 +25,8 @@ import {
   ChevronRightIcon,
   SparklesIcon
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('CHANNEL_DETAIL');
 
 interface ChannelDetailPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -145,18 +148,6 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
   // console.warn('CHANNEL DETAIL: processingVideos from context:', processingVideos);
   // Force an alert to see if this code is running
   // alert(`Channel Detail loaded with ${Object.keys(processingVideos).length} videos in processing context`);
-
-  // Create a simple logger for the channel detail page
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[CHANNEL DETAIL DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[CHANNEL DETAIL ERROR] ${message}`, data || '');
-    }
-  };
 
   useEffect(() => {
     fetchChannelDetails();

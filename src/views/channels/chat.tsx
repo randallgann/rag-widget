@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { useParams, Link } from 'react-router-dom';
+import { createLogger } from '../../utils/logger';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { ChatSession, ApiChatMessage, SignalRMessageUpdate, ChatVariable } from '../../services/chat/types';
@@ -20,6 +21,8 @@ import {
   ChevronLeftIcon,
   PaperAirplaneIcon
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('CHAT');
 
 interface ChannelChatProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -117,20 +120,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   
   // Use SignalR context instead of managing connection directly
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
-
-  // Create a simple logger (defined before useTokenTracking so it can be passed)
-  const logger = {
-    debug: (message: string, data?: any) => {
-      // Always log debug - webpack production mode sets NODE_ENV at build time
-      console.log(`[CHAT DEBUG] ${message}`, data || '');
-    },
-    warn: (message: string, data?: any) => {
-      console.warn(`[CHAT WARN] ${message}`, data || '');
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[CHAT ERROR] ${message}`, data || '');
-    }
-  };
 
   // Token tracking hook - extracts all token-related logic
   const {
@@ -1254,12 +1243,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
             </div>
           ) : (
             <>
-              {/* Debug logging */}
-              {(() => {
-                console.log('[CHAT RENDER] Rendering messages:', messages.length, 'messages');
-                console.log('[CHAT RENDER] Message order:', messages.map(m => ({ id: m.id, sender: m.sender })));
-                return null;
-              })()}
               {messages.map((message) => (
                 <div 
                   key={message.id} 
