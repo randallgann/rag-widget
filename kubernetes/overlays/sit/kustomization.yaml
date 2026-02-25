@@ -33,7 +33,7 @@ images:
     newName: us-central1-docker.pkg.dev/rag-widget/sit-images/api-service
     newTag: latest
   - name: rag-widget-frontend
-    newName: us-central1-docker.pkg.dev/rag-widget/sit-images/frontend
+    newName: us-central1-docker.pkg.dev/rag-widget/sit-images/llmexpert-landing
     newTag: latest
   - name: rag-widget-postgres
     newName: postgres

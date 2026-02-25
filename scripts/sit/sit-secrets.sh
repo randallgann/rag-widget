@@ -49,6 +49,9 @@ REQUIRED_SECRETS=(
     "sit-stripe-secret-key:stripe-secret:STRIPE_SECRET_KEY"
     "sit-stripe-webhook-secret:stripe-secret:STRIPE_WEBHOOK_SECRET"
     "sit-stripe-publishable-key:stripe-secret:STRIPE_PUBLISHABLE_KEY"
+    "sit-stripe-price-starter-monthly:stripe-secret:STRIPE_PRICE_STARTER_MONTHLY"
+    "sit-stripe-price-pro-monthly:stripe-secret:STRIPE_PRICE_PRO_MONTHLY"
+    "sit-stripe-price-business-monthly:stripe-secret:STRIPE_PRICE_BUSINESS_MONTHLY"
 
     # API Keys
     "sit-youtube-api-key:api-keys-secret:YOUTUBE_API_KEY"
