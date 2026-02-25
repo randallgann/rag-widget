@@ -10,6 +10,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { createLogger } from '../../../utils/logger';
 import { Heading } from '../../../components/heading';
 import { Text } from '../../../components/text';
 import { Badge } from '../../../components/badge';
@@ -76,6 +77,8 @@ const REJECTION_REASON_COLORS: Record<string, string> = {
   no_documents: 'bg-gray-500'
 };
 
+const logger = createLogger('GUARDRAIL_ANALYTICS');
+
 export const GuardrailAnalytics: React.FC<GuardrailAnalyticsProps> = ({
   widgetId,
   authenticatedFetch
@@ -140,7 +143,7 @@ export const GuardrailAnalytics: React.FC<GuardrailAnalyticsProps> = ({
         setRecentRejections(data.data.recentRejections || []);
       }
     } catch (err: any) {
-      console.error('Error fetching analytics:', err);
+      logger.error('Error fetching analytics', err);
       setError(err.message || 'Failed to load analytics');
     } finally {
       setLoading(false);

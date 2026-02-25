@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createLogger } from '../../../utils/logger';
 import { Text, Strong } from '../../../components/text';
 import { Heading } from '../../../components/heading';
 import { Badge } from '../../../components/badge';
@@ -90,6 +91,8 @@ const truncateContent = (content: string, maxLength: number = 100) => {
   return content.substring(0, maxLength) + '...';
 };
 
+const logger = createLogger('WIDGET_CHAT_HISTORY');
+
 export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
   widgetId,
   authenticatedFetch
@@ -121,7 +124,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
       const data = await response.json();
       setSessions(data.data?.chatSessions || []);
     } catch (err: any) {
-      console.error('Error fetching chat sessions:', err);
+      logger.error('Error fetching chat sessions', err);
       setError(err.message);
     } finally {
       setLoading(false);
@@ -150,7 +153,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
         [sessionId]: data.data?.messages || []
       }));
     } catch (err: any) {
-      console.error('Error fetching messages:', err);
+      logger.error('Error fetching messages', err);
     } finally {
       setLoadingMessages(null);
     }
@@ -184,7 +187,7 @@ export const WidgetChatHistory: React.FC<WidgetChatHistoryProps> = ({
       // Remove from local state
       setSessions(prev => prev.filter(s => s.id !== sessionId));
     } catch (err: any) {
-      console.error('Error deleting session:', err);
+      logger.error('Error deleting session', err);
       alert('Failed to delete session: ' + err.message);
     }
   };

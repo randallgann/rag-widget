@@ -10,6 +10,7 @@
  */
 
 import React, { useState, useEffect, useCallback } from 'react';
+import { createLogger } from '../../../utils/logger';
 import { Heading } from '../../../components/heading';
 import { Text } from '../../../components/text';
 import { Badge } from '../../../components/badge';
@@ -72,6 +73,8 @@ const MODE_COLORS: Record<GuardrailMode, 'green' | 'blue' | 'yellow' | 'red'> = 
   disabled: 'red'
 };
 
+const logger = createLogger('GUARDRAIL_SETTINGS');
+
 export const GuardrailSettings: React.FC<GuardrailSettingsProps> = ({
   widgetId,
   authenticatedFetch,
@@ -124,7 +127,7 @@ export const GuardrailSettings: React.FC<GuardrailSettingsProps> = ({
         setModeThresholds(data.data.modeThresholds || null);
       }
     } catch (err: any) {
-      console.error('Error fetching guardrail config:', err);
+      logger.error('Error fetching guardrail config', err);
       setError(err.message || 'Failed to load guardrail settings');
     } finally {
       setLoading(false);
@@ -170,7 +173,7 @@ export const GuardrailSettings: React.FC<GuardrailSettingsProps> = ({
         setTimeout(() => setSuccess(null), 3000);
       }
     } catch (err: any) {
-      console.error('Error saving guardrail config:', err);
+      logger.error('Error saving guardrail config', err);
       setError(err.message || 'Failed to save settings');
     } finally {
       setSaving(false);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useCallback } from 'react';
+import { createLogger } from '../../../utils/logger';
 import { Heading } from '../../../components/heading';
 import { Text } from '../../../components/text';
 import { Button } from '../../../components/button';
@@ -34,6 +35,8 @@ interface ContentStats {
     failed: number;
   };
 }
+
+const logger = createLogger('CONTENT_MANAGER');
 
 /**
  * Main component for managing all content sources in a widget
@@ -79,7 +82,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
       };
       setStats(calculatedStats);
     } catch (err: any) {
-      console.error('Error fetching content:', err);
+      logger.error('Error fetching content', err);
       setError(err.message);
     }
   }, [widgetId, authenticatedFetch]);

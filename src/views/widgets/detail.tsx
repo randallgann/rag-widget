@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useParams, useHistory } from 'react-router-dom';
+import { createLogger } from '../../utils/logger';
 import { UserProfileResponse } from '../../types/api';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
@@ -62,6 +63,8 @@ interface WidgetDetailPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
+const logger = createLogger('WIDGET_DETAIL');
+
 const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch, user: initialUser }) => {
   const { widgetId } = useParams<{ widgetId: string }>();
   const history = useHistory();
@@ -110,7 +113,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
       const data = await response.json();
       setWidget(data.data?.widget || null);
     } catch (err: any) {
-      console.error('Error fetching widget:', err);
+      logger.error('Error fetching widget', err);
       setError(err.message);
     }
   };
@@ -125,7 +128,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
       const data = await response.json();
       setEmbedCode(data.data);
     } catch (err: any) {
-      console.error('Error fetching embed code:', err);
+      logger.error('Error fetching embed code', err);
     }
   };
 
@@ -136,7 +139,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
       setCopiedField(field);
       setTimeout(() => setCopiedField(null), 2000);
     } catch (err) {
-      console.error('Failed to copy:', err);
+      logger.error('Failed to copy', err);
     }
   };
 

@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { createLogger } from '../../../utils/logger';
 import { Heading } from '../../../components/heading';
 import { Text } from '../../../components/text';
 import { Button } from '../../../components/button';
@@ -24,6 +25,8 @@ interface WidgetApiKeysProps {
   widgetId: string;
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
 }
+
+const logger = createLogger('WIDGET_API_KEYS');
 
 const KEY_LIMIT = 10;
 
@@ -57,7 +60,7 @@ const WidgetApiKeys: React.FC<WidgetApiKeysProps> = ({ widgetId, authenticatedFe
       const data = await response.json();
       setApiKeys(data.data?.apiKeys || []);
     } catch (err: any) {
-      console.error('Error fetching API keys:', err);
+      logger.error('Error fetching API keys', err);
       setError(err.message || 'Failed to load API keys');
     } finally {
       setLoading(false);
@@ -116,7 +119,7 @@ const WidgetApiKeys: React.FC<WidgetApiKeysProps> = ({ widgetId, authenticatedFe
       setCopiedKey(true);
       setTimeout(() => setCopiedKey(false), 2000);
     }).catch(err => {
-      console.error('Failed to copy:', err);
+      logger.error('Failed to copy', err);
     });
   };
 

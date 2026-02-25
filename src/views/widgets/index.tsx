@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
+import { createLogger } from '../../utils/logger';
 import { UserProfileResponse } from '../../types/api';
 import { Heading } from '../../components/heading';
 import { Text, Strong } from '../../components/text';
@@ -79,6 +80,8 @@ interface WidgetsPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
+const logger = createLogger('WIDGETS');
+
 const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: initialUser }) => {
   const location = useLocation();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
@@ -156,7 +159,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
       setWidgets(Array.from(widgetMap.values()));
     } catch (err: any) {
-      console.error('Error fetching widgets:', err);
+      logger.error('Error fetching widgets', err);
       setError(err.message);
     }
   };
@@ -171,7 +174,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       const data = await response.json();
       setChannels(data.data?.channels || []);
     } catch (err: any) {
-      console.error('Error fetching channels:', err);
+      logger.error('Error fetching channels', err);
     }
   };
 
@@ -373,7 +376,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       setCopiedField(field);
       setTimeout(() => setCopiedField(null), 2000);
     } catch (err) {
-      console.error('Failed to copy:', err);
+      logger.error('Failed to copy', err);
     }
   };
 
