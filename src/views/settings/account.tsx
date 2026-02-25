@@ -4,6 +4,7 @@ import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
+import { Button } from '../../components/button';
 import {
   CalendarIcon,
   IdentificationIcon,
@@ -13,10 +14,8 @@ import {
   CheckCircleIcon,
   XCircleIcon,
   CurrencyDollarIcon,
-  CreditCardIcon,
   SparklesIcon as SparklesIconSolid,
   GiftIcon,
-  ExclamationTriangleIcon,
   ComputerDesktopIcon,
   GlobeAltIcon
 } from '@heroicons/react/16/solid';
@@ -24,6 +23,44 @@ import {
 interface MyAccountPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
+}
+
+interface SubscriptionPlan {
+  id: string;
+  name: string;
+  description: string;
+  priceMonthly: number;
+  tokensIncluded: number;
+  widgetsIncluded: number;
+  features: string[];
+  stripePriceId: string;
+}
+
+interface SubscriptionObject {
+  id: string;
+  status: string;
+  planName: string;
+  priceMonthly: number;
+  currentPeriodStart: string;
+  currentPeriodEnd: string;
+  cancelAtPeriodEnd: boolean;
+}
+
+interface SubscriptionDetails {
+  hasSubscription: boolean;
+  isNewUser: boolean;
+  source: 'stripe' | 'cache';
+  subscriptions: SubscriptionObject[] | null;
+  subscription: SubscriptionObject | null;
+}
+
+interface BillingData {
+  hasSubscription: boolean;
+  subscriptionStatus: string;
+  tokenBalance: number;
+  trialTokensRemaining: number;
+  planName: string | null;
+  tokensIncluded: number | null;
 }
 
 // Helper function to format dates
@@ -57,6 +94,11 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
   const [loginHistoryPage, setLoginHistoryPage] = useState(1);
   const [loginHistoryTotal, setLoginHistoryTotal] = useState(0);
   const loginHistoryLimit = 10;
+
+  // Section-local billing state — independent of page-level user state
+  const [billingData, setBillingData] = useState<BillingData | null>(null);
+  const [billingLoading, setBillingLoading] = useState(true);
+  const [billingError, setBillingError] = useState<string | null>(null);
 
   // Create a simple logger
   const logger = {
@@ -130,6 +172,59 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
     }
   };
 
+  // Fetch live billing data for the Token & Billing Status section
+  const fetchBillingData = async () => {
+    setBillingLoading(true);
+    setBillingError(null);
+    try {
+      const [balanceResult, subResult, plansResult] = await Promise.all([
+        authenticatedFetch('/api/billing/balance').then(r => {
+          if (!r.ok) throw new Error('Failed to fetch token balance');
+          return r.json();
+        }),
+        authenticatedFetch('/api/billing/subscription').then(r => {
+          if (!r.ok) throw new Error('Failed to fetch subscription details');
+          return r.json();
+        }),
+        authenticatedFetch('/api/billing/plans').then(r => {
+          if (!r.ok) return { data: { plans: [] } };
+          return r.json();
+        })
+      ]);
+
+      const balanceData = balanceResult.data;
+      const subDetails: SubscriptionDetails = subResult.data;
+      const plans: SubscriptionPlan[] = plansResult.data?.plans || [];
+
+      // Determine plan allowance for subscribed users
+      let tokensIncluded: number | null = null;
+      let planName: string | null = null;
+      if (subDetails?.hasSubscription && subDetails.subscription) {
+        planName = subDetails.subscription.planName;
+        const activePlan = plans.find(
+          (p: SubscriptionPlan) => p.priceMonthly === subDetails.subscription!.priceMonthly
+        );
+        if (activePlan) {
+          tokensIncluded = activePlan.tokensIncluded;
+        }
+      }
+
+      setBillingData({
+        hasSubscription: subDetails?.hasSubscription || false,
+        subscriptionStatus: subDetails?.subscription?.status || balanceData?.subscriptionStatus || 'none',
+        tokenBalance: balanceData?.tokenBalance || 0,
+        trialTokensRemaining: balanceData?.trialTokensRemaining || 0,
+        planName,
+        tokensIncluded
+      });
+    } catch (err: any) {
+      console.error('Error loading billing data:', err);
+      setBillingError('Unable to load billing data');
+    } finally {
+      setBillingLoading(false);
+    }
+  };
+
   // Parse user agent string for display
   const parseUserAgent = (userAgent: string | null): { browser: string; os: string } => {
     if (!userAgent) return { browser: 'Unknown', os: 'Unknown' };
@@ -185,6 +280,9 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
 
     // Fetch login history
     fetchLoginHistory(1);
+
+    // Fetch live billing data
+    fetchBillingData();
   }, []);
 
   if (loading) {
@@ -306,107 +404,76 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         {/* Token & Billing Status */}
         <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
           <Heading level={3} className="text-lg font-medium mb-4">Token & Billing Status</Heading>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-            <div className="space-y-4">
-              <div className="flex items-center space-x-3">
-                <CurrencyDollarIcon className="size-5 text-zinc-500" />
-                <div>
-                  <Text className="font-medium">Paid Token Balance</Text>
-                  <Text color="subtle" className="text-sm font-mono">
-                    {(user.tokenBalance ?? 0).toLocaleString()} tokens
-                  </Text>
-                </div>
-              </div>
-
-              <div className="flex items-center space-x-3">
-                <GiftIcon className="size-5 text-zinc-500" />
-                <div>
-                  <Text className="font-medium">Trial Tokens Remaining</Text>
-                  <Text color="subtle" className="text-sm font-mono">
-                    {(user.trialTokensRemaining ?? 0).toLocaleString()} tokens
-                  </Text>
-                </div>
-              </div>
-
-              <div className="flex items-center space-x-3">
-                <SparklesIconSolid className="size-5 text-zinc-500" />
-                <div>
-                  <Text className="font-medium">Total Available Tokens</Text>
-                  <Text className="text-sm font-mono font-semibold text-green-600 dark:text-green-400">
-                    {((user.tokenBalance ?? 0) + (user.trialTokensRemaining ?? 0)).toLocaleString()} tokens
-                  </Text>
-                </div>
-              </div>
+          {billingLoading ? (
+            <div className="flex items-center justify-center py-8">
+              <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-indigo-600"></div>
             </div>
-
+          ) : billingError ? (
+            <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+              <p className="text-red-800 dark:text-red-200 mb-3">{billingError}</p>
+              <Button color="zinc" onClick={fetchBillingData}>
+                Retry
+              </Button>
+            </div>
+          ) : billingData?.hasSubscription ? (
             <div className="space-y-4">
               <div className="flex items-center space-x-3">
                 <CheckCircleIcon className="size-5 text-zinc-500" />
                 <div>
                   <Text className="font-medium">Subscription Status</Text>
-                  <Badge color={
-                    user.subscriptionStatus === 'active' ? 'green' :
-                    user.subscriptionStatus === 'trial' ? 'blue' :
-                    user.subscriptionStatus === 'expired' ? 'red' : 'zinc'
-                  }>
-                    {user.subscriptionStatus ?? 'unknown'}
+                  <Badge color={billingData.subscriptionStatus === 'active' ? 'green' : 'zinc'}>
+                    {billingData.subscriptionStatus === 'active' ? 'Active' : 'Inactive'}
                   </Badge>
                 </div>
               </div>
 
-              <div className="flex items-center space-x-3">
-                <ClockIcon className="size-5 text-zinc-500" />
-                <div>
-                  <Text className="font-medium">Trial Expires</Text>
-                  <div className="flex items-center space-x-2">
-                    <Text color="subtle" className="text-sm">
-                      {user.trialExpiresAt ? formatDate(user.trialExpiresAt) : 'N/A'}
-                    </Text>
-                    {user.trialExpiresAt && new Date(user.trialExpiresAt) < new Date() && (
-                      <Badge color="red" className="text-xs">
-                        <ExclamationTriangleIcon className="size-3 mr-1" />
-                        Expired
-                      </Badge>
-                    )}
+              {billingData.planName && (
+                <div className="flex items-center space-x-3">
+                  <CurrencyDollarIcon className="size-5 text-zinc-500" />
+                  <div>
+                    <Text className="font-medium">Plan</Text>
+                    <Text color="subtle" className="text-sm">{billingData.planName}</Text>
                   </div>
                 </div>
-              </div>
+              )}
 
               <div className="flex items-center space-x-3">
-                <CreditCardIcon className="size-5 text-zinc-500" />
+                <SparklesIconSolid className="size-5 text-zinc-500" />
                 <div>
-                  <Text className="font-medium">Stripe Customer ID</Text>
-                  <Text color="subtle" className="text-sm font-mono">
-                    {user.stripeCustomerId || 'Not linked'}
+                  <Text className="font-medium">Token Balance</Text>
+                  <Text className="text-sm font-mono font-semibold text-green-600 dark:text-green-400">
+                    {billingData.tokensIncluded
+                      ? `${billingData.tokenBalance.toLocaleString()} / ${billingData.tokensIncluded.toLocaleString()}`
+                      : `${billingData.tokenBalance.toLocaleString()} tokens`}
                   </Text>
                 </div>
               </div>
-            </div>
-          </div>
 
-          {/* Quick Stats Summary */}
-          <div className="mt-6 pt-4 border-t border-zinc-200 dark:border-zinc-700">
-            <div className="flex flex-wrap gap-4">
-              {(user.tokenBalance ?? 0) + (user.trialTokensRemaining ?? 0) < 100 && (
-                <Badge color="red" className="text-sm">
-                  <ExclamationTriangleIcon className="size-4 mr-1" />
-                  Low Balance - Consider purchasing more tokens
-                </Badge>
-              )}
-              {user.subscriptionStatus === 'trial' && user.trialExpiresAt && (
-                <Badge color="blue" className="text-sm">
-                  <GiftIcon className="size-4 mr-1" />
-                  Trial Period - {Math.max(0, Math.ceil((new Date(user.trialExpiresAt).getTime() - Date.now()) / (1000 * 60 * 60 * 24)))} days remaining
-                </Badge>
-              )}
-              {user.subscriptionStatus === 'active' && (
-                <Badge color="green" className="text-sm">
-                  <CheckCircleIcon className="size-4 mr-1" />
-                  Active Subscription
-                </Badge>
-              )}
+              <div className="pt-4 border-t border-zinc-200 dark:border-zinc-700">
+                <Button color="zinc" onClick={() => { window.location.href = '/settings/billing'; }}>
+                  Manage Billing
+                </Button>
+              </div>
             </div>
-          </div>
+          ) : (
+            <div className="space-y-4">
+              <div className="flex items-center space-x-3">
+                <GiftIcon className="size-5 text-zinc-500" />
+                <div>
+                  <Text className="font-medium">Trial Tokens</Text>
+                  <Text color="subtle" className="text-sm font-mono">
+                    {(billingData?.trialTokensRemaining ?? 0).toLocaleString()} Trial Tokens remaining
+                  </Text>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t border-zinc-200 dark:border-zinc-700">
+                <Button color="indigo" onClick={() => { window.location.href = '/settings/billing'; }}>
+                  Subscribe
+                </Button>
+              </div>
+            </div>
+          )}
         </div>
 
         {/* Login History */}
