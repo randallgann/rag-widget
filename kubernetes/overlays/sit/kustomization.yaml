@@ -288,6 +288,8 @@ patches:
               secretKeyRef:
                 name: auth0-secret
                 key: AUTH0_CLIENT_SECRET
+          - name: CLOUD_FUNCTION_URL
+            value: "https://llmexpert-contact-86689097650.us-central1.run.app"
 
   # ============== POSTGRES PATCHES ==============
   - target:

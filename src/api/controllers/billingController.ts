@@ -632,7 +632,7 @@ export const getSubscriptionDetails = async (req: Request, res: Response, next: 
       // Build SubscriptionObject array from Stripe subscriptions
       const subscriptions = await Promise.all(
         stripeSubscriptions.map(async sub => {
-          // Look up plan name from DB if available, otherwise fall back to 'Unknown Plan'
+          // Look up plan name: try user's subscriptionPlanId first, then match by Stripe price ID
           let planName = 'Unknown Plan';
           let priceMonthly = 0;
 
@@ -641,6 +641,18 @@ export const getSubscriptionDetails = async (req: Request, res: Response, next: 
             if (planRecord) {
               planName = planRecord.name;
               priceMonthly = planRecord.priceCents / 100;
+            }
+          }
+
+          // Fallback: match plan by Stripe price ID from the subscription item
+          if (planName === 'Unknown Plan') {
+            const stripePriceId = sub.items.data[0]?.price?.id;
+            if (stripePriceId) {
+              const planRecord = await SubscriptionPlan.findOne({ where: { stripePriceId } });
+              if (planRecord) {
+                planName = planRecord.name;
+                priceMonthly = planRecord.priceCents / 100;
+              }
             }
           }
 

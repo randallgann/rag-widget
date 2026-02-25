@@ -252,6 +252,10 @@ app.use(helmet({
   }
 }));
 app.use(morgan('dev'));
+
+// Mount webhook routes BEFORE global JSON parser so Stripe receives the raw body for signature verification
+app.use('/api/webhooks', webhookRoutes);
+
 app.use(express.json());
 app.use(express.urlencoded({ extended: true }));
 app.use(cookieParser()); // Add cookie parser middleware
@@ -316,7 +320,6 @@ app.use('/api/widgets', guardrailRoutes);  // Guardrail routes are widget-specif
 app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
-app.use('/api/webhooks', webhookRoutes);
 app.use('/api/chat', chatRoutes);
 app.use('/api/billing', billingRoutes);
 app.use('/api/config', configRoutes);
