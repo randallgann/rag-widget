@@ -7,6 +7,7 @@ import { Text } from '@/components/text';
 import { Button } from '@/components/button';
 import { TokenBalance } from '../../components/token-balance';
 import { PageLoader } from '../../components/loading';
+import { createLogger } from '../../utils/logger';
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -19,6 +20,8 @@ import {
   TrashIcon,
   ArrowPathIcon,
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('DASHBOARD');
 
 interface DashboardProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -147,20 +150,8 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
 
-  // Create a simple logger for the dashboard
-  const dashboardLogger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[DASHBOARD DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[DASHBOARD ERROR] ${message}`, data || '');
-    }
-  };
-
   useEffect(() => {
-    dashboardLogger.debug('Dashboard component mounted', {
+    logger.debug('Dashboard component mounted', {
       authenticatedFetchAvailable: !!authenticatedFetch,
       initialUserProvided: !!initialUser,
       initialUserDetails: initialUser ? {
@@ -172,27 +163,27 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
     // Check if user is authenticated using the new /api/auth/check endpoint
     checkAuthentication()
       .then(authResult => {
-        dashboardLogger.debug('Authentication check result:', authResult);
+        logger.debug('Authentication check result:', authResult);
         
         if (!authResult.isAuthenticated) {
           // Redirect to login page if not authenticated
-          dashboardLogger.debug('User not authenticated, redirecting to login');
+          logger.debug('User not authenticated, redirecting to login');
           window.location.href = window.location.origin + '/api/auth/login';
           return;
         }
         
         // User is authenticated and we have basic user info from check endpoint
         if (authResult.user) {
-          dashboardLogger.debug('Setting basic user info from auth check');
+          logger.debug('Setting basic user info from auth check');
           setUser(authResult.user);
         }
         
-        dashboardLogger.debug('Starting API data fetching');
+        logger.debug('Starting API data fetching');
         
         // If we already have user from props, and it has email (indicating it's complete), 
         // don't fetch profile again to avoid redundant requests
         const shouldFetchProfile = !user || !user.email;
-        dashboardLogger.debug('Determining if profile fetch is needed:', {
+        logger.debug('Determining if profile fetch is needed:', {
           hasUser: !!user,
           hasUserEmail: user?.email ? true : false,
           shouldFetchProfile
@@ -209,9 +200,9 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         ]);
       })
       .then(results => {
-        dashboardLogger.debug(`Results of user data fetches from api: ${results}`)
+        logger.debug(`Results of user data fetches from api: ${results}`)
         if (results) {
-          dashboardLogger.debug('All API requests completed', { 
+          logger.debug('All API requests completed', { 
             userDataSuccess: !!results[0],
             statsSuccess: !!results[1],
             channelsSuccess: !!results[2],
@@ -230,13 +221,13 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           setTokenBalance(balanceData);
           setTrialStatus(trialData);
         } else {
-          dashboardLogger.debug('No results from API calls');
+          logger.debug('No results from API calls');
         }
-        dashboardLogger.debug('Setting loading to false.')
+        logger.debug('Setting loading to false.')
         setLoading(false);
       })
       .catch(err => {
-        dashboardLogger.error('Error loading dashboard data:', err);
+        logger.error('Error loading dashboard data:', err);
         setError('Error loading dashboard data. Please refresh the page or try again later.');
         setLoading(false);
       });
@@ -254,18 +245,18 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       const data = await response.json();
       return data.data;
     } catch (error) {
-      console.error('Authentication check failed:', error);
+      logger.error('Authentication check failed', error);
       return { isAuthenticated: false };
     }
   };
 
   // API fetch functions
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
-    dashboardLogger.debug('Fetching user profile');
+    logger.debug('Fetching user profile');
     try {
       const response = await authenticatedFetch('/api/auth/profile');
       
-      dashboardLogger.debug('User profile response status:', {
+      logger.debug('User profile response status:', {
         ok: response.ok,
         status: response.status,
         statusText: response.statusText
@@ -276,7 +267,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('User profile data received', data);
+      logger.debug('User profile data received', data);
       
       // Handle different response formats from profile endpoint
       if (data.data && data.data.user) {
@@ -288,21 +279,21 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         // If user is at the top level
         return data.user;
       } else {
-        dashboardLogger.error('Unexpected profile response structure:', data);
+        logger.error('Unexpected profile response structure:', data);
         throw new Error('Invalid user profile data structure');
       }
     } catch (error) {
-      dashboardLogger.error('Error fetching user profile:', error);
+      logger.error('Error fetching user profile:', error);
       throw error;
     }
   };
 
   const fetchDashboardStats = async (): Promise<DashboardStatsResponse> => {
-    dashboardLogger.debug('Fetching dashboard stats');
+    logger.debug('Fetching dashboard stats');
     try {
       const response = await authenticatedFetch('/api/dashboard/stats');
       
-      dashboardLogger.debug('Dashboard stats response status:', {
+      logger.debug('Dashboard stats response status:', {
         ok: response.ok,
         status: response.status,
         statusText: response.statusText
@@ -313,20 +304,20 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('Dashboard stats data received');
+      logger.debug('Dashboard stats data received');
       return data.data;
     } catch (error) {
-      dashboardLogger.error('Error fetching dashboard stats:', error);
+      logger.error('Error fetching dashboard stats:', error);
       throw error;
     }
   };
 
   const fetchUserChannels = async (): Promise<ChannelResponse[]> => {
-    dashboardLogger.debug('Fetching user channels');
+    logger.debug('Fetching user channels');
     try {
       const response = await authenticatedFetch('/api/dashboard/channels');
       
-      dashboardLogger.debug('User channels response status:', {
+      logger.debug('User channels response status:', {
         ok: response.ok,
         status: response.status,
         statusText: response.statusText
@@ -337,20 +328,20 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('User channels data received');
+      logger.debug('User channels data received');
       return data.data.channels || [];
     } catch (error) {
-      dashboardLogger.error('Error fetching user channels:', error);
+      logger.error('Error fetching user channels:', error);
       throw error;
     }
   };
 
   const fetchUserWidgets = async (): Promise<WidgetResponse[]> => {
-    dashboardLogger.debug('Fetching user widgets');
+    logger.debug('Fetching user widgets');
     try {
       const response = await authenticatedFetch('/api/dashboard/widgets');
       
-      dashboardLogger.debug('User widgets response status:', {
+      logger.debug('User widgets response status:', {
         ok: response.ok,
         status: response.status,
         statusText: response.statusText
@@ -361,16 +352,16 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('User widgets data received');
+      logger.debug('User widgets data received');
       return data.data.widgets || [];
     } catch (error) {
-      dashboardLogger.error('Error fetching user widgets:', error);
+      logger.error('Error fetching user widgets:', error);
       throw error;
     }
   };
 
   const fetchTokenBalance = async (): Promise<number> => {
-    dashboardLogger.debug('Fetching token balance');
+    logger.debug('Fetching token balance');
     try {
       const response = await authenticatedFetch('/api/billing/balance');
       
@@ -379,17 +370,17 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('Token balance data received');
+      logger.debug('Token balance data received');
       return data.data.tokenBalance || 0;
     } catch (error) {
-      dashboardLogger.error('Error fetching token balance:', error);
+      logger.error('Error fetching token balance:', error);
       // Return 0 on error - non-critical for dashboard
       return 0;
     }
   };
 
   const fetchTrialStatus = async (): Promise<any> => {
-    dashboardLogger.debug('Fetching trial status');
+    logger.debug('Fetching trial status');
     try {
       const response = await authenticatedFetch('/api/billing/trial-status');
       
@@ -398,10 +389,10 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       }
       
       const data = await response.json();
-      dashboardLogger.debug('Trial status data received');
+      logger.debug('Trial status data received');
       return data.data;
     } catch (error) {
-      dashboardLogger.error('Error fetching trial status:', error);
+      logger.error('Error fetching trial status:', error);
       // Return null on error - non-critical for dashboard
       return null;
     }
@@ -458,7 +449,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
     setSuccessMessage(null);
     
     try {
-      dashboardLogger.debug(`Deleting channel ${channelId}`);
+      logger.debug(`Deleting channel ${channelId}`);
       
       const response = await authenticatedFetch(`/api/channels/${channelId}`, {
         method: 'DELETE'
@@ -485,7 +476,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       setSuccessMessage('Channel deleted successfully');
       setTimeout(() => setSuccessMessage(null), 5000);
     } catch (error: any) {
-      dashboardLogger.error(`Error deleting channel ${channelId}`, error);
+      logger.error(`Error deleting channel ${channelId}`, error);
       setErrorMessage(error.message || 'Failed to delete channel. Please try again.');
       setTimeout(() => setErrorMessage(null), 5000);
     } finally {

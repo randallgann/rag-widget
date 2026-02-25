@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfileResponse, LoginHistoryResponse, LoginHistoryEntry } from '../../types/api';
+import { createLogger } from '../../utils/logger';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
@@ -19,6 +20,8 @@ import {
   ComputerDesktopIcon,
   GlobeAltIcon
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('ACCOUNT');
 
 interface MyAccountPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -99,18 +102,6 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
   const [billingData, setBillingData] = useState<BillingData | null>(null);
   const [billingLoading, setBillingLoading] = useState(true);
   const [billingError, setBillingError] = useState<string | null>(null);
-
-  // Create a simple logger
-  const logger = {
-    debug: (message: string, data?: any) => {
-      if (process.env.NODE_ENV !== 'production') {
-        console.log(`[ACCOUNT DEBUG] ${message}`, data || '');
-      }
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[ACCOUNT ERROR] ${message}`, data || '');
-    }
-  };
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -218,7 +209,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         tokensIncluded
       });
     } catch (err: any) {
-      console.error('Error loading billing data:', err);
+      logger.error('Error loading billing data', err);
       setBillingError('Unable to load billing data');
     } finally {
       setBillingLoading(false);

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
+import { createLogger } from '../../../utils/logger';
 import { ChatSession, ApiChatMessage, SignalRMessageUpdate, ChatVariable } from '../../../services/chat/types';
 import { clientChatService } from '../../../services/chat/clientChatService';
 import { chatService } from '../../../services/chat/chatService';
@@ -17,6 +18,8 @@ import { TelemetryCollector } from '../../../services/telemetry/telemetryCollect
 import {
   PaperAirplaneIcon
 } from '@heroicons/react/16/solid';
+
+const logger = createLogger('WIDGET_CHAT');
 
 interface WidgetInfo {
   id: string;
@@ -120,22 +123,6 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
   // Use SignalR context
   const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
-
-  // Logger
-  const logger = {
-    debug: (message: string, data?: any) => {
-      console.log(`[WIDGET CHAT DEBUG] ${message}`, data || '');
-    },
-    info: (message: string, data?: any) => {
-      console.info(`[WIDGET CHAT INFO] ${message}`, data || '');
-    },
-    warn: (message: string, data?: any) => {
-      console.warn(`[WIDGET CHAT WARN] ${message}`, data || '');
-    },
-    error: (message: string, data?: any) => {
-      console.error(`[WIDGET CHAT ERROR] ${message}`, data || '');
-    }
-  };
 
   // Token tracking hook
   const {
