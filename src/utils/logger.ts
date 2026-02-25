@@ -77,7 +77,9 @@ export const createLogger = (context: string, options: CreateLoggerOptions = {})
       }
     },
     info: (message: string, data?: any) => {
-      console.log(`[${context} INFO] ${message}`, data || '');
+      if (!isProduction()) {
+        console.log(`[${context} INFO] ${message}`, data || '');
+      }
     },
     warn: (message: string, data?: any) => {
       console.warn(`[${context} WARN] ${message}`, data || '');
