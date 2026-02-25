@@ -307,8 +307,10 @@ const handleSubscriptionCreated = async (subscription: Stripe.Subscription): Pro
     }
 
     // Update user with subscription details in a transaction
-    // Note: Using type assertions for Stripe API v2 compatibility
-    const subData = subscription as any;
+    // In Stripe API 2025-07-30.basil, period dates are on SubscriptionItem, not Subscription
+    const firstItem = subscription.items.data[0];
+    const periodStart = firstItem?.current_period_start ?? (subscription as any).start_date;
+    const periodEnd = firstItem?.current_period_end ?? (subscription as any).billing_cycle_anchor;
     await sequelize.transaction(async (t) => {
       // Clear trial tokens, set subscription tokens
       await user.update({
@@ -317,9 +319,9 @@ const handleSubscriptionCreated = async (subscription: Stripe.Subscription): Pro
         subscriptionStatus: 'active',
         tokenBalance: plan.tokensIncluded,
         trialTokensRemaining: 0, // Clear trial tokens
-        currentPeriodStart: new Date(subData.current_period_start * 1000),
-        currentPeriodEnd: new Date(subData.current_period_end * 1000),
-        cancelAtPeriodEnd: subData.cancel_at_period_end,
+        currentPeriodStart: new Date(periodStart * 1000),
+        currentPeriodEnd: new Date(periodEnd * 1000),
+        cancelAtPeriodEnd: subscription.cancel_at_period_end,
       }, { transaction: t });
 
       // Record token transaction
@@ -401,14 +403,16 @@ const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.
   // Check if this is an upgrade (plan changed to higher tier)
   const isUpgrade = plan && user.subscriptionPlanId && plan.id !== user.subscriptionPlanId;
 
-  // Note: Using type assertions for Stripe API v2 compatibility
-  const subData = subscription as any;
+  // In Stripe API 2025-07-30.basil, period dates are on SubscriptionItem, not Subscription
+  const firstItem = subscription.items.data[0];
+  const periodStart = firstItem?.current_period_start ?? (subscription as any).start_date;
+  const periodEnd = firstItem?.current_period_end ?? (subscription as any).billing_cycle_anchor;
   await sequelize.transaction(async (t) => {
     const updateData: Partial<User> = {
       subscriptionStatus: newStatus as any,
-      currentPeriodStart: new Date(subData.current_period_start * 1000),
-      currentPeriodEnd: new Date(subData.current_period_end * 1000),
-      cancelAtPeriodEnd: subData.cancel_at_period_end,
+      currentPeriodStart: new Date(periodStart * 1000),
+      currentPeriodEnd: new Date(periodEnd * 1000),
+      cancelAtPeriodEnd: subscription.cancel_at_period_end,
     };
 
     if (plan) {
@@ -435,7 +439,7 @@ const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.
     await user.update(updateData, { transaction: t });
   });
 
-  logger.info(`Subscription updated for user ${user.id}: status=${newStatus}, cancelAtPeriodEnd=${subData.cancel_at_period_end}`);
+  logger.info(`Subscription updated for user ${user.id}: status=${newStatus}, cancelAtPeriodEnd=${subscription.cancel_at_period_end}`);
 };
 
 /**
