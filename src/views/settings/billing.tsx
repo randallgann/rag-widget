@@ -7,6 +7,9 @@ import { Badge } from '../../components/badge';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
 import { UserProfileResponse } from '../../types/api';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('BILLING');
 
 interface BillingSettingsProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -77,11 +80,11 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       } else if (data.user) {
         return data.user;
       } else {
-        console.error('Unexpected profile response structure:', data);
+        logger.error('Unexpected profile response structure', data);
         throw new Error('Invalid user profile data structure');
       }
     } catch (error) {
-      console.error('Error fetching user profile:', error);
+      logger.error('Error fetching user profile', error);
       throw error;
     }
   };
@@ -94,7 +97,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       const data = await response.json();
       return data.data;
     } catch (error) {
-      console.error('Error fetching token balance:', error);
+      logger.error('Error fetching token balance', error);
       throw error;
     }
   };
@@ -106,7 +109,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       const data = await response.json();
       return data.data;
     } catch (error) {
-      console.error('Error fetching trial status:', error);
+      logger.error('Error fetching trial status', error);
       throw error;
     }
   };
@@ -122,7 +125,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       const data = await response.json();
       return data.data;
     } catch (error) {
-      console.error('Error fetching transactions:', error);
+      logger.error('Error fetching transactions', error);
       throw error;
     }
   };
@@ -134,7 +137,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       const data = await response.json();
       return data.data?.plans || [];
     } catch (error) {
-      console.error('Error fetching subscription plans:', error);
+      logger.error('Error fetching subscription plans', error);
       return [];
     }
   };
@@ -146,7 +149,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       const data = await response.json();
       return data.data;
     } catch (error) {
-      console.error('Error fetching subscription details:', error);
+      logger.error('Error fetching subscription details', error);
       return null;
     }
   };
@@ -243,7 +246,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           setUser(userData);
         })
         .catch(error => {
-          console.error('Failed to fetch user profile:', error);
+          logger.error('Failed to fetch user profile', error);
         });
     }
   }, []);
@@ -270,7 +273,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
         setSubscriptionDetails(subDetails);
         setError(null);
       } catch (err: any) {
-        console.error('Error loading billing data:', err);
+        logger.error('Error loading billing data', err);
         setError('Failed to load billing information. Please refresh the page.');
       } finally {
         setLoading(false);

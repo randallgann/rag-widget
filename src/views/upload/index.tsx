@@ -6,6 +6,9 @@ import { UploadZone } from '@/components/upload-zone';
 import { UploadProgress } from '@/components/upload-progress';
 import { FolderTree } from '@/components/folder-tree';
 import { useUpload } from '@/contexts/UploadContext';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('UPLOAD');
 
 interface UploadPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -54,14 +57,14 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
         throw new Error('Invalid user profile data structure');
       }
     } catch (error) {
-      console.error('Error fetching user profile:', error);
+      logger.error('Error fetching user profile', error);
       throw error;
     }
   };
 
   // Handle files selected from upload zone
   const handleFilesSelected = (files: File[]) => {
-    console.log('Files selected:', files);
+    logger.debug('Files selected', files);
     addFiles(files);
   };
 
@@ -73,7 +76,7 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
           setUser(userData);
         })
         .catch(error => {
-          console.error('Failed to fetch user profile:', error);
+          logger.error('Failed to fetch user profile', error);
         });
     }
   }, []);

@@ -5,6 +5,9 @@ import { Text, Strong } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { Input } from '../../components/input';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('USER_API_KEYS');
 import {
   KeyIcon,
   TrashIcon,
@@ -113,7 +116,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
       const data = await response.json();
       setProviderStatuses(data.data || {});
     } catch (err: any) {
-      console.error('Error fetching provider statuses:', err);
+      logger.error('Error fetching provider statuses', err);
       setError(err.message);
     }
   };

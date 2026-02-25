@@ -4,6 +4,9 @@ import { ContentLibrary } from '@/components/content-library';
 import { useUpload } from '@/contexts/UploadContext';
 import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('LIBRARY');
 
 interface LibraryPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -38,7 +41,7 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
         throw new Error('Invalid user profile data structure');
       }
     } catch (error) {
-      console.error('Error fetching user profile:', error);
+      logger.error('Error fetching user profile', error);
       throw error;
     }
   };
@@ -53,7 +56,7 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
         setVideos(result.data?.content || []);
       }
     } catch (error) {
-      console.error('Error fetching content library:', error);
+      logger.error('Error fetching content library', error);
     } finally {
       setLoading(false);
     }
@@ -72,18 +75,18 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
         // Upload deletion would be handled by the UploadContext
       }
     } catch (error) {
-      console.error(`Error deleting ${type}:`, error);
+      logger.error(`Error deleting ${type}`, error);
     }
   };
 
   const handleViewTranscript = (id: string, type: 'youtube' | 'upload') => {
     // Navigate to transcript view or open modal
-    console.log(`View transcript for ${type}:`, id);
+    logger.debug(`View transcript for ${type}`, id);
   };
 
   const handleShareContent = (id: string, type: 'youtube' | 'upload') => {
     // Handle sharing functionality
-    console.log(`Share ${type}:`, id);
+    logger.debug(`Share ${type}`, id);
   };
 
   // Fetch user profile if not available
@@ -94,7 +97,7 @@ const LibraryPage: React.FC<LibraryPageProps> = ({ authenticatedFetch, user: ini
           setUser(userData);
         })
         .catch(error => {
-          console.error('Failed to fetch user profile:', error);
+          logger.error('Failed to fetch user profile', error);
         });
     }
   }, []);

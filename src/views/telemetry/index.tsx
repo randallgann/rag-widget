@@ -7,6 +7,9 @@ import { Button } from '../../components/button';
 import { MetricsSummary } from './components/MetricsSummary';
 import { RTTTimeSeriesChart } from './components/RTTTimeSeriesChart';
 import { ModelComparisonChart } from './components/ModelComparisonChart';
+import { createLogger } from '../../utils/logger';
+
+const logger = createLogger('TELEMETRY');
 
 interface TelemetryPageProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
@@ -39,7 +42,7 @@ const TelemetryPage: React.FC<TelemetryPageProps> = ({ authenticatedFetch, user:
       if (data.user) return data.user;
       throw new Error('Invalid user profile data structure');
     } catch (error) {
-      console.error('Error fetching user profile:', error);
+      logger.error('Error fetching user profile', error);
       throw error;
     }
   };
@@ -48,7 +51,7 @@ const TelemetryPage: React.FC<TelemetryPageProps> = ({ authenticatedFetch, user:
     if (!user && !initialUser) {
       fetchUserProfile()
         .then(userData => setUser(userData))
-        .catch(err => console.error('Failed to fetch user profile:', err));
+        .catch(err => logger.error('Failed to fetch user profile', err));
     }
   }, [user, initialUser]);
 
@@ -102,7 +105,7 @@ const TelemetryPage: React.FC<TelemetryPageProps> = ({ authenticatedFetch, user:
         }
       }
     } catch (err) {
-      console.error('Error fetching available models:', err);
+      logger.error('Error fetching available models', err);
     }
   }, [authenticatedFetch]);
 
@@ -139,7 +142,7 @@ const TelemetryPage: React.FC<TelemetryPageProps> = ({ authenticatedFetch, user:
     } catch (err) {
       const errorMessage = err instanceof Error ? err.message : 'An error occurred';
       setError(errorMessage);
-      console.error('Error fetching telemetry metrics:', err);
+      logger.error('Error fetching telemetry metrics', err);
     } finally {
       setLoading(false);
     }
