@@ -199,20 +199,34 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     }
   };
 
+  const pollForSubscription = async (maxAttempts = 5, intervalMs = 2000): Promise<SubscriptionDetails | null> => {
+    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+      const subDetails = await fetchSubscriptionDetails();
+      if (subDetails?.hasSubscription) {
+        return subDetails;
+      }
+      if (attempt < maxAttempts) {
+        await new Promise<void>(resolve => setTimeout(resolve, intervalMs));
+      }
+    }
+    return null;
+  };
+
   const verifyCheckoutSuccess = async (sessionId: string) => {
     try {
       const response = await authenticatedFetch(`/api/billing/checkout-success?session_id=${sessionId}`);
       const result = await response.json();
 
       if (result.status === 'success') {
-        setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Tokens have been credited to your account.' });
-        // Refresh subscription data
-        const [subDetails, balanceData] = await Promise.all([
-          fetchSubscriptionDetails(),
-          fetchTokenBalance()
-        ]);
-        setSubscriptionDetails(subDetails);
-        setTokenBalance(balanceData.tokenBalance || 0);
+        const activatedDetails = await pollForSubscription();
+        if (activatedDetails) {
+          setSubscriptionDetails(activatedDetails);
+          const balanceData = await fetchTokenBalance();
+          setTokenBalance(balanceData.tokenBalance || 0);
+          setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Tokens have been credited to your account.' });
+        } else {
+          setCheckoutMessage({ type: 'success', text: 'Payment received! Your subscription should activate within a moment. Refresh the page if plan details don\'t appear.' });
+        }
       } else {
         setCheckoutMessage({ type: 'error', text: result.message || 'Failed to verify checkout' });
       }
