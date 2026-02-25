@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import clsx from 'clsx';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
@@ -47,7 +48,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
   const [error, setError] = useState<string | null>(null);
 
   // Billing data state
-  const [_tokenBalance, setTokenBalance] = useState<number>(0);
+  const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
 
@@ -211,7 +212,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           fetchTokenBalance()
         ]);
         setSubscriptionDetails(subDetails);
-        setTokenBalance(balanceData.balance || 0);
+        setTokenBalance(balanceData.tokenBalance || 0);
       } else {
         setCheckoutMessage({ type: 'error', text: result.message || 'Failed to verify checkout' });
       }
@@ -248,7 +249,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
         ]);
 
         // Update state once with all data
-        setTokenBalance(balanceData.balance || 0);
+        setTokenBalance(balanceData.tokenBalance || 0);
         setTrialStatus(trialData);
         setTransactions(transactionsData || { transactions: [], pagination: null });
         setSubscriptionPlans(subPlans || []);
@@ -349,6 +350,72 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                     </p>
                   </div>
                 </div>
+                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                  ${subscriptionDetails.subscription.priceMonthly}/month
+                </p>
+                {/* Token Usage Bar */}
+                {(() => {
+                  const activePlan = subscriptionPlans.find(
+                    p => p.priceMonthly === subscriptionDetails.subscription!.priceMonthly
+                  );
+                  if (!activePlan || activePlan.tokensIncluded === 0) return null;
+                  const tokensIncluded = activePlan.tokensIncluded;
+                  const tokensConsumed = Math.max(0, tokensIncluded - tokenBalance);
+                  const usagePct = Math.min(100, Math.round((tokensConsumed / tokensIncluded) * 100));
+                  return (
+                    <div className="mb-6">
+                      <div className="flex justify-between text-sm mb-1">
+                        <span className="text-gray-700 dark:text-gray-300 font-medium">Token Usage</span>
+                        <span className="text-gray-500 dark:text-gray-400">
+                          {tokensConsumed.toLocaleString()} / {tokensIncluded.toLocaleString()} ({usagePct}%)
+                        </span>
+                      </div>
+                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
+                        <div
+                          className={clsx('h-2 rounded-full transition-all', {
+                            'bg-red-500': usagePct > 90,
+                            'bg-amber-500': usagePct > 70 && usagePct <= 90,
+                            'bg-indigo-600': usagePct <= 70,
+                          })}
+                          style={{ width: `${usagePct}%` }}
+                        />
+                      </div>
+                      <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
+                        {tokenBalance.toLocaleString()} tokens remaining this billing period
+                      </p>
+                    </div>
+                  );
+                })()}
+                {/* Tier Comparison List */}
+                {(() => {
+                  const currentPrice = subscriptionDetails.subscription!.priceMonthly;
+                  const otherPlans = subscriptionPlans.filter(p => p.priceMonthly !== currentPrice);
+                  if (otherPlans.length === 0) return null;
+                  return (
+                    <div className="mb-4">
+                      <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Other Plans</p>
+                      <div className="space-y-2">
+                        {otherPlans.map(plan => (
+                          <div key={plan.id} className="flex items-center justify-between py-2 px-3 bg-gray-50 dark:bg-gray-700 rounded-md">
+                            <div className="flex items-center gap-3">
+                              <span className="font-medium text-gray-900 dark:text-white text-sm">{plan.name}</span>
+                              <span className="text-gray-500 dark:text-gray-400 text-sm">${plan.priceMonthly}/mo</span>
+                              <span className="text-xs text-gray-400 dark:text-gray-500">
+                                {(plan.tokensIncluded / 1000).toFixed(0)}K tokens
+                              </span>
+                            </div>
+                            <Badge color={plan.priceMonthly > currentPrice ? 'indigo' : 'zinc'}>
+                              {plan.priceMonthly > currentPrice ? 'Upgrade' : 'Downgrade'}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
+                        To switch plans, use the Manage Subscription button below.
+                      </p>
+                    </div>
+                  );
+                })()}
                 <Button color="zinc" onClick={handleManageSubscription}>
                   Manage Subscription
                 </Button>
