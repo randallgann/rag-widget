@@ -217,7 +217,7 @@ class WidgetService {
     try {
       // Build the system prompt
       const systemPrompt = widget.config?.systemPrompt ||
-        `You are a helpful assistant answering questions about ${channel?.name || widget.name || 'this content'}. ` +
+        `You are a helpful assistant answering questions about ${widget.name || 'this content'}. ` +
         'Answer based on the provided context. If the answer is not in the context, say so.';
 
       // Get auth token

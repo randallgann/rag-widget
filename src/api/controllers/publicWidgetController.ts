@@ -114,7 +114,7 @@ export const getWidgetConfig = async (
       position: widget.branding?.position || 'bottom-right',
       showPoweredBy: widget.showPoweredBy !== false,
       systemPrompt: widget.config?.systemPrompt, // May be undefined
-      channelName: channel?.name || widget.name, // Fall back to widget name if no channel
+      channelName: widget.name, // Always use widget's own name, not channel name
       allowedMessageLength: 2000,
       maxMessagesPerSession: 50
     };
