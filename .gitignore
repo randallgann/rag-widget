@@ -95,3 +95,6 @@ override.tf.json
 *_override.tf.json
 .terraformrc
 terraform.rc
+
+# gsd planning docs
+.planning/
