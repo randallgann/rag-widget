@@ -98,6 +98,7 @@ import userActivityRoutes from './api/routes/userActivityRoutes';
 import uspRoutes from './api/routes/uspRoutes';
 import telemetryRoutes from './api/routes/telemetryRoutes';
 import guardrailRoutes from './api/routes/guardrailRoutes';
+import evalRoutes from './api/routes/evalRoutes';
 
 
 const app: Application = express();
@@ -319,6 +320,7 @@ app.use('/api/channels', channelRoutes);
 app.use('/api/widgets', widgetRoutes);
 app.use('/api/widgets', uspRoutes);  // USP routes are widget-specific
 app.use('/api/widgets', guardrailRoutes);  // Guardrail routes are widget-specific
+app.use('/api/widgets', evalRoutes);  // Eval routes are widget-specific
 app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
