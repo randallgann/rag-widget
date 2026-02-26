@@ -1,0 +1,49 @@
+export type ScoringStrategy = 'keyword' | 'semantic' | 'llm-judge';
+
+export interface EvalSuiteAttributes {
+  id: string;
+  widgetId: string;
+  name: string;
+  description: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface EvalScenarioAttributes {
+  id: string;
+  suiteId: string;
+  question: string;
+  expectedAnswers: string[];
+  scoringStrategy: ScoringStrategy;
+  passThreshold: number;
+  metadata: Record<string, any>;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+// For file-based scenarios (tagged with source)
+export interface FileScenario {
+  question: string;
+  expectedAnswers: string[];
+  scoringStrategy: ScoringStrategy;
+  passThreshold?: number;
+  suite?: string;
+  source: 'file';
+  sourceFile: string;
+}
+
+// Unified scenario shape returned by API (DB or file)
+export interface UnifiedScenario {
+  id: string;
+  suiteId: string;
+  suiteName: string;
+  question: string;
+  expectedAnswers: string[];
+  scoringStrategy: ScoringStrategy;
+  passThreshold: number;
+  metadata: Record<string, any>;
+  source: 'database' | 'file';
+  sourceFile?: string;
+  createdAt: Date;
+  updatedAt: Date;
+}

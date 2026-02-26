@@ -71,6 +71,8 @@ import UserActivityLog from './db/models/UserActivityLog';
 import WidgetUsp from './db/models/WidgetUsp';
 import _ChatTelemetry from './db/models/ChatTelemetry';
 import GuardrailEvent from './db/models/GuardrailEvent';
+import EvalSuite from './db/models/EvalSuite';
+import EvalScenario from './db/models/EvalScenario';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -360,7 +362,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
