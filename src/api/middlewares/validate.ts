@@ -135,3 +135,18 @@ export const fileSchema = Joi.object({
   widgetId: Joi.string().uuid().required(),
   scenarios: Joi.array().items(fileScenarioSchema).min(1).required(),
 });
+
+/**
+ * Schema for triggering an eval run.
+ * suiteIds is required (user selects which suites to run).
+ */
+export const triggerRunSchema = Joi.object({
+  suiteIds: Joi.array()
+    .items(Joi.string().uuid())
+    .min(1)
+    .required()
+    .messages({
+      'array.min': 'At least one suite ID is required',
+      'any.required': 'suiteIds is required',
+    }),
+});

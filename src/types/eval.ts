@@ -49,3 +49,47 @@ export interface UnifiedScenario {
   createdAt: Date;
   updatedAt: Date;
 }
+
+// ---------------------------------------------------------------------------
+// Eval Run types
+// ---------------------------------------------------------------------------
+
+export type EvalRunStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled';
+export type EvalRunResultStatus = 'pending' | 'running' | 'completed' | 'error' | 'skipped';
+
+export interface EvalRunAttributes {
+  id: string;
+  widgetId: string;
+  userId: string;
+  status: EvalRunStatus;
+  suiteIds: string[];
+  totalScenarios: number;
+  passedCount: number;
+  failedCount: number;
+  errorCount: number;
+  averageScore: number | null;
+  startedAt: Date | null;
+  completedAt: Date | null;
+  durationMs: number | null;
+  errorMessage: string | null;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+export interface EvalRunResultAttributes {
+  id: string;
+  runId: string;
+  scenarioId: string;
+  suiteId: string | null;
+  question: string;
+  expectedAnswers: string[];
+  actualResponse: string | null;
+  score: number | null;
+  passed: boolean | null;
+  scoringStrategy: string[];
+  strategyResults: Record<string, any>[];
+  status: EvalRunResultStatus;
+  errorMessage: string | null;
+  durationMs: number | null;
+  createdAt: Date;
+}
