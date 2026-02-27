@@ -5,6 +5,7 @@ export interface EvalSuiteAttributes {
   widgetId: string;
   name: string;
   description: string | null;
+  judgePrompt?: string;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -14,7 +15,7 @@ export interface EvalScenarioAttributes {
   suiteId: string;
   question: string;
   expectedAnswers: string[];
-  scoringStrategy: ScoringStrategy;
+  scoringStrategy: ScoringStrategy[];
   passThreshold: number;
   metadata: Record<string, any>;
   createdAt: Date;
@@ -22,10 +23,11 @@ export interface EvalScenarioAttributes {
 }
 
 // For file-based scenarios (tagged with source)
+// scoringStrategy accepts both single string and array from file input; normalize to array at load time
 export interface FileScenario {
   question: string;
   expectedAnswers: string[];
-  scoringStrategy: ScoringStrategy;
+  scoringStrategy: ScoringStrategy | ScoringStrategy[];
   passThreshold?: number;
   suite?: string;
   source: 'file';
@@ -39,7 +41,7 @@ export interface UnifiedScenario {
   suiteName: string;
   question: string;
   expectedAnswers: string[];
-  scoringStrategy: ScoringStrategy;
+  scoringStrategy: ScoringStrategy[];
   passThreshold: number;
   metadata: Record<string, any>;
   source: 'database' | 'file';

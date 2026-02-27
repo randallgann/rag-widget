@@ -49,14 +49,14 @@ class EvalScenarioService {
     // Load file-based scenarios
     const fileScenarios = this.loadFileScenarios(widgetId);
 
-    // Map file scenarios to UnifiedScenario shape
+    // Map file scenarios to UnifiedScenario shape (normalize scoringStrategy to array)
     const fileUnified: UnifiedScenario[] = fileScenarios.map((scenario, index) => ({
       id: `file-${scenario.sourceFile}-${index}`,
       suiteId: '',
       suiteName: scenario.suite || 'File-based',
       question: scenario.question,
       expectedAnswers: scenario.expectedAnswers,
-      scoringStrategy: scenario.scoringStrategy,
+      scoringStrategy: Array.isArray(scenario.scoringStrategy) ? scenario.scoringStrategy : [scenario.scoringStrategy],
       passThreshold: scenario.passThreshold ?? 0.70,
       metadata: {},
       source: 'file' as const,
@@ -89,7 +89,7 @@ class EvalScenarioService {
     suiteId?: string;
     question: string;
     expectedAnswers: string[];
-    scoringStrategy: ScoringStrategy;
+    scoringStrategy: ScoringStrategy[];
     passThreshold?: number;
     metadata?: Record<string, any>;
   }): Promise<EvalScenario> {
@@ -126,7 +126,7 @@ class EvalScenarioService {
   async updateScenario(scenarioId: string, data: Partial<{
     question: string;
     expectedAnswers: string[];
-    scoringStrategy: ScoringStrategy;
+    scoringStrategy: ScoringStrategy[];
     passThreshold: number;
     metadata: Record<string, any>;
   }>): Promise<EvalScenario> {
@@ -167,7 +167,7 @@ class EvalScenarioService {
     widgetId: string;
     question: string;
     expectedAnswers: string[];
-    scoringStrategy: ScoringStrategy;
+    scoringStrategy: ScoringStrategy[];
     passThreshold?: number;
     sourceFile: string;
     suiteId?: string;

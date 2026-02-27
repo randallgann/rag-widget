@@ -11,7 +11,7 @@ class EvalScenario extends Model<EvalScenarioAttributes, EvalScenarioCreationAtt
   public suiteId!: string;
   public question!: string;
   public expectedAnswers!: string[];
-  public scoringStrategy!: ScoringStrategy;
+  public scoringStrategy!: ScoringStrategy[];
   public passThreshold!: number;
   public metadata!: Record<string, any>;
   public createdAt!: Date;
@@ -53,8 +53,9 @@ EvalScenario.init(
       field: 'expected_answers'
     },
     scoringStrategy: {
-      type: DataTypes.STRING(20),
+      type: DataTypes.JSONB,
       allowNull: false,
+      defaultValue: ['keyword'],
       field: 'scoring_strategy'
     },
     passThreshold: {

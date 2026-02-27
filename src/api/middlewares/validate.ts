@@ -48,10 +48,13 @@ export const createScenarioSchema = Joi.object({
     .messages({
       'array.min': 'At least one expected answer is required',
     }),
-  scoringStrategy: Joi.string()
-    .valid(...scoringStrategyValues)
+  scoringStrategy: Joi.array()
+    .items(Joi.string().valid(...scoringStrategyValues))
+    .min(1)
     .required()
     .messages({
+      'array.min': 'At least one scoring strategy is required',
+      'any.required': 'At least one scoring strategy is required',
       'any.only': 'Scoring strategy must be one of: keyword, semantic, llm-judge',
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
@@ -75,10 +78,12 @@ export const updateScenarioSchema = Joi.object({
     .messages({
       'array.min': 'At least one expected answer is required',
     }),
-  scoringStrategy: Joi.string()
-    .valid(...scoringStrategyValues)
+  scoringStrategy: Joi.array()
+    .items(Joi.string().valid(...scoringStrategyValues))
+    .min(1)
     .optional()
     .messages({
+      'array.min': 'At least one scoring strategy is required',
       'any.only': 'Scoring strategy must be one of: keyword, semantic, llm-judge',
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
@@ -112,11 +117,12 @@ export const fileScenarioSchema = Joi.object({
     .messages({
       'array.min': 'At least one expected answer is required',
     }),
-  scoringStrategy: Joi.string()
-    .valid(...scoringStrategyValues)
-    .required()
+  scoringStrategy: Joi.alternatives().try(
+    Joi.string().valid(...scoringStrategyValues),
+    Joi.array().items(Joi.string().valid(...scoringStrategyValues)).min(1)
+  ).required()
     .messages({
-      'any.only': 'Scoring strategy must be one of: keyword, semantic, llm-judge',
+      'alternatives.types': 'Scoring strategy must be a valid strategy string or array of strategies (keyword, semantic, llm-judge)',
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
   suite: Joi.string().optional(),

@@ -874,7 +874,7 @@ CREATE TABLE IF NOT EXISTS eval_scenarios (
     suite_id UUID NOT NULL REFERENCES eval_suites(id) ON DELETE CASCADE,
     question TEXT NOT NULL,
     expected_answers JSONB NOT NULL DEFAULT '[]',
-    scoring_strategy VARCHAR(20) NOT NULL CHECK (scoring_strategy IN ('keyword', 'semantic', 'llm-judge')),
+    scoring_strategy JSONB NOT NULL DEFAULT '["keyword"]',
     pass_threshold NUMERIC(3,2) DEFAULT 0.70 CHECK (pass_threshold >= 0 AND pass_threshold <= 1),
     metadata JSONB DEFAULT '{}',
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -888,6 +888,6 @@ CREATE INDEX IF NOT EXISTS idx_eval_scenarios_suite_id ON eval_scenarios(suite_i
 COMMENT ON TABLE eval_suites IS 'Groups evaluation scenarios per widget for RAG quality testing';
 COMMENT ON TABLE eval_scenarios IS 'Individual question/expected-answer pairs with scoring configuration for RAG evaluation';
 COMMENT ON COLUMN eval_scenarios.expected_answers IS 'JSON array of acceptable answer strings';
-COMMENT ON COLUMN eval_scenarios.scoring_strategy IS 'Scoring method: keyword (exact match), semantic (embedding cosine), or llm-judge (LLM evaluation)';
+COMMENT ON COLUMN eval_scenarios.scoring_strategy IS 'JSON array of scoring strategies to apply: keyword, semantic, llm-judge. Example: ["keyword", "llm-judge"]';
 COMMENT ON COLUMN eval_scenarios.pass_threshold IS 'Minimum score (0.00-1.00) for a scenario to pass; defaults to 0.70';
 COMMENT ON COLUMN eval_scenarios.metadata IS 'Extensible JSON field for tags, forkedFrom, source tracking, etc.';
