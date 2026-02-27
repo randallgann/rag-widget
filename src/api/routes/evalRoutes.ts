@@ -1,7 +1,8 @@
 import { Router } from 'express';
 import { validateAuth0Token, requireAuth } from '../middlewares/auth';
-import { validate, createScenarioSchema, updateScenarioSchema, createSuiteSchema, updateSuiteSchema } from '../middlewares/validate';
+import { validate, createScenarioSchema, updateScenarioSchema, createSuiteSchema, updateSuiteSchema, triggerRunSchema } from '../middlewares/validate';
 import * as evalController from '../controllers/evalController';
+import * as evalRunController from '../controllers/evalRunController';
 
 const router = Router();
 
@@ -84,5 +85,44 @@ router.put('/:widgetId/eval/scenarios/:scenarioId', validateAuth0Token, requireA
  * @access  Private
  */
 router.delete('/:widgetId/eval/scenarios/:scenarioId', validateAuth0Token, requireAuth, evalController.deleteScenario);
+
+// ---------------------------------------------------------------------------
+// Run Routes
+// ---------------------------------------------------------------------------
+
+/**
+ * @route   POST /api/widgets/:widgetId/eval/runs
+ * @desc    Trigger a new eval run for selected suites
+ * @access  Private
+ */
+router.post('/:widgetId/eval/runs', validateAuth0Token, requireAuth, validate(triggerRunSchema), evalRunController.triggerRun);
+
+/**
+ * @route   GET /api/widgets/:widgetId/eval/runs
+ * @desc    List eval runs for a widget
+ * @access  Private
+ */
+router.get('/:widgetId/eval/runs', validateAuth0Token, requireAuth, evalRunController.listRuns);
+
+/**
+ * @route   GET /api/widgets/:widgetId/eval/runs/:runId
+ * @desc    Get eval run status and progress
+ * @access  Private
+ */
+router.get('/:widgetId/eval/runs/:runId', validateAuth0Token, requireAuth, evalRunController.getRunStatus);
+
+/**
+ * @route   POST /api/widgets/:widgetId/eval/runs/:runId/cancel
+ * @desc    Cancel an in-progress eval run
+ * @access  Private
+ */
+router.post('/:widgetId/eval/runs/:runId/cancel', validateAuth0Token, requireAuth, evalRunController.cancelRun);
+
+/**
+ * @route   GET /api/widgets/:widgetId/eval/runs/:runId/results
+ * @desc    Get per-scenario results for an eval run
+ * @access  Private
+ */
+router.get('/:widgetId/eval/runs/:runId/results', validateAuth0Token, requireAuth, evalRunController.getRunResults);
 
 export default router;

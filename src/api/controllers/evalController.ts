@@ -16,7 +16,7 @@ import { evalSuiteService } from '../../services/eval/evalSuiteService';
  * Authenticate user from request and verify they own the specified widget.
  * Returns the internal user ID and widget, or sends an error response and returns null.
  */
-async function authenticateAndVerifyOwnership(
+export async function authenticateAndVerifyOwnership(
   req: Request,
   res: Response,
   widgetId: string

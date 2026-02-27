@@ -73,6 +73,9 @@ import _ChatTelemetry from './db/models/ChatTelemetry';
 import GuardrailEvent from './db/models/GuardrailEvent';
 import EvalSuite from './db/models/EvalSuite';
 import EvalScenario from './db/models/EvalScenario';
+import EvalRun from './db/models/EvalRun';
+import EvalRunResult from './db/models/EvalRunResult';
+import { evalRunnerService } from './services/eval/evalRunnerService';
 
 // Import routes
 import authRoutes from './api/routes/authRoutes';
@@ -364,7 +367,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
@@ -449,6 +452,19 @@ if (process.env.NODE_ENV !== 'test') {
         logger.error('Failed to start kernel status monitor:', error);
         // Continue application execution even if monitor fails
       }
+
+      // Recover stuck eval runs from previous restart
+      evalRunnerService.recoverStuckRuns().catch(err => {
+        logger.warn('Failed to recover stuck eval runs on startup:', err);
+      });
+
+      // Periodic eval run retention purge (every 24 hours)
+      const RETENTION_PURGE_INTERVAL = 24 * 60 * 60 * 1000;
+      setInterval(() => {
+        evalRunnerService.purgeOldRuns().catch(err => {
+          logger.warn('Failed to purge old eval runs:', err);
+        });
+      }, RETENTION_PURGE_INTERVAL);
 
       // Start USP worker (only if Redis is configured)
       if (process.env.REDIS_HOST || process.env.NODE_ENV === 'production') {
