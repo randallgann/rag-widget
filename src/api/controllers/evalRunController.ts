@@ -1,9 +1,11 @@
 import { Request, Response, NextFunction } from 'express';
+import { QdrantClient } from '@qdrant/js-client-rest';
 import { logger } from '../../config/logger';
 import { evalRunnerService } from '../../services/eval/evalRunnerService';
 import { evalRunService } from '../../services/eval/evalRunService';
 import { evalRunResultService } from '../../services/eval/evalRunResultService';
 import { authenticateAndVerifyOwnership } from './evalController';
+import Widget from '../../db/models/Widget';
 
 // ---------------------------------------------------------------------------
 // Run Controllers
@@ -186,6 +188,63 @@ export const getRunResults = async (req: Request, res: Response, next: NextFunct
     });
   } catch (error: any) {
     logger.error('Error fetching eval run results:', error);
+    next(error);
+  }
+};
+
+// ---------------------------------------------------------------------------
+// Collection Info Controller
+// ---------------------------------------------------------------------------
+
+/**
+ * GET /:widgetId/eval/collection-info
+ * Get Qdrant collection metadata (document count, last modified) for a widget.
+ */
+export const getCollectionInfo = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { widgetId } = req.params;
+    const auth = await authenticateAndVerifyOwnership(req, res, widgetId);
+    if (!auth) return;
+
+    const widget = await Widget.findByPk(widgetId);
+    if (!widget) {
+      res.status(404).json({ status: 'error', message: 'Widget not found' });
+      return;
+    }
+
+    const collectionName = widget.qdrantCollectionName;
+
+    if (!collectionName) {
+      res.status(200).json({
+        status: 'success',
+        data: { documentCount: 0, lastModified: null },
+      });
+      return;
+    }
+
+    let documentCount = 0;
+    try {
+      const qdrantUrl = process.env.QDRANT_URL || 'http://localhost:6333';
+      const url = new URL(qdrantUrl);
+      const client = new QdrantClient({
+        host: url.hostname,
+        port: parseInt(url.port || '6333', 10),
+      });
+      const info = await client.getCollection(collectionName);
+      documentCount = info.points_count || 0;
+    } catch (qdrantError: any) {
+      logger.warn(`Failed to fetch Qdrant collection info for ${collectionName}:`, qdrantError.message);
+    }
+
+    res.status(200).json({
+      status: 'success',
+      data: {
+        documentCount,
+        lastModified: widget.qdrantCollectionLastUpdated || null,
+      },
+    });
+  } catch (error: any) {
+    logger.error('Error fetching collection info:', error);
     next(error);
   }
 };

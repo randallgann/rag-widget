@@ -87,6 +87,17 @@ router.put('/:widgetId/eval/scenarios/:scenarioId', validateAuth0Token, requireA
 router.delete('/:widgetId/eval/scenarios/:scenarioId', validateAuth0Token, requireAuth, evalController.deleteScenario);
 
 // ---------------------------------------------------------------------------
+// Collection Info Routes
+// ---------------------------------------------------------------------------
+
+/**
+ * @route   GET /api/widgets/:widgetId/eval/collection-info
+ * @desc    Get Qdrant collection metadata (document count, last modified)
+ * @access  Private
+ */
+router.get('/:widgetId/eval/collection-info', validateAuth0Token, requireAuth, evalRunController.getCollectionInfo);
+
+// ---------------------------------------------------------------------------
 // Run Routes
 // ---------------------------------------------------------------------------
 
