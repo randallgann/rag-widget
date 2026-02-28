@@ -2,6 +2,7 @@ import React from 'react';
 import { Table, TableHead, TableBody, TableRow, TableHeader, TableCell } from '../../../components/table';
 import { Badge } from '../../../components/badge';
 import { Heading } from '../../../components/heading';
+import { EvalRunDetail } from './EvalRunDetail';
 
 export interface EvalRunSummary {
   id: string;
@@ -23,6 +24,10 @@ interface EvalRunListProps {
   isLoading: boolean;
   selectedRunId: string | null;
   onSelectRun: (runId: string | null) => void;
+  activeRunId: string | null;
+  activeRunProgress: { completed: number; total: number } | null;
+  widgetId: string;
+  authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
 }
 
 const statusColorMap: Record<string, 'green' | 'blue' | 'yellow' | 'red' | 'zinc'> = {
@@ -40,7 +45,16 @@ function formatDuration(ms: number): string {
   return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`;
 }
 
-export const EvalRunList: React.FC<EvalRunListProps> = ({ runs, isLoading, selectedRunId, onSelectRun }) => {
+export const EvalRunList: React.FC<EvalRunListProps> = ({
+  runs,
+  isLoading,
+  selectedRunId,
+  onSelectRun,
+  activeRunId,
+  activeRunProgress,
+  widgetId,
+  authenticatedFetch,
+}) => {
   if (isLoading) {
     return (
       <div className="text-gray-500 dark:text-zinc-400 text-sm py-4">Loading...</div>
@@ -90,42 +104,71 @@ export const EvalRunList: React.FC<EvalRunListProps> = ({ runs, isLoading, selec
               : '--';
 
             const isSelected = run.id === selectedRunId;
+            const isActiveRun = run.id === activeRunId && (run.status === 'running' || run.status === 'pending');
 
             return (
-              <TableRow
-                key={run.id}
-                className={`cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800 ${
-                  isSelected ? 'bg-blue-50 dark:bg-blue-900/20' : ''
-                }`}
-                onClick={() => onSelectRun(isSelected ? null : run.id)}
-              >
-                <TableCell>
-                  <div className="text-sm">
-                    {new Date(run.createdAt).toLocaleDateString(undefined, {
-                      month: 'short',
-                      day: 'numeric',
-                      year: 'numeric',
-                    })}
-                  </div>
-                  <div className="text-xs text-gray-500 dark:text-zinc-500">
-                    {new Date(run.createdAt).toLocaleTimeString(undefined, {
-                      hour: '2-digit',
-                      minute: '2-digit',
-                    })}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <Badge color={statusColorMap[run.status] || 'zinc'}>
-                    {run.status}
-                  </Badge>
-                </TableCell>
-                <TableCell>{run.totalScenarios}</TableCell>
-                <TableCell>
-                  <span className={passRateColor}>{passRate}%</span>
-                </TableCell>
-                <TableCell>{avgScoreDisplay}</TableCell>
-                <TableCell>{durationDisplay}</TableCell>
-              </TableRow>
+              <React.Fragment key={run.id}>
+                <TableRow
+                  className={`cursor-pointer hover:bg-gray-50 dark:hover:bg-zinc-800 ${
+                    isSelected ? 'bg-blue-50 dark:bg-blue-900/20' : ''
+                  }`}
+                  onClick={() => onSelectRun(isSelected ? null : run.id)}
+                >
+                  <TableCell>
+                    <div className="text-sm">
+                      {new Date(run.createdAt).toLocaleDateString(undefined, {
+                        month: 'short',
+                        day: 'numeric',
+                        year: 'numeric',
+                      })}
+                    </div>
+                    <div className="text-xs text-gray-500 dark:text-zinc-500">
+                      {new Date(run.createdAt).toLocaleTimeString(undefined, {
+                        hour: '2-digit',
+                        minute: '2-digit',
+                      })}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {isActiveRun && activeRunProgress ? (
+                      <div>
+                        <span className="text-sm text-blue-600 dark:text-blue-400 font-medium">
+                          {activeRunProgress.completed}/{activeRunProgress.total} done
+                        </span>
+                        <div className="h-1 bg-gray-200 dark:bg-zinc-700 rounded mt-1">
+                          <div
+                            className="h-1 bg-blue-500 rounded transition-all duration-300"
+                            style={{
+                              width: `${activeRunProgress.total > 0 ? Math.round((activeRunProgress.completed / activeRunProgress.total) * 100) : 0}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : (
+                      <Badge color={statusColorMap[run.status] || 'zinc'}>
+                        {run.status}
+                      </Badge>
+                    )}
+                  </TableCell>
+                  <TableCell>{run.totalScenarios}</TableCell>
+                  <TableCell>
+                    <span className={passRateColor}>{passRate}%</span>
+                  </TableCell>
+                  <TableCell>{avgScoreDisplay}</TableCell>
+                  <TableCell>{durationDisplay}</TableCell>
+                </TableRow>
+                {isSelected && (
+                  <TableRow>
+                    <TableCell colSpan={6} className="p-0">
+                      <EvalRunDetail
+                        runId={run.id}
+                        widgetId={widgetId}
+                        authenticatedFetch={authenticatedFetch}
+                      />
+                    </TableCell>
+                  </TableRow>
+                )}
+              </React.Fragment>
             );
           })}
         </TableBody>
