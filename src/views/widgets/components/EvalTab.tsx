@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { createLogger } from '../../../utils/logger';
+import { EvalRunSummary } from '../../../types/eval';
 import { EvalCollectionInfo } from './EvalCollectionInfo';
 import { EvalRunList } from './EvalRunList';
 import { EvalTrendChart } from './EvalTrendChart';
@@ -12,21 +13,6 @@ export interface WidgetData {
   id: string;
   name: string;
   qdrantCollectionName?: string;
-}
-
-export interface EvalRunSummary {
-  id: string;
-  widgetId: string;
-  status: string;
-  totalScenarios: number;
-  passedCount: number;
-  failedCount: number;
-  errorCount: number;
-  averageScore: number | string | null;
-  durationMs: number | null;
-  startedAt: string | null;
-  completedAt: string | null;
-  createdAt: string;
 }
 
 interface EvalSuiteSummary {

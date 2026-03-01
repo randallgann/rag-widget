@@ -2,22 +2,8 @@ import React from 'react';
 import { Table, TableHead, TableBody, TableRow, TableHeader, TableCell } from '../../../components/table';
 import { Badge } from '../../../components/badge';
 import { Heading } from '../../../components/heading';
+import { EvalRunSummary } from '../../../types/eval';
 import { EvalRunDetail } from './EvalRunDetail';
-
-export interface EvalRunSummary {
-  id: string;
-  widgetId?: string;
-  status: string;
-  totalScenarios: number;
-  passedCount: number;
-  failedCount: number;
-  errorCount: number;
-  averageScore: number | string | null;
-  durationMs: number | null;
-  startedAt?: string | null;
-  completedAt: string | null;
-  createdAt: string;
-}
 
 interface EvalRunListProps {
   runs: EvalRunSummary[];
@@ -95,8 +81,8 @@ export const EvalRunList: React.FC<EvalRunListProps> = ({
                 ? 'text-yellow-600 dark:text-yellow-400'
                 : 'text-red-600 dark:text-red-400';
 
-            const avgScoreDisplay = run.averageScore !== null && run.averageScore !== undefined
-              ? (Number(run.averageScore) * 100).toFixed(1) + '%'
+            const avgScoreDisplay = run.averageScore !== null
+              ? (run.averageScore * 100).toFixed(1) + '%'
               : '--';
 
             const durationDisplay = run.durationMs !== null && run.durationMs !== undefined

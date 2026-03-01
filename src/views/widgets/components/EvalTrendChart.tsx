@@ -10,19 +10,7 @@ import {
   ResponsiveContainer,
 } from 'recharts';
 import { Heading } from '../../../components/heading';
-
-export interface EvalRunSummary {
-  id: string;
-  status: string;
-  totalScenarios: number;
-  passedCount: number;
-  failedCount: number;
-  errorCount: number;
-  averageScore: number | string | null;
-  durationMs: number | null;
-  completedAt: string | null;
-  createdAt: string;
-}
+import { EvalRunSummary } from '../../../types/eval';
 
 interface EvalTrendChartProps {
   runs: EvalRunSummary[];
@@ -40,7 +28,7 @@ export const EvalTrendChart: React.FC<EvalTrendChartProps> = ({ runs }) => {
     const passRate = run.totalScenarios > 0
       ? Math.round((run.passedCount / run.totalScenarios) * 100)
       : 0;
-    const averageScore = Math.round(Number(run.averageScore || 0) * 100);
+    const averageScore = Math.round((run.averageScore ?? 0) * 100);
     const date = new Date(run.createdAt).toLocaleDateString(undefined, {
       month: 'short',
       day: 'numeric',
