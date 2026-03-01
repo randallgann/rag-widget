@@ -5,7 +5,7 @@ export interface EvalSuiteAttributes {
   widgetId: string;
   name: string;
   description: string | null;
-  judgePrompt?: string;
+  judgePrompt: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -92,4 +92,31 @@ export interface EvalRunResultAttributes {
   errorMessage: string | null;
   durationMs: number | null;
   createdAt: Date;
+}
+
+// ---------------------------------------------------------------------------
+// Eval Run Summary (shared frontend type)
+// ---------------------------------------------------------------------------
+
+/**
+ * Summary shape returned by the API for eval run listings and consumed by
+ * all dashboard components (EvalTab, EvalRunList, EvalTrendChart).
+ *
+ * All fields are required. averageScore is normalized from the PostgreSQL
+ * NUMERIC(5,4) string representation to a JavaScript number at the API
+ * boundary so frontend components never need defensive Number() casts.
+ */
+export interface EvalRunSummary {
+  id: string;
+  widgetId: string;
+  status: string;
+  totalScenarios: number;
+  passedCount: number;
+  failedCount: number;
+  errorCount: number;
+  averageScore: number | null;
+  durationMs: number | null;
+  startedAt: string | null;
+  completedAt: string | null;
+  createdAt: string;
 }

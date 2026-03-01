@@ -3,7 +3,7 @@ import sequelize from '../../config/db';
 import { EvalSuiteAttributes } from '../../types/eval';
 
 interface EvalSuiteCreationAttributes extends Optional<EvalSuiteAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'description'
+  'id' | 'createdAt' | 'updatedAt' | 'description' | 'judgePrompt'
 > {}
 
 class EvalSuite extends Model<EvalSuiteAttributes, EvalSuiteCreationAttributes> implements EvalSuiteAttributes {
@@ -11,6 +11,7 @@ class EvalSuite extends Model<EvalSuiteAttributes, EvalSuiteCreationAttributes> 
   public widgetId!: string;
   public name!: string;
   public description!: string | null;
+  public judgePrompt!: string | null;
   public createdAt!: Date;
   public updatedAt!: Date;
 
@@ -51,6 +52,11 @@ EvalSuite.init(
     description: {
       type: DataTypes.TEXT,
       allowNull: true,
+    },
+    judgePrompt: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'judge_prompt',
     },
     createdAt: {
       type: DataTypes.DATE,

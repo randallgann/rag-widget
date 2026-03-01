@@ -859,6 +859,7 @@ CREATE TABLE IF NOT EXISTS eval_suites (
     widget_id UUID NOT NULL REFERENCES widgets(id) ON DELETE CASCADE,
     name VARCHAR(100) NOT NULL,
     description TEXT,
+    judge_prompt TEXT,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- Prevent duplicate suite names per widget

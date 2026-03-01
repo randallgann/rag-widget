@@ -90,7 +90,7 @@ export const getRunStatus = async (req: Request, res: Response, next: NextFuncti
           passedCount: run.passedCount,
           failedCount: run.failedCount,
           errorCount: run.errorCount,
-          averageScore: run.averageScore,
+          averageScore: run.averageScore !== null ? Number(run.averageScore) : null,
           startedAt: run.startedAt,
           completedAt: run.completedAt,
           durationMs: run.durationMs,
@@ -154,9 +154,25 @@ export const listRuns = async (req: Request, res: Response, next: NextFunction):
     const limit = parseInt(req.query.limit as string) || 20;
     const runs = await evalRunService.listRunsByWidget(widgetId, Math.min(limit, 100));
 
+    // Normalize averageScore from PostgreSQL NUMERIC string to JS number
+    const normalizedRuns = runs.map((run: any) => ({
+      id: run.id,
+      widgetId: run.widgetId,
+      status: run.status,
+      totalScenarios: run.totalScenarios,
+      passedCount: run.passedCount,
+      failedCount: run.failedCount,
+      errorCount: run.errorCount,
+      averageScore: run.averageScore !== null ? Number(run.averageScore) : null,
+      durationMs: run.durationMs,
+      startedAt: run.startedAt,
+      completedAt: run.completedAt,
+      createdAt: run.createdAt,
+    }));
+
     res.status(200).json({
       status: 'success',
-      data: { runs },
+      data: { runs: normalizedRuns },
     });
   } catch (error: any) {
     logger.error('Error listing eval runs:', error);
