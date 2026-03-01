@@ -39,7 +39,10 @@ class EvalScenarioService {
         expectedAnswers: scenario.expectedAnswers,
         scoringStrategy: scenario.scoringStrategy,
         passThreshold: Number(scenario.passThreshold),
-        metadata: scenario.metadata || {},
+        metadata: {
+          ...(scenario.metadata || {}),
+          ...(suite?.judgePrompt ? { judgePrompt: suite.judgePrompt } : {}),
+        },
         source: 'database' as const,
         createdAt: scenario.createdAt,
         updatedAt: scenario.updatedAt,

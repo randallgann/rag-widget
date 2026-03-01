@@ -301,9 +301,9 @@ export const createSuite = async (req: Request, res: Response, next: NextFunctio
     const auth = await authenticateAndVerifyOwnership(req, res, widgetId);
     if (!auth) return;
 
-    const { name, description } = req.body;
+    const { name, description, judgePrompt } = req.body;
 
-    const suite = await evalSuiteService.createSuite(widgetId, name, description);
+    const suite = await evalSuiteService.createSuite(widgetId, name, description, judgePrompt);
 
     res.status(201).json({
       status: 'success',
@@ -332,9 +332,9 @@ export const updateSuite = async (req: Request, res: Response, next: NextFunctio
       return;
     }
 
-    const { name, description } = req.body;
+    const { name, description, judgePrompt } = req.body;
 
-    const updated = await evalSuiteService.updateSuite(suiteId, { name, description });
+    const updated = await evalSuiteService.updateSuite(suiteId, { name, description, judgePrompt });
 
     res.status(200).json({
       status: 'success',

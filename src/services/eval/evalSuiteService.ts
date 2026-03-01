@@ -26,11 +26,12 @@ class EvalSuiteService {
   /**
    * Create a new suite for a widget.
    */
-  async createSuite(widgetId: string, name: string, description?: string): Promise<EvalSuite> {
+  async createSuite(widgetId: string, name: string, description?: string, judgePrompt?: string | null): Promise<EvalSuite> {
     const suite = await EvalSuite.create({
       widgetId,
       name,
       description: description || null,
+      judgePrompt: judgePrompt || null,
     });
     logger.info(`Created eval suite "${name}" for widget ${widgetId}`);
     return suite;
@@ -39,7 +40,7 @@ class EvalSuiteService {
   /**
    * Update an existing suite.
    */
-  async updateSuite(suiteId: string, data: { name?: string; description?: string }): Promise<EvalSuite> {
+  async updateSuite(suiteId: string, data: { name?: string; description?: string; judgePrompt?: string | null }): Promise<EvalSuite> {
     const suite = await EvalSuite.findByPk(suiteId);
     if (!suite) {
       throw new Error('Suite not found');
@@ -47,6 +48,7 @@ class EvalSuiteService {
 
     if (data.name !== undefined) suite.name = data.name;
     if (data.description !== undefined) suite.description = data.description;
+    if (data.judgePrompt !== undefined) suite.judgePrompt = data.judgePrompt || null;
     await suite.save();
 
     logger.info(`Updated eval suite ${suiteId}`);
