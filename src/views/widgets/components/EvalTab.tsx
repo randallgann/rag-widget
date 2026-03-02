@@ -1,11 +1,11 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { createLogger } from '../../../utils/logger';
 import { EvalRunSummary } from '../../../types/eval';
 import { EvalCollectionInfo } from './EvalCollectionInfo';
 import { EvalRunList } from './EvalRunList';
 import { EvalTrendChart } from './EvalTrendChart';
 import { Button } from '../../../components/button';
-import { PlayIcon } from '@heroicons/react/16/solid';
+import { PlayIcon, XMarkIcon } from '@heroicons/react/16/solid';
 
 const logger = createLogger('EVAL_TAB');
 
@@ -20,6 +20,11 @@ interface EvalSuiteSummary {
   name: string;
 }
 
+interface TriggerErrorState {
+  message: string;
+  details?: string;
+}
+
 interface EvalTabProps {
   widgetId: string;
   widget: WidgetData;
@@ -28,20 +33,32 @@ interface EvalTabProps {
 
 export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, authenticatedFetch }) => {
   const [runs, setRuns] = useState<EvalRunSummary[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [isRunsLoading, setIsRunsLoading] = useState(true);
+  const [isSuitesLoading, setIsSuitesLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
 
   // New state for run triggering and polling
   const [suites, setSuites] = useState<EvalSuiteSummary[]>([]);
+  const [scenarioCount, setScenarioCount] = useState<number | null>(null);
   const [isTriggering, setIsTriggering] = useState(false);
-  const [triggerError, setTriggerError] = useState<string | null>(null);
+  const [triggerError, setTriggerError] = useState<TriggerErrorState | null>(null);
+  const [showErrorDetails, setShowErrorDetails] = useState(false);
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunProgress, setActiveRunProgress] = useState<{ completed: number; total: number } | null>(null);
+  const [isCooldown, setIsCooldown] = useState(false);
+  const cooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Cleanup cooldown timer on unmount
+  useEffect(() => {
+    return () => {
+      if (cooldownRef.current) clearTimeout(cooldownRef.current);
+    };
+  }, []);
 
   const fetchRuns = useCallback(async () => {
     try {
-      setIsLoading(true);
+      setIsRunsLoading(true);
       setError(null);
       const response = await authenticatedFetch(`/api/widgets/${widgetId}/eval/runs`);
       if (!response.ok) {
@@ -62,27 +79,42 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
       logger.error('Error fetching eval runs', err);
       setError(err.message || 'Failed to load eval runs');
     } finally {
-      setIsLoading(false);
+      setIsRunsLoading(false);
     }
   }, [widgetId, authenticatedFetch, activeRunId]);
 
-  // Fetch suites on mount
+  // Fetch suites and scenarios on mount
   useEffect(() => {
-    const fetchSuites = async () => {
+    const fetchSuitesAndScenarios = async () => {
+      setIsSuitesLoading(true);
       try {
-        const response = await authenticatedFetch(`/api/widgets/${widgetId}/eval/suites`);
-        if (!response.ok) {
+        const [suitesResponse, scenariosResponse] = await Promise.all([
+          authenticatedFetch(`/api/widgets/${widgetId}/eval/suites`),
+          authenticatedFetch(`/api/widgets/${widgetId}/eval/scenarios`),
+        ]);
+
+        if (suitesResponse.ok) {
+          const suitesData = await suitesResponse.json();
+          setSuites(suitesData.data?.suites || []);
+        } else {
           logger.warn('Failed to fetch eval suites');
-          return;
         }
-        const data = await response.json();
-        setSuites(data.data?.suites || []);
+
+        if (scenariosResponse.ok) {
+          const scenariosData = await scenariosResponse.json();
+          setScenarioCount(scenariosData.data?.scenarios?.length || 0);
+        } else {
+          logger.warn('Failed to fetch eval scenarios');
+          setScenarioCount(0);
+        }
       } catch (err: any) {
-        logger.warn('Error fetching eval suites', err);
+        logger.warn('Error fetching eval suites/scenarios', err);
+      } finally {
+        setIsSuitesLoading(false);
       }
     };
 
-    fetchSuites();
+    fetchSuitesAndScenarios();
   }, [widgetId, authenticatedFetch]);
 
   useEffect(() => {
@@ -127,11 +159,12 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
   }, []);
 
   const handleTriggerRun = useCallback(async () => {
-    if (suites.length === 0 || isTriggering || activeRunId) return;
+    if (suites.length === 0 || isTriggering || activeRunId || isCooldown || scenarioCount === 0) return;
 
     try {
       setIsTriggering(true);
       setTriggerError(null);
+      setShowErrorDetails(false);
       const response = await authenticatedFetch(`/api/widgets/${widgetId}/eval/runs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -140,29 +173,55 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
 
       if (response.status === 429) {
         const data = await response.json();
-        setTriggerError(data.message || 'An eval run is already in progress');
+        setTriggerError({
+          message: data.message || 'An eval run is already in progress',
+          details: `HTTP 429 - Rate limited. Retry after ${data.retryAfter || 60}s.`,
+        });
+        setIsCooldown(true);
+        cooldownRef.current = setTimeout(() => setIsCooldown(false), 4000);
         return;
       }
 
       if (!response.ok) {
-        throw new Error('Failed to trigger eval run');
+        setTriggerError({
+          message: 'Failed to trigger eval run',
+          details: `HTTP ${response.status} ${response.statusText}`,
+        });
+        setIsCooldown(true);
+        cooldownRef.current = setTimeout(() => setIsCooldown(false), 4000);
+        return;
       }
 
       const data = await response.json();
-      const runId = data.data?.run?.id || data.data?.runId;
+      const runId = data.data?.run?.id;
       if (runId) {
         setActiveRunId(runId);
       }
       fetchRuns();
     } catch (err: any) {
       logger.error('Error triggering eval run', err);
-      setTriggerError(err.message || 'Failed to trigger eval run');
+      setTriggerError({
+        message: err.message || 'Failed to trigger eval run',
+        details: err.stack ? err.stack.split('\n').slice(0, 3).join('\n') : undefined,
+      });
+      setIsCooldown(true);
+      cooldownRef.current = setTimeout(() => setIsCooldown(false), 4000);
     } finally {
       setIsTriggering(false);
     }
-  }, [suites, isTriggering, activeRunId, widgetId, authenticatedFetch, fetchRuns]);
+  }, [suites, isTriggering, activeRunId, isCooldown, scenarioCount, widgetId, authenticatedFetch, fetchRuns]);
 
   const completedRuns = runs.filter(r => r.status === 'completed');
+
+  // Loading gate: wait for both suites and runs to load before rendering
+  if (isRunsLoading || isSuitesLoading) {
+    return (
+      <div className="space-y-4">
+        <EvalCollectionInfo widgetId={widgetId} authenticatedFetch={authenticatedFetch} />
+        <div className="text-sm text-gray-500 dark:text-zinc-400">Loading evaluation data...</div>
+      </div>
+    );
+  }
 
   if (error) {
     return (
@@ -177,21 +236,62 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
 
   return (
     <div className="space-y-6">
+      {triggerError && (
+        <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+          <div className="flex items-start justify-between">
+            <div className="flex-1">
+              <p className="text-sm font-medium text-red-700 dark:text-red-400">
+                {triggerError.message}
+              </p>
+              {triggerError.details && (
+                <button
+                  onClick={() => setShowErrorDetails(!showErrorDetails)}
+                  className="text-xs text-red-600 dark:text-red-400 hover:underline mt-1"
+                >
+                  {showErrorDetails ? 'Hide details' : 'Show details'}
+                </button>
+              )}
+              {showErrorDetails && triggerError.details && (
+                <pre className="mt-2 text-xs text-red-600 dark:text-red-500 bg-red-100 dark:bg-red-900/40 p-2 rounded overflow-x-auto">
+                  {triggerError.details}
+                </pre>
+              )}
+            </div>
+            <button
+              onClick={() => setTriggerError(null)}
+              className="ml-3 text-red-400 hover:text-red-600 dark:text-red-500 dark:hover:text-red-300"
+            >
+              <XMarkIcon className="h-4 w-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       <div className="flex justify-between items-center">
         <EvalCollectionInfo widgetId={widgetId} authenticatedFetch={authenticatedFetch} />
         <div className="flex items-center gap-3">
-          {triggerError && (
-            <p className="text-red-600 dark:text-red-400 text-sm">{triggerError}</p>
-          )}
-          {suites.length === 0 && !isLoading ? (
-            <p className="text-sm text-gray-500 dark:text-zinc-400">
-              No eval suites configured. Create suites to run evaluations.
-            </p>
+          {suites.length === 0 ? (
+            <Button
+              color="zinc"
+              disabled
+              title="Suite authoring coming soon"
+            >
+              Create Suite
+            </Button>
+          ) : suites.length > 0 && scenarioCount === 0 ? (
+            <Button
+              color="blue"
+              disabled
+              title="Add scenarios to your suite before running"
+            >
+              <PlayIcon className="h-4 w-4" data-slot="icon" />
+              Run Eval
+            </Button>
           ) : (
             <Button
               color="blue"
               onClick={handleTriggerRun}
-              disabled={suites.length === 0 || isTriggering || !!activeRunId}
+              disabled={suites.length === 0 || isTriggering || !!activeRunId || isCooldown || scenarioCount === 0}
             >
               <PlayIcon className="h-4 w-4" data-slot="icon" />
               {isTriggering ? 'Triggering...' : 'Run Eval'}
@@ -200,13 +300,13 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
         </div>
       </div>
 
-      {!isLoading && completedRuns.length >= 2 && (
+      {!isRunsLoading && completedRuns.length >= 2 && (
         <EvalTrendChart runs={runs} />
       )}
 
       <EvalRunList
         runs={runs}
-        isLoading={isLoading}
+        isLoading={isRunsLoading}
         selectedRunId={selectedRunId}
         onSelectRun={handleSelectRun}
         activeRunId={activeRunId}
