@@ -45,7 +45,7 @@ export const triggerRun = async (req: Request, res: Response, next: NextFunction
     // Return 202 immediately
     res.status(202).json({
       status: 'success',
-      data: { runId: run.id, status: run.status },
+      data: { run: { id: run.id, status: run.status } },
     });
 
     // Fire and forget: execute in background
