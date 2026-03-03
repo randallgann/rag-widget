@@ -271,22 +271,24 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
         <EvalCollectionInfo widgetId={widgetId} authenticatedFetch={authenticatedFetch} />
         <div className="flex items-center gap-3">
           {suites.length === 0 ? (
-            <Button
-              color="zinc"
-              disabled
-              title="Suite authoring coming soon"
-            >
-              Create Suite
-            </Button>
+            <span title="Suite authoring coming soon">
+              <Button
+                color="zinc"
+                disabled
+              >
+                Create Suite
+              </Button>
+            </span>
           ) : suites.length > 0 && scenarioCount === 0 ? (
-            <Button
-              color="blue"
-              disabled
-              title="Add scenarios to your suite before running"
-            >
-              <PlayIcon className="h-4 w-4" data-slot="icon" />
-              Run Eval
-            </Button>
+            <span title="Add scenarios to your suite before running">
+              <Button
+                color="blue"
+                disabled
+              >
+                <PlayIcon className="h-4 w-4" data-slot="icon" />
+                Run Eval
+              </Button>
+            </span>
           ) : (
             <Button
               color="blue"
