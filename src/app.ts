@@ -399,6 +399,13 @@ if (process.env.NODE_ENV !== 'test') {
         // Continue application execution - Stripe price IDs can be configured manually
       }
 
+      // Recover stuck eval runs from previous restart (must complete before serving traffic)
+      try {
+        await evalRunnerService.recoverStuckRuns();
+      } catch (err) {
+        logger.warn('Crash recovery failed -- stuck runs will be recovered on next restart:', err);
+      }
+
       // Start the server after successful database connection and session store init
       server.listen(PORT, () => {
         logger.info(`Server running on port ${PORT}`);
@@ -452,11 +459,6 @@ if (process.env.NODE_ENV !== 'test') {
         logger.error('Failed to start kernel status monitor:', error);
         // Continue application execution even if monitor fails
       }
-
-      // Recover stuck eval runs from previous restart
-      evalRunnerService.recoverStuckRuns().catch(err => {
-        logger.warn('Failed to recover stuck eval runs on startup:', err);
-      });
 
       // Periodic eval run retention purge (every 24 hours)
       const RETENTION_PURGE_INTERVAL = 24 * 60 * 60 * 1000;

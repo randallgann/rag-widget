@@ -345,13 +345,24 @@ async function finalizeRun(runId: string, startedAt: Date): Promise<void> {
 // ---------------------------------------------------------------------------
 
 /**
- * Recover runs stuck in 'running' state after service restart.
+ * Recover runs stuck in 'running' or 'pending' state after service restart.
+ * Logs each recovered run at WARN level and always logs recovery status at INFO level.
  */
 async function recoverStuckRuns(): Promise<void> {
-  const count = await evalRunService.recoverStuckRuns();
-  if (count > 0) {
-    logger.info(`Recovered ${count} stuck eval run(s) on startup`);
+  const recoveredRuns = await evalRunService.recoverStuckRuns();
+
+  if (recoveredRuns.length === 0) {
+    logger.info('Crash recovery: 0 runs to recover');
+    return;
   }
+
+  for (const run of recoveredRuns) {
+    logger.warn(
+      `Crash recovery: recovered run ${run.runId} (was '${run.previousStatus}'). ${run.completedCount} of ${run.totalScenarios} scenarios completed, ${run.skippedCount} skipped.`
+    );
+  }
+
+  logger.info(`Crash recovery complete: ${recoveredRuns.length} runs recovered`);
 }
 
 /**

@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import EvalRun from '../../db/models/EvalRun';
-import { EvalRunStatus } from '../../types/eval';
+import EvalRunResult from '../../db/models/EvalRunResult';
+import { EvalRunStatus, EvalRunResultStatus } from '../../types/eval';
 import { logger } from '../../config/logger';
 
 /**
@@ -93,23 +94,135 @@ async function updateSummary(
 }
 
 /**
- * Recover runs stuck in 'running' state (e.g., after service restart).
- * Sets them to 'failed' with a descriptive error message.
- * Returns count of recovered runs.
+ * Per-run recovery info returned by recoverStuckRuns().
  */
-async function recoverStuckRuns(): Promise<number> {
-  const [count] = await EvalRun.update(
+interface RecoveredRunInfo {
+  runId: string;
+  previousStatus: string;
+  totalScenarios: number;
+  completedCount: number;
+  skippedCount: number;
+}
+
+/**
+ * Recover a single stuck run: mark orphaned results as 'skipped',
+ * recalculate counts, and set the run to 'failed' with a descriptive message.
+ */
+async function recoverSingleRun(run: EvalRun, recoveryTimestamp: Date): Promise<void> {
+  // Fetch all results for this run
+  const results = await EvalRunResult.findAll({ where: { runId: run.id } });
+
+  // Count results by status
+  let completedCount = 0;
+  let errorCount = 0;
+  let orphanedCount = 0;
+  let passedCount = 0;
+  let failedCount = 0;
+
+  for (const result of results) {
+    if (result.status === 'completed') {
+      completedCount++;
+      if (result.passed === true) {
+        passedCount++;
+      } else {
+        failedCount++;
+      }
+    } else if (result.status === 'error') {
+      errorCount++;
+    } else if (result.status === 'pending' || result.status === 'running') {
+      orphanedCount++;
+    }
+  }
+
+  // For total scenarios: use results.length if > 0, otherwise fall back to run.totalScenarios
+  const totalScenarios = results.length > 0 ? results.length : run.totalScenarios;
+
+  // Mark orphaned results as 'skipped' (only if there are any)
+  if (orphanedCount > 0) {
+    await EvalRunResult.update(
+      {
+        status: 'skipped' as EvalRunResultStatus,
+        errorMessage: 'Skipped due to service restart',
+      },
+      {
+        where: {
+          runId: run.id,
+          status: { [Op.in]: ['pending', 'running'] },
+        },
+      }
+    );
+  }
+
+  // Build descriptive error message with formatted timestamp
+  const formattedTimestamp = recoveryTimestamp
+    .toISOString()
+    .replace('T', ' ')
+    .replace(/\.\d{3}Z$/, ' UTC');
+
+  let errorMessage: string;
+  if (run.status === 'running') {
+    errorMessage = `Run was in progress when service restarted at ${formattedTimestamp}. ${completedCount} of ${totalScenarios} scenarios completed before restart. ${orphanedCount} scenarios skipped.`;
+  } else {
+    // pending
+    errorMessage = `Run was queued when service restarted at ${formattedTimestamp}. 0 of ${totalScenarios} scenarios were evaluated. ${totalScenarios} scenarios skipped.`;
+  }
+
+  // Update the run to failed with recalculated counts
+  await EvalRun.update(
     {
       status: 'failed' as EvalRunStatus,
-      errorMessage: 'Service restarted during execution',
-      completedAt: new Date(),
+      errorMessage,
+      completedAt: recoveryTimestamp,
+      passedCount,
+      failedCount,
+      errorCount,
       updatedAt: new Date(),
     },
-    {
-      where: { status: 'running' },
-    }
+    { where: { id: run.id } }
   );
-  return count;
+}
+
+/**
+ * Recover runs stuck in 'running' or 'pending' state (e.g., after service restart).
+ * Marks orphaned results as 'skipped', recalculates progress counts, and produces
+ * per-run error messages with recovery timestamp and scenario breakdown.
+ * Returns array of recovered run info for structured logging by the orchestrator.
+ */
+async function recoverStuckRuns(): Promise<RecoveredRunInfo[]> {
+  const recoveryTimestamp = new Date();
+  const recoveredRuns: RecoveredRunInfo[] = [];
+
+  // Find ALL stuck runs (both 'running' and 'pending')
+  const stuckRuns = await EvalRun.findAll({
+    where: { status: { [Op.in]: ['running', 'pending'] } },
+  });
+
+  for (const run of stuckRuns) {
+    // Get result counts before recovery for the return info
+    const results = await EvalRunResult.findAll({ where: { runId: run.id } });
+    let completedCount = 0;
+    let orphanedCount = 0;
+    for (const result of results) {
+      if (result.status === 'completed') {
+        completedCount++;
+      } else if (result.status === 'pending' || result.status === 'running') {
+        orphanedCount++;
+      }
+    }
+    const totalScenarios = results.length > 0 ? results.length : run.totalScenarios;
+
+    await recoverSingleRun(run, recoveryTimestamp);
+
+    recoveredRuns.push({
+      runId: run.id,
+      previousStatus: run.status,
+      totalScenarios,
+      completedCount,
+      skippedCount: orphanedCount,
+    });
+  }
+
+  return recoveredRuns;
 }
 
 /**
