@@ -14,6 +14,7 @@ import { LibrarySkeleton } from '../components/loading/skeletons/LibrarySkeleton
 import { TableSkeleton } from '../components/loading/skeletons/TableSkeleton';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
+import { getLandingPageUrl } from '../utils/urlUtils';
 
 // Configuration interface
 interface AppConfig {
@@ -757,9 +758,12 @@ const App: React.FC = () => {
                 return <PageLoader message="Loading..." />;
               }
 
-              // Redirect to home if not authenticated
+              // Redirect to landing page if not authenticated
+              // Use full-page navigation so the request goes through ingress
+              // to the landing page service, rather than staying in the SPA
               if (!authState.isAuthenticated) {
-                return <Redirect to="/" />;
+                window.location.href = getLandingPageUrl();
+                return <PageLoader message="Redirecting..." />;
               }
 
               // Derive admin status for route guards
