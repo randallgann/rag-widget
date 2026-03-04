@@ -1,6 +1,8 @@
 import React, { useState, useEffect, useCallback } from 'react';
 import { UnifiedScenario } from '../../../types/eval';
 import { DeleteConfirmationDialog } from './DeleteConfirmationDialog';
+import { EvalScenarioRow } from './EvalScenarioRow';
+import { EvalScenarioForm } from './EvalScenarioForm';
 import { Button } from '../../../components/button';
 import { Badge } from '../../../components/badge';
 import { Input } from '../../../components/input';
@@ -75,6 +77,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
     scenarioNames: string[];
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
+  const [creatingScenarioInSuiteId, setCreatingScenarioInSuiteId] = useState<string | null>(null);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -109,7 +112,14 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
   }, [fetchData]);
 
   const getScenariosForSuite = (suiteId: string): UnifiedScenario[] => {
-    return scenarios.filter((s) => s.suiteId === suiteId);
+    const filtered = scenarios.filter((s) => s.suiteId === suiteId);
+    // Database scenarios first, then file-based; within each group sort by createdAt ascending
+    return filtered.sort((a, b) => {
+      if (a.source !== b.source) {
+        return a.source === 'database' ? -1 : 1;
+      }
+      return new Date(a.createdAt).getTime() - new Date(b.createdAt).getTime();
+    });
   };
 
   // --- Create suite ---
@@ -509,17 +519,61 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                   </div>
                 )}
 
-                {/* Expanded content: scenarios placeholder */}
+                {/* Expanded content: scenarios */}
                 {isExpanded && !isEditing && (
-                  <div className="border-t border-zinc-200 dark:border-zinc-700 px-4 py-3 bg-zinc-50 dark:bg-zinc-800/50">
+                  <div className="border-t border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/50">
                     {suite.description && (
-                      <p className="text-xs text-zinc-500 dark:text-zinc-400 mb-3">
+                      <p className="text-xs text-zinc-500 dark:text-zinc-400 px-4 pt-3 mb-2">
                         {suite.description}
                       </p>
                     )}
-                    <p className="text-sm text-zinc-500 dark:text-zinc-400 italic">
-                      Scenarios will appear here
-                    </p>
+                    <div className="pl-8 py-3 pr-4 space-y-2">
+                      {/* Add Scenario button */}
+                      <div className="mb-2">
+                        <Button
+                          plain
+                          onClick={() => setCreatingScenarioInSuiteId(suite.id)}
+                          disabled={creatingScenarioInSuiteId === suite.id}
+                        >
+                          <PlusIcon className="h-4 w-4" data-slot="icon" />
+                          Add Scenario
+                        </Button>
+                      </div>
+
+                      {/* Create scenario form */}
+                      {creatingScenarioInSuiteId === suite.id && (
+                        <EvalScenarioForm
+                          widgetId={widgetId}
+                          suiteId={suite.id}
+                          authenticatedFetch={authenticatedFetch}
+                          onSave={() => {
+                            setCreatingScenarioInSuiteId(null);
+                            fetchData();
+                          }}
+                          onCancel={() => setCreatingScenarioInSuiteId(null)}
+                        />
+                      )}
+
+                      {/* Scenario rows */}
+                      {suiteScenarios.length > 0 ? (
+                        suiteScenarios.map((scenario) => (
+                          <EvalScenarioRow
+                            key={scenario.id}
+                            scenario={scenario}
+                            widgetId={widgetId}
+                            authenticatedFetch={authenticatedFetch}
+                            activeRunId={activeRunId}
+                            onDataChange={fetchData}
+                          />
+                        ))
+                      ) : (
+                        !creatingScenarioInSuiteId && (
+                          <p className="text-sm text-zinc-500 dark:text-zinc-400 italic">
+                            No scenarios yet. Add one to get started.
+                          </p>
+                        )
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
