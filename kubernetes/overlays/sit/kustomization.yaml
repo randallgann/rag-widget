@@ -370,6 +370,18 @@ patches:
         value:
           iam.gke.io/gcp-service-account: rag-widget-sit-workload-sa@rag-widget.iam.gserviceaccount.com
 
+  # ============== REMOVE HPA FOR SIT ==============
+  # SIT doesn't need autoscaling - single replica is sufficient
+  - target:
+      kind: HorizontalPodAutoscaler
+      name: api-service-hpa
+    patch: |-
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata:
+        name: api-service-hpa
+      $patch: delete
+
   # ============== REDIS PATCHES ==============
   - target:
       kind: Deployment

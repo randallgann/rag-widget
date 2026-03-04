@@ -1,0 +1,17 @@
+{
+  "widgetId": "47795607-bf8c-4c73-90b5-5d4d73924597",
+  "scenarios": [
+    {
+      "question": "What is retrieval-augmented generation?",
+      "expectedAnswers": ["Retrieval-Augmented Generation combines a language model with an external knowledge retrieval system", "RAG retrieves relevant documents and uses them as context for generating responses"],
+      "scoringStrategy": ["semantic", "keyword"],
+      "passThreshold": 0.70
+    },
+    {
+      "question": "How does semantic search differ from keyword search?",
+      "expectedAnswers": ["Semantic search understands meaning and context while keyword search matches exact terms", "Semantic search uses embeddings to find conceptually similar results"],
+      "scoringStrategy": "semantic",
+      "passThreshold": 0.65
+    }
+  ]
+}

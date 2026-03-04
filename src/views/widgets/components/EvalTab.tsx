@@ -43,6 +43,8 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
   // New state for run triggering and polling
   const [suites, setSuites] = useState<EvalSuiteSummary[]>([]);
   const [scenarioCount, setScenarioCount] = useState<number | null>(null);
+  const [dbScenarioCount, setDbScenarioCount] = useState(0);
+  const [fileScenarioCount, setFileScenarioCount] = useState(0);
   const [isTriggering, setIsTriggering] = useState(false);
   const [triggerError, setTriggerError] = useState<TriggerErrorState | null>(null);
   const [showErrorDetails, setShowErrorDetails] = useState(false);
@@ -104,10 +106,15 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
 
         if (scenariosResponse.ok) {
           const scenariosData = await scenariosResponse.json();
-          setScenarioCount(scenariosData.data?.scenarios?.length || 0);
+          const allScenarios = scenariosData.data?.scenarios || [];
+          setScenarioCount(allScenarios.length);
+          setDbScenarioCount(allScenarios.filter((s: any) => s.source === 'database').length);
+          setFileScenarioCount(allScenarios.filter((s: any) => s.source === 'file').length);
         } else {
           logger.warn('Failed to fetch eval scenarios');
           setScenarioCount(0);
+          setDbScenarioCount(0);
+          setFileScenarioCount(0);
         }
       } catch (err: any) {
         logger.warn('Error fetching eval suites/scenarios', err);
@@ -310,10 +317,21 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
             </div>
           )}
 
-          <div className="flex justify-end items-center">
+          <div className="flex justify-between items-center">
+            {/* Run context summary */}
+            <div className="text-xs text-zinc-500 dark:text-zinc-400">
+              {suites.length > 0 && scenarioCount !== null && scenarioCount > 0 && (
+                <span>
+                  {suites.length} suite{suites.length !== 1 ? 's' : ''} ({dbScenarioCount} scenario{dbScenarioCount !== 1 ? 's' : ''})
+                  {fileScenarioCount > 0 && (
+                    <span> + {fileScenarioCount} file-based</span>
+                  )}
+                </span>
+              )}
+            </div>
             <div className="flex items-center gap-3">
               {suites.length === 0 ? (
-                <span title="Suite authoring coming soon">
+                <span title="Go to Suites & Scenarios to create a suite">
                   <Button
                     color="zinc"
                     disabled

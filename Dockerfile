@@ -5,7 +5,7 @@ ARG PORT=3000
 ARG APP_TYPE=admin-portal
 
 # Build stage
-FROM node:18-alpine AS build
+FROM node:20-alpine AS build
 
 WORKDIR /app
 
@@ -28,7 +28,7 @@ RUN if [ -d "widget-vanilla" ]; then \
     fi
 
 # Production stage
-FROM node:18-alpine
+FROM node:20-alpine
 
 # Pass arguments to the production stage
 ARG PORT
@@ -41,7 +41,7 @@ RUN apk --no-cache add curl
 
 # Copy package files and install production dependencies
 COPY package.json package-lock.json ./
-RUN npm ci --production
+RUN npm ci --omit=dev
 
 # Copy built files from build stage
 COPY --from=build /app/dist ./dist
@@ -56,6 +56,9 @@ COPY --from=build /app/tsconfig.json ./tsconfig.json
 
 # Copy widget-vanilla dist if it was built
 COPY --from=build /app/widget-vanilla/dist ./widget-vanilla/dist
+
+# Copy eval scenarios
+COPY --from=build /app/eval-scenarios ./eval-scenarios
 
 # Set labels to identify the image type
 LABEL app.type=$APP_TYPE

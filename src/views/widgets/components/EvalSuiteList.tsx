@@ -78,6 +78,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [creatingScenarioInSuiteId, setCreatingScenarioInSuiteId] = useState<string | null>(null);
+  const [fileBasedExpanded, setFileBasedExpanded] = useState(false);
 
   const fetchData = useCallback(async () => {
     setIsLoading(true);
@@ -581,6 +582,51 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
           })}
         </div>
       )}
+
+      {/* File-based scenarios section */}
+      {(() => {
+        const fileScenarios = scenarios.filter((s) => s.source === 'file');
+        if (fileScenarios.length === 0) return null;
+        return (
+          <div className="border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden opacity-75">
+            <div className="flex items-center px-4 py-3 bg-gray-50 dark:bg-zinc-800/50">
+              <button
+                onClick={() => setFileBasedExpanded((prev) => !prev)}
+                className="mr-2 text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300"
+              >
+                {fileBasedExpanded ? (
+                  <ChevronDownIcon className="h-4 w-4" />
+                ) : (
+                  <ChevronRightIcon className="h-4 w-4" />
+                )}
+              </button>
+              <span className="text-sm font-medium text-zinc-900 dark:text-white flex-1">
+                File-based Scenarios
+              </span>
+              <Badge color="zinc" className="mr-3">
+                {fileScenarios.length} scenario{fileScenarios.length !== 1 ? 's' : ''}
+              </Badge>
+              <Badge color="blue">Read-only</Badge>
+            </div>
+            {fileBasedExpanded && (
+              <div className="border-t border-zinc-200 dark:border-zinc-700 bg-gray-50 dark:bg-zinc-800/50">
+                <div className="pl-8 py-3 pr-4 space-y-2">
+                  {fileScenarios.map((scenario) => (
+                    <EvalScenarioRow
+                      key={scenario.id}
+                      scenario={scenario}
+                      widgetId={widgetId}
+                      authenticatedFetch={authenticatedFetch}
+                      activeRunId={activeRunId}
+                      onDataChange={fetchData}
+                    />
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Delete confirmation dialog */}
       <DeleteConfirmationDialog
