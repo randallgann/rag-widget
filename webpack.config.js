@@ -44,7 +44,8 @@ module.exports = {
         terserOptions: {
           compress: {
             drop_console: false,
-            pure_funcs: ['console.log', 'console.debug', 'console.info'],
+            // pure_funcs removed — log suppression handled at runtime by
+            // logger.ts based on /api/config showDebug flag
           },
         },
       }),

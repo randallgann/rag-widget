@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { BrowserRouter as Router, Route, Redirect, Switch } from 'react-router-dom';
 import { UserProfileResponse } from '@/types/api';
-import { createLogger } from '../utils/logger';
+import { createLogger, setVerboseLogging } from '../utils/logger';
 import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
 import { UploadProvider } from '../contexts/UploadContext';
@@ -395,6 +395,7 @@ const App: React.FC = () => {
         const result = await response.json();
         if (result.success && result.data) {
           setAppConfig(result.data);
+          setVerboseLogging(result.data.showDebug);
           logger.debug('App config loaded:', result.data);
         }
       }

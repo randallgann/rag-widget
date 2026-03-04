@@ -32,16 +32,30 @@ export interface CreateLoggerOptions {
 }
 
 /**
- * Determines if we're in a production environment.
- * Works in both Node.js and browser environments.
+ * Runtime verbose-logging flag, controlled by /api/config showDebug.
+ * Defaults to true so early logs (before config loads) are visible.
  */
-const isProduction = (): boolean => {
-  // Check for Node.js environment
-  if (typeof process !== 'undefined' && process.env) {
+let _verboseLogging: boolean = true;
+
+/**
+ * Set verbose logging at runtime. Called from App.tsx after /api/config responds.
+ */
+export const setVerboseLogging = (verbose: boolean): void => {
+  _verboseLogging = verbose;
+};
+
+/**
+ * Determines if verbose logs (debug/info) should be suppressed.
+ * - Node.js backend: uses real process.env.NODE_ENV
+ * - Browser: uses runtime flag from /api/config showDebug
+ */
+const shouldSuppressVerbose = (): boolean => {
+  if (typeof window === 'undefined') {
+    // Node.js backend: use real NODE_ENV
     return process.env.NODE_ENV === 'production';
   }
-  // In browser, assume development unless explicitly set
-  return false;
+  // Browser: use runtime flag from /api/config
+  return !_verboseLogging;
 };
 
 /**
@@ -72,12 +86,12 @@ export const createLogger = (context: string, options: CreateLoggerOptions = {})
 
   return {
     debug: (message: string, data?: any) => {
-      if (alwaysLogDebug || !isProduction()) {
+      if (alwaysLogDebug || !shouldSuppressVerbose()) {
         console.log(`[${context} DEBUG] ${message}`, data || '');
       }
     },
     info: (message: string, data?: any) => {
-      if (!isProduction()) {
+      if (!shouldSuppressVerbose()) {
         console.log(`[${context} INFO] ${message}`, data || '');
       }
     },
