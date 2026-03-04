@@ -4,6 +4,7 @@ import { EvalRunSummary } from '../../../types/eval';
 import { EvalCollectionInfo } from './EvalCollectionInfo';
 import { EvalRunList } from './EvalRunList';
 import { EvalTrendChart } from './EvalTrendChart';
+import { EvalSuiteList } from './EvalSuiteList';
 import { Button } from '../../../components/button';
 import { PlayIcon, XMarkIcon } from '@heroicons/react/16/solid';
 
@@ -37,6 +38,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
   const [isSuitesLoading, setIsSuitesLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [activeView, setActiveView] = useState<'runs' | 'suites'>('runs');
 
   // New state for run triggering and polling
   const [suites, setSuites] = useState<EvalSuiteSummary[]>([]);
@@ -121,9 +123,9 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
     fetchRuns();
   }, [fetchRuns]);
 
-  // Polling for in-progress runs
+  // Polling for in-progress runs (pauses when on suites view)
   useEffect(() => {
-    if (!activeRunId) return;
+    if (!activeRunId || activeView !== 'runs') return;
 
     const interval = setInterval(async () => {
       try {
@@ -152,7 +154,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
     }, 3000);
 
     return () => clearInterval(interval);
-  }, [activeRunId, widgetId, authenticatedFetch, fetchRuns]);
+  }, [activeRunId, activeView, widgetId, authenticatedFetch, fetchRuns]);
 
   const handleSelectRun = useCallback((runId: string | null) => {
     setSelectedRunId(runId);
@@ -246,86 +248,124 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
 
   return (
     <div className="space-y-6">
-      {triggerError && (
-        <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
-          <div className="flex items-start justify-between">
-            <div className="flex-1">
-              <p className="text-sm font-medium text-red-700 dark:text-red-400">
-                {triggerError.message}
-              </p>
-              {triggerError.details && (
-                <button
-                  onClick={() => setShowErrorDetails(!showErrorDetails)}
-                  className="text-xs text-red-600 dark:text-red-400 hover:underline mt-1"
-                >
-                  {showErrorDetails ? 'Hide details' : 'Show details'}
-                </button>
-              )}
-              {showErrorDetails && triggerError.details && (
-                <pre className="mt-2 text-xs text-red-600 dark:text-red-500 bg-red-100 dark:bg-red-900/40 p-2 rounded overflow-x-auto">
-                  {triggerError.details}
-                </pre>
-              )}
-            </div>
-            <button
-              onClick={() => setTriggerError(null)}
-              className="ml-3 text-red-400 hover:text-red-600 dark:text-red-500 dark:hover:text-red-300"
-            >
-              <XMarkIcon className="h-4 w-4" />
-            </button>
-          </div>
-        </div>
-      )}
+      <EvalCollectionInfo widgetId={widgetId} authenticatedFetch={authenticatedFetch} />
 
-      <div className="flex justify-between items-center">
-        <EvalCollectionInfo widgetId={widgetId} authenticatedFetch={authenticatedFetch} />
-        <div className="flex items-center gap-3">
-          {suites.length === 0 ? (
-            <span title="Suite authoring coming soon">
-              <Button
-                color="zinc"
-                disabled
-              >
-                Create Suite
-              </Button>
-            </span>
-          ) : suites.length > 0 && scenarioCount === 0 ? (
-            <span title="Add scenarios to your suite before running">
-              <Button
-                color="blue"
-                disabled
-              >
-                <PlayIcon className="h-4 w-4" data-slot="icon" />
-                Run Eval
-              </Button>
-            </span>
-          ) : (
-            <Button
-              color="blue"
-              onClick={handleTriggerRun}
-              disabled={suites.length === 0 || isTriggering || !!activeRunId || isCooldown || scenarioCount === 0}
-            >
-              <PlayIcon className="h-4 w-4" data-slot="icon" />
-              {isTriggering ? 'Triggering...' : 'Run Eval'}
-            </Button>
-          )}
-        </div>
+      {/* Sub-navigation tabs */}
+      <div className="border-b border-gray-200 dark:border-zinc-700">
+        <nav className="flex gap-4">
+          <button
+            onClick={() => setActiveView('runs')}
+            className={`py-2 px-1 border-b-2 text-sm font-medium transition-colors ${
+              activeView === 'runs'
+                ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+            }`}
+          >
+            Runs
+          </button>
+          <button
+            onClick={() => setActiveView('suites')}
+            className={`py-2 px-1 border-b-2 text-sm font-medium transition-colors ${
+              activeView === 'suites'
+                ? 'border-blue-600 text-blue-600 dark:border-blue-400 dark:text-blue-400'
+                : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-gray-300'
+            }`}
+          >
+            Suites &amp; Scenarios
+          </button>
+        </nav>
       </div>
 
-      {!isRunsLoading && completedRuns.length >= 2 && (
-        <EvalTrendChart runs={runs} />
-      )}
+      {/* View content */}
+      {activeView === 'runs' ? (
+        <>
+          {triggerError && (
+            <div className="p-4 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-lg">
+              <div className="flex items-start justify-between">
+                <div className="flex-1">
+                  <p className="text-sm font-medium text-red-700 dark:text-red-400">
+                    {triggerError.message}
+                  </p>
+                  {triggerError.details && (
+                    <button
+                      onClick={() => setShowErrorDetails(!showErrorDetails)}
+                      className="text-xs text-red-600 dark:text-red-400 hover:underline mt-1"
+                    >
+                      {showErrorDetails ? 'Hide details' : 'Show details'}
+                    </button>
+                  )}
+                  {showErrorDetails && triggerError.details && (
+                    <pre className="mt-2 text-xs text-red-600 dark:text-red-500 bg-red-100 dark:bg-red-900/40 p-2 rounded overflow-x-auto">
+                      {triggerError.details}
+                    </pre>
+                  )}
+                </div>
+                <button
+                  onClick={() => setTriggerError(null)}
+                  className="ml-3 text-red-400 hover:text-red-600 dark:text-red-500 dark:hover:text-red-300"
+                >
+                  <XMarkIcon className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
-      <EvalRunList
-        runs={runs}
-        isLoading={isRunsLoading}
-        selectedRunId={selectedRunId}
-        onSelectRun={handleSelectRun}
-        activeRunId={activeRunId}
-        activeRunProgress={activeRunProgress}
-        widgetId={widgetId}
-        authenticatedFetch={authenticatedFetch}
-      />
+          <div className="flex justify-end items-center">
+            <div className="flex items-center gap-3">
+              {suites.length === 0 ? (
+                <span title="Suite authoring coming soon">
+                  <Button
+                    color="zinc"
+                    disabled
+                  >
+                    Create Suite
+                  </Button>
+                </span>
+              ) : suites.length > 0 && scenarioCount === 0 ? (
+                <span title="Add scenarios to your suite before running">
+                  <Button
+                    color="blue"
+                    disabled
+                  >
+                    <PlayIcon className="h-4 w-4" data-slot="icon" />
+                    Run Eval
+                  </Button>
+                </span>
+              ) : (
+                <Button
+                  color="blue"
+                  onClick={handleTriggerRun}
+                  disabled={suites.length === 0 || isTriggering || !!activeRunId || isCooldown || scenarioCount === 0}
+                >
+                  <PlayIcon className="h-4 w-4" data-slot="icon" />
+                  {isTriggering ? 'Triggering...' : 'Run Eval'}
+                </Button>
+              )}
+            </div>
+          </div>
+
+          {!isRunsLoading && completedRuns.length >= 2 && (
+            <EvalTrendChart runs={runs} />
+          )}
+
+          <EvalRunList
+            runs={runs}
+            isLoading={isRunsLoading}
+            selectedRunId={selectedRunId}
+            onSelectRun={handleSelectRun}
+            activeRunId={activeRunId}
+            activeRunProgress={activeRunProgress}
+            widgetId={widgetId}
+            authenticatedFetch={authenticatedFetch}
+          />
+        </>
+      ) : (
+        <EvalSuiteList
+          widgetId={widgetId}
+          authenticatedFetch={authenticatedFetch}
+          activeRunId={activeRunId}
+        />
+      )}
     </div>
   );
 };
