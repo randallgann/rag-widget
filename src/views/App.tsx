@@ -155,14 +155,15 @@ const App: React.FC = () => {
       logger.warn('Could not decode token expiration time');
     }
 
-    // Then update the state - IMPORTANT: set isLoading to false since we now have a token
+    // Update auth state with token. isLoading is intentionally NOT changed here —
+    // callers are responsible for clearing isLoading after all prerequisite data
+    // (including user profile) is ready.
     setAuthState(prevState => {
       const newState = {
         ...prevState,
         accessToken: token,
         tokenExpiresAt: expiresAt,
         isAuthenticated: true,
-        isLoading: false  // Token obtained, loading complete
       };
 
       logger.debug('New auth state after setting token:', {
@@ -230,12 +231,19 @@ const App: React.FC = () => {
               hasEmail: !!data.user.email,
               role: data.user.role
             });
-            
+
             setAuthState(prevState => ({
               ...prevState,
               user: data.user,
               isAuthenticated: true,
-              isLoading: false
+              isLoading: false,  // Safe to render — user.role is available
+            }));
+          } else {
+            // Token exchanged but no user data — clear loading anyway
+            // (user profile will be fetched by component-level fallback)
+            setAuthState(prevState => ({
+              ...prevState,
+              isLoading: false,
             }));
           }
         } catch (error) {
@@ -462,31 +470,47 @@ const App: React.FC = () => {
             // Keep isAuthenticated true - the 401 handling in authenticatedFetch will retry
           }));
         } else {
-          // Token refresh succeeded - now fetch user profile with the new token
-          logger.debug('Token refreshed, fetching user profile');
+          // Token refresh succeeded — fetch user profile BEFORE clearing isLoading
+          // so that route guards have user.role available on first render
+          logger.debug('Token refreshed, fetching user profile before clearing isLoading');
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 10000);
           try {
             const profileResponse = await fetch('/api/auth/profile', {
               headers: {
                 'Authorization': `Bearer ${latestAccessToken.current}`
               },
-              credentials: 'include'
+              credentials: 'include',
+              signal: controller.signal
             });
+            clearTimeout(timeoutId);
 
             if (profileResponse.ok) {
               const profileData = await profileResponse.json();
               const user = profileData?.data?.user || profileData?.user || null;
-              logger.debug('User profile fetched after token refresh', { hasUser: !!user });
+              logger.debug('User profile fetched after token refresh', { hasUser: !!user, role: user?.role });
 
               setAuthState(prevState => ({
                 ...prevState,
-                user
+                user,
+                isLoading: false,  // NOW safe to render — user.role is available
+              }));
+            } else {
+              logger.error('Profile fetch returned non-OK status:', profileResponse.status);
+              setAuthState(prevState => ({
+                ...prevState,
+                isLoading: false,  // Clear loading — user will see degraded state
               }));
             }
           } catch (error) {
+            clearTimeout(timeoutId);
             logger.error('Failed to fetch user profile after token refresh:', error);
+            setAuthState(prevState => ({
+              ...prevState,
+              isLoading: false,  // Clear loading to avoid infinite spinner
+            }));
           }
         }
-        // If refresh succeeded, setAccessToken already set isLoading to false
       }
     };
 
