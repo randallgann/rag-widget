@@ -1,4 +1,5 @@
 import { logger } from '../../config/logger';
+import { config } from '../../config/environment';
 import { evalRunService } from './evalRunService';
 import { evalRunResultService } from './evalRunResultService';
 import { evalScenarioService } from './evalScenarioService';
@@ -32,6 +33,32 @@ function canStartRun(widgetId: string): { allowed: boolean; reason?: string } {
     return { allowed: false, reason: 'System concurrent run limit reached. Try again later.' };
   }
   return { allowed: true };
+}
+
+// ---------------------------------------------------------------------------
+// Pre-flight health check
+// ---------------------------------------------------------------------------
+
+/**
+ * Check if the chat-copilot service is reachable by probing its /healthz endpoint.
+ * Returns { healthy: true } if the service responds with 2xx within 5 seconds.
+ * Returns { healthy: false } for any failure: connection refused, timeout, 5xx.
+ * All failure modes are treated identically per design decision.
+ */
+async function checkChatServiceHealth(): Promise<{ healthy: boolean }> {
+  const baseUrl = config.kernelApi?.baseUrl || 'http://localhost:3080';
+  const healthUrl = `${baseUrl}/healthz`;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 5000);
+  try {
+    const response = await fetch(healthUrl, { method: 'GET', signal: controller.signal });
+    clearTimeout(timeout);
+    return { healthy: response.ok };
+  } catch (_error: any) {
+    clearTimeout(timeout);
+    logger.error(`Pre-flight health check failed: chat-copilot unreachable at ${healthUrl}`);
+    return { healthy: false };
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -378,6 +405,7 @@ async function purgeOldRuns(): Promise<void> {
 
 export const evalRunnerService = {
   canStartRun,
+  checkChatServiceHealth,
   cancelRun,
   executeRun,
   recoverStuckRuns,

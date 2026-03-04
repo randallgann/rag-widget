@@ -4,6 +4,7 @@ import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 const mockCreateRun = jest.fn<any>();
 const mockCanStartRun = jest.fn<any>();
 const mockExecuteRun = jest.fn<any>();
+const mockCheckChatServiceHealth = jest.fn<any>();
 const mockAuthenticateAndVerifyOwnership = jest.fn<any>();
 
 // Mock all dependencies BEFORE importing the controller
@@ -34,7 +35,7 @@ jest.mock('@/services/eval/evalRunService', () => ({
 
 jest.mock('@/services/eval/evalRunnerService', () => ({
   __esModule: true,
-  evalRunnerService: { canStartRun: mockCanStartRun, executeRun: mockExecuteRun }
+  evalRunnerService: { canStartRun: mockCanStartRun, executeRun: mockExecuteRun, checkChatServiceHealth: mockCheckChatServiceHealth }
 }));
 
 jest.mock('@/services/eval/evalRunResultService', () => ({
@@ -84,6 +85,9 @@ describe('evalRunController', () => {
 
     // Default: auth succeeds
     mockAuthenticateAndVerifyOwnership.mockResolvedValue({ userId: 'u1' });
+
+    // Default: health check passes
+    mockCheckChatServiceHealth.mockResolvedValue({ healthy: true });
   });
 
   describe('triggerRun', () => {
@@ -115,6 +119,31 @@ describe('evalRunController', () => {
       const jsonArg = (res.json as MockFn).mock.calls[0][0] as any;
       expect(jsonArg.status).toBe('error');
       expect(jsonArg.message).toBe('Limit reached');
+    });
+
+    it('returns 503 when chat-copilot is unreachable', async () => {
+      mockCanStartRun.mockReturnValue({ allowed: true });
+      mockCheckChatServiceHealth.mockResolvedValue({ healthy: false });
+
+      await triggerRun(req, res, next);
+
+      expect(res.status).toHaveBeenCalledWith(503);
+      const jsonArg = (res.json as MockFn).mock.calls[0][0] as any;
+      expect(jsonArg.status).toBe('error');
+      expect(jsonArg.code).toBe('SERVICE_UNAVAILABLE');
+      expect(jsonArg.message).toContain('unavailable');
+
+      // Verify no run was created
+      expect(mockCreateRun).not.toHaveBeenCalled();
+    });
+
+    it('does not check health if concurrency check fails', async () => {
+      mockCanStartRun.mockReturnValue({ allowed: false, reason: 'Limit reached' });
+
+      await triggerRun(req, res, next);
+
+      expect(mockCheckChatServiceHealth).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(429);
     });
   });
 });

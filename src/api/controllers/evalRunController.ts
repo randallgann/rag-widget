@@ -35,6 +35,18 @@ export const triggerRun = async (req: Request, res: Response, next: NextFunction
       return;
     }
 
+    // Pre-flight: verify chat-copilot is reachable
+    const healthCheck = await evalRunnerService.checkChatServiceHealth();
+    if (!healthCheck.healthy) {
+      logger.error('Pre-flight health check failed: chat-copilot service is unreachable');
+      res.status(503).json({
+        status: 'error',
+        code: 'SERVICE_UNAVAILABLE',
+        message: 'The evaluation service is currently unavailable. Please try again later.',
+      });
+      return;
+    }
+
     // Create the run record
     const run = await evalRunService.createRun({
       widgetId,
