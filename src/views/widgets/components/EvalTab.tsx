@@ -87,44 +87,45 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
     }
   }, [widgetId, authenticatedFetch, activeRunId]);
 
-  // Fetch suites and scenarios on mount
-  useEffect(() => {
-    const fetchSuitesAndScenarios = async () => {
-      setIsSuitesLoading(true);
-      try {
-        const [suitesResponse, scenariosResponse] = await Promise.all([
-          authenticatedFetch(`/api/widgets/${widgetId}/eval/suites`),
-          authenticatedFetch(`/api/widgets/${widgetId}/eval/scenarios`),
-        ]);
+  // Fetch suites and scenarios (callable for refresh after CRUD mutations)
+  const fetchSuitesAndScenarios = useCallback(async (isInitialLoad = false) => {
+    if (isInitialLoad) setIsSuitesLoading(true);
+    try {
+      const [suitesResponse, scenariosResponse] = await Promise.all([
+        authenticatedFetch(`/api/widgets/${widgetId}/eval/suites`),
+        authenticatedFetch(`/api/widgets/${widgetId}/eval/scenarios`),
+      ]);
 
-        if (suitesResponse.ok) {
-          const suitesData = await suitesResponse.json();
-          setSuites(suitesData.data?.suites || []);
-        } else {
-          logger.warn('Failed to fetch eval suites');
-        }
-
-        if (scenariosResponse.ok) {
-          const scenariosData = await scenariosResponse.json();
-          const allScenarios = scenariosData.data?.scenarios || [];
-          setScenarioCount(allScenarios.length);
-          setDbScenarioCount(allScenarios.filter((s: any) => s.source === 'database').length);
-          setFileScenarioCount(allScenarios.filter((s: any) => s.source === 'file').length);
-        } else {
-          logger.warn('Failed to fetch eval scenarios');
-          setScenarioCount(0);
-          setDbScenarioCount(0);
-          setFileScenarioCount(0);
-        }
-      } catch (err: any) {
-        logger.warn('Error fetching eval suites/scenarios', err);
-      } finally {
-        setIsSuitesLoading(false);
+      if (suitesResponse.ok) {
+        const suitesData = await suitesResponse.json();
+        setSuites(suitesData.data?.suites || []);
+      } else {
+        logger.warn('Failed to fetch eval suites');
       }
-    };
 
-    fetchSuitesAndScenarios();
+      if (scenariosResponse.ok) {
+        const scenariosData = await scenariosResponse.json();
+        const allScenarios = scenariosData.data?.scenarios || [];
+        setScenarioCount(allScenarios.length);
+        setDbScenarioCount(allScenarios.filter((s: any) => s.source === 'database').length);
+        setFileScenarioCount(allScenarios.filter((s: any) => s.source === 'file').length);
+      } else {
+        logger.warn('Failed to fetch eval scenarios');
+        setScenarioCount(0);
+        setDbScenarioCount(0);
+        setFileScenarioCount(0);
+      }
+    } catch (err: any) {
+      logger.warn('Error fetching eval suites/scenarios', err);
+    } finally {
+      if (isInitialLoad) setIsSuitesLoading(false);
+    }
   }, [widgetId, authenticatedFetch]);
+
+  // Initial load on mount
+  useEffect(() => {
+    fetchSuitesAndScenarios(true);
+  }, [fetchSuitesAndScenarios]);
 
   useEffect(() => {
     fetchRuns();
@@ -382,6 +383,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
           widgetId={widgetId}
           authenticatedFetch={authenticatedFetch}
           activeRunId={activeRunId}
+          onDataChange={fetchSuitesAndScenarios}
         />
       )}
     </div>

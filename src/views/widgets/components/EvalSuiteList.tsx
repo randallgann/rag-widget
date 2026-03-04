@@ -29,6 +29,7 @@ interface EvalSuiteListProps {
   widgetId: string;
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   activeRunId: string | null;
+  onDataChange?: () => void;
 }
 
 interface FormErrors {
@@ -57,6 +58,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
   widgetId,
   authenticatedFetch,
   activeRunId,
+  onDataChange,
 }) => {
   const [suites, setSuites] = useState<EvalSuiteSummary[]>([]);
   const [scenarios, setScenarios] = useState<UnifiedScenario[]>([]);
@@ -150,6 +152,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
       setCreateForm({ name: '', description: '', judgePrompt: '' });
       setCreateErrors({});
       await fetchData();
+      onDataChange?.();
     } catch (err: any) {
       setSaveError(err.message || 'Failed to create suite');
     } finally {
@@ -206,6 +209,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
       setEditingSuiteId(null);
       setEditErrors({});
       await fetchData();
+      onDataChange?.();
     } catch (err: any) {
       setSaveError(err.message || 'Failed to update suite');
     } finally {
@@ -245,6 +249,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
       }
       setDeleteTarget(null);
       await fetchData();
+      onDataChange?.();
     } catch (err: any) {
       setError(err.message || 'Failed to delete suite');
     } finally {
@@ -550,6 +555,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                           onSave={() => {
                             setCreatingScenarioInSuiteId(null);
                             fetchData();
+                            onDataChange?.();
                           }}
                           onCancel={() => setCreatingScenarioInSuiteId(null)}
                         />
@@ -564,7 +570,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                             widgetId={widgetId}
                             authenticatedFetch={authenticatedFetch}
                             activeRunId={activeRunId}
-                            onDataChange={fetchData}
+                            onDataChange={() => { fetchData(); onDataChange?.(); }}
                           />
                         ))
                       ) : (
@@ -618,7 +624,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                       widgetId={widgetId}
                       authenticatedFetch={authenticatedFetch}
                       activeRunId={activeRunId}
-                      onDataChange={fetchData}
+                      onDataChange={() => { fetchData(); onDataChange?.(); }}
                     />
                   ))}
                 </div>
