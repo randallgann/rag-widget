@@ -182,6 +182,16 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
         return;
       }
 
+      if (response.status === 503) {
+        const data = await response.json();
+        setTriggerError({
+          message: data.message || 'The evaluation service is currently unavailable. Please try again later.',
+        });
+        setIsCooldown(true);
+        cooldownRef.current = setTimeout(() => setIsCooldown(false), 4000);
+        return;
+      }
+
       if (!response.ok) {
         setTriggerError({
           message: 'Failed to trigger eval run',
