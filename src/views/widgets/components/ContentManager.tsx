@@ -138,7 +138,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
     const formData = new FormData();
     formData.append('file', data.file);
 
-    const uploadResponse = await authenticatedFetch('/api/upload', {
+    const uploadResponse = await authenticatedFetch('/api/uploads', {
       method: 'POST',
       body: formData
     });
@@ -148,7 +148,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
     }
 
     const uploadResult = await uploadResponse.json();
-    const gcsPath = uploadResult.data?.gcsPath || uploadResult.data?.path;
+    const gcsPath = uploadResult.data?.filePath || uploadResult.data?.gcsPath || uploadResult.data?.path;
 
     if (!gcsPath) {
       throw new Error('Upload succeeded but no GCS path returned');
