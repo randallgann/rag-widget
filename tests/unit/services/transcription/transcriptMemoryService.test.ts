@@ -1,0 +1,416 @@
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+
+// Mock all dependencies BEFORE importing the service
+
+jest.mock('@google-cloud/pubsub', () => ({
+  PubSub: jest.fn().mockImplementation(() => ({
+    subscription: jest.fn().mockReturnValue({
+      exists: jest.fn().mockImplementation(() => Promise.resolve([true])),
+      on: jest.fn(),
+      close: jest.fn(),
+    }),
+  })),
+}));
+
+jest.mock('@google-cloud/storage', () => ({
+  Storage: jest.fn().mockImplementation(() => ({})),
+}));
+
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: {
+    info: jest.fn(),
+    debug: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/config/environment', () => ({
+  __esModule: true,
+  config: {
+    gcp: {
+      projectId: 'test-project',
+      pubsub: {
+        videoProcessingResultsTopic: 'test-results-topic',
+        videoProcessingResultsSubscription: 'test-results-sub',
+      },
+    },
+    kernelApi: {
+      baseUrl: 'http://test-chat-copilot:3080',
+    },
+  },
+}));
+
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: {
+    findOne: jest.fn(),
+    findByPk: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    findAll: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Upload', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Folder', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Widget', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/ContentSource', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+// Now import after mocks
+import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
+import Widget from '../../../../src/db/models/Widget';
+import Channel from '../../../../src/db/models/Channel';
+import Folder from '../../../../src/db/models/Folder';
+import ContentSource from '../../../../src/db/models/ContentSource';
+import { logger } from '../../../../src/config/logger';
+
+type MockFn = jest.Mock<any>;
+const mockResolvedValue = (value: any) => jest.fn().mockImplementation(() => Promise.resolve(value));
+const mockRejectedValue = (value: any) => jest.fn().mockImplementation(() => Promise.reject(value));
+
+describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
+  let service: TranscriptMemoryService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    // Mock global.fetch for importToChatCopilot
+    (global as any).fetch = jest.fn();
+  });
+
+  describe('updateWidgetQdrantStatus helper', () => {
+    it('sets status to created on first import (qdrantCollectionCreatedAt is null)', async () => {
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: null,
+        update: mockResolvedValue(undefined),
+      };
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      // Call the private method via bracket notation
+      await (service as any).updateWidgetQdrantStatus('widget-1', 'test-collection');
+
+      expect(Widget.findByPk).toHaveBeenCalledWith('widget-1');
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          qdrantCollectionStatus: 'created',
+          qdrantCollectionName: 'test-collection',
+          qdrantCollectionError: null,
+          qdrantCollectionLastUpdated: expect.any(Date),
+          qdrantCollectionCreatedAt: expect.any(Date),
+        })
+      );
+    });
+
+    it('preserves existing qdrantCollectionCreatedAt when already set', async () => {
+      const existingDate = new Date('2025-01-01');
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: existingDate,
+        update: mockResolvedValue(undefined),
+      };
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      await (service as any).updateWidgetQdrantStatus('widget-1', 'test-collection');
+
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          qdrantCollectionCreatedAt: expect.any(Date),
+        })
+      );
+      // Verify it was called but qdrantCollectionCreatedAt is NOT in the update
+      const updateCall = mockWidget.update.mock.calls[0][0] as Record<string, any>;
+      expect(updateCall.qdrantCollectionCreatedAt).toBeUndefined();
+    });
+
+    it('handles widget not found gracefully', async () => {
+      (Widget.findByPk as MockFn).mockResolvedValue(null);
+
+      // Should not throw
+      await (service as any).updateWidgetQdrantStatus('nonexistent', 'test-collection');
+
+      expect(logger.warn).toHaveBeenCalledWith(
+        expect.stringContaining('nonexistent')
+      );
+    });
+
+    it('handles DB error gracefully', async () => {
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: null,
+        update: mockRejectedValue(new Error('DB connection lost')),
+      };
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      // Should not throw
+      await (service as any).updateWidgetQdrantStatus('widget-1', 'test-collection');
+
+      expect(logger.error).toHaveBeenCalledWith(
+        expect.stringContaining('widget-1'),
+        expect.any(Error)
+      );
+    });
+  });
+
+  describe('processWidgetContent - calls updateWidgetQdrantStatus on success', () => {
+    it('updates widget qdrant status after successful import', async () => {
+      const mockWidget = {
+        id: 'widget-1',
+        channelId: null,
+        slug: 'test-slug',
+        update: mockResolvedValue(undefined),
+      };
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+      (ContentSource.findByPk as MockFn).mockResolvedValue({ widgetId: 'widget-1' });
+      (ContentSource.update as MockFn).mockResolvedValue([1]);
+
+      // Mock successful import
+      (global as any).fetch = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-1',
+          status: 'success',
+          collectionName: 'cc-user-1-test-slug-default',
+          segmentsImported: 5,
+        }),
+      });
+
+      const completionData = {
+        message_id: 'msg-1',
+        type: 'widget_content' as const,
+        content_source_id: 'cs-1',
+        widget_id: 'widget-1',
+        user_id: 'user-1',
+        source_type: 'upload' as const,
+        status: 'completed' as const,
+        segments: [{ text: 'Hello world', start_time: 0, end_time: 10 }],
+        metadata: {
+          title: 'Test Doc',
+          chunkCount: 1,
+          totalCharacters: 11,
+        },
+        timestamp: new Date().toISOString(),
+      };
+
+      await (service as any).processWidgetContent(completionData);
+
+      // Widget.findByPk should be called at least twice:
+      // once for processWidgetContent setup, once for updateWidgetQdrantStatus
+      expect(Widget.findByPk).toHaveBeenCalledWith('widget-1');
+
+      // The widget's update should have been called with qdrant status
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          qdrantCollectionStatus: 'created',
+          qdrantCollectionName: 'cc-user-1-test-slug-default',
+        })
+      );
+    });
+  });
+
+  describe('processTranscript - calls updateWidgetQdrantStatus on success', () => {
+    it('finds widget via channel and updates status after video import', async () => {
+      const mockChannel = {
+        id: 'channel-1',
+        userId: 'user-1',
+        folderId: null,
+      };
+      const mockVideo = {
+        id: 'db-video-1',
+        channelId: 'channel-1',
+        youtubeId: 'yt-123',
+        title: 'Test Video',
+      };
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: null,
+        update: mockResolvedValue(undefined),
+      };
+
+      // findVideoByYouTubeId
+      const Video = (await import('../../../../src/db/models/Video')).default;
+      (Video.findOne as MockFn).mockResolvedValue(mockVideo);
+      (Video.findByPk as MockFn).mockResolvedValue(mockVideo);
+      (Video.update as MockFn).mockResolvedValue([1]);
+
+      (Channel.findByPk as MockFn).mockResolvedValue(mockChannel);
+      (Widget.findOne as MockFn).mockResolvedValue(mockWidget);
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      // Mock GCS download
+      const transcriptJson = JSON.stringify({
+        video_id: 'yt-123',
+        video_title: 'Test Video',
+        video_url: 'https://youtube.com/watch?v=yt-123',
+        segments: [{ text: 'Hello', start_time: 0, end_time: 5 }],
+      });
+      const mockStorage = {
+        bucket: jest.fn().mockReturnValue({
+          file: jest.fn().mockReturnValue({
+            exists: mockResolvedValue([true]),
+            download: mockResolvedValue([Buffer.from(transcriptJson)]),
+          }),
+        }),
+      };
+      (service as any).storageClient = mockStorage;
+
+      // Mock successful chat-copilot import
+      (global as any).fetch = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-1',
+          status: 'success',
+          collectionName: 'cc-user-1-channel-1-default',
+          segmentsImported: 1,
+        }),
+      });
+
+      const completionData = {
+        message_id: 'msg-1',
+        video_id: 'yt-123',
+        video_url: 'https://youtube.com/watch?v=yt-123',
+        status: 'completed' as const,
+        transcript_location: 'gs://test-bucket/transcripts/yt-123.json',
+        timestamp: new Date().toISOString(),
+      };
+
+      await (service as any).processTranscript(completionData);
+
+      // Should find widget via channel
+      expect(Widget.findOne).toHaveBeenCalledWith({ where: { channelId: 'channel-1' } });
+
+      // Should update widget qdrant status
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          qdrantCollectionStatus: 'created',
+          qdrantCollectionName: 'cc-user-1-channel-1-default',
+        })
+      );
+    });
+  });
+
+  describe('processDocument - calls updateWidgetQdrantStatus on success', () => {
+    it('finds widget via folder→channel and updates status after document import', async () => {
+      const mockUpload = {
+        id: 'upload-1',
+        title: 'Test Doc',
+      };
+      const mockFolder = {
+        id: 'folder-1',
+        slug: 'my-folder',
+      };
+      const mockChannel = {
+        id: 'channel-1',
+        folderId: 'folder-1',
+      };
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: null,
+        update: mockResolvedValue(undefined),
+      };
+
+      const Upload = (await import('../../../../src/db/models/Upload')).default;
+      (Upload.findByPk as MockFn).mockResolvedValue(mockUpload);
+      (Upload.update as MockFn).mockResolvedValue([1]);
+
+      (Folder.findByPk as MockFn).mockResolvedValue(mockFolder);
+      (Channel.findAll as MockFn).mockResolvedValue([mockChannel]);
+      (Widget.findOne as MockFn).mockResolvedValue(mockWidget);
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      // Mock successful chat-copilot import
+      (global as any).fetch = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-1',
+          status: 'success',
+          collectionName: 'cc-user-1-my-folder-default',
+          segmentsImported: 3,
+        }),
+      });
+
+      const completionData = {
+        message_id: 'msg-1',
+        type: 'document' as const,
+        upload_id: 'upload-1',
+        video_id: 'upload-1',
+        user_id: 'user-1',
+        channel_id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890', // valid UUID (folderId)
+        status: 'completed' as const,
+        segments: [
+          { text: 'Paragraph 1', start_time: 0, end_time: 10 },
+          { text: 'Paragraph 2', start_time: 10, end_time: 20 },
+          { text: 'Paragraph 3', start_time: 20, end_time: 30 },
+        ],
+        metadata: {
+          documentType: 'pdf' as const,
+          filename: 'test.pdf',
+          title: 'Test Doc',
+          chunkCount: 3,
+          totalCharacters: 300,
+          estimatedTokens: 75,
+        },
+        timestamp: new Date().toISOString(),
+      };
+
+      await (service as any).processDocument(completionData);
+
+      // Should find channels by folderId
+      expect(Channel.findAll).toHaveBeenCalledWith({
+        where: { folderId: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890' },
+      });
+
+      // Should find widget via channel
+      expect(Widget.findOne).toHaveBeenCalledWith({ where: { channelId: 'channel-1' } });
+
+      // Should update widget qdrant status
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          qdrantCollectionStatus: 'created',
+          qdrantCollectionName: 'cc-user-1-my-folder-default',
+        })
+      );
+    });
+  });
+});

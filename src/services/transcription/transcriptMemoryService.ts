@@ -447,6 +447,9 @@ export class TranscriptMemoryService extends EventEmitter {
 
         logger.info(`Successfully imported content for ${content_source_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
 
+        // Update widget Qdrant collection status
+        await this.updateWidgetQdrantStatus(widget_id, importResponse.collectionName);
+
         // Emit success event
         this.emit('widgetContentImported', {
           contentSourceId: content_source_id,
@@ -617,7 +620,15 @@ export class TranscriptMemoryService extends EventEmitter {
         await this.updateVideoStatus(video.id, 'completed', 100, 'completed');
         
         logger.info(`Successfully imported transcript for video ${video_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
-        
+
+        // Update widget Qdrant collection status via channel
+        if (channel) {
+          const videoWidget = await Widget.findOne({ where: { channelId: channel.id } });
+          if (videoWidget) {
+            await this.updateWidgetQdrantStatus(videoWidget.id, importResponse.collectionName);
+          }
+        }
+
         // Emit success event
         this.emit('transcriptImported', {
           videoId: video_id,
@@ -724,6 +735,17 @@ export class TranscriptMemoryService extends EventEmitter {
         await this.updateUploadStatus(upload_id, 'completed', 100, 'completed');
 
         logger.info(`Successfully imported document for upload ${upload_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
+
+        // Update widget Qdrant collection status via folder → channel → widget
+        if (isValidUuid) {
+          const channels = await Channel.findAll({ where: { folderId: channel_id } });
+          for (const ch of channels) {
+            const docWidget = await Widget.findOne({ where: { channelId: ch.id } });
+            if (docWidget) {
+              await this.updateWidgetQdrantStatus(docWidget.id, importResponse.collectionName);
+            }
+          }
+        }
 
         // Emit success event
         this.emit('documentImported', {
@@ -866,6 +888,37 @@ export class TranscriptMemoryService extends EventEmitter {
     }
   }
   
+  /**
+   * Update widget's Qdrant collection status after successful import.
+   * Best-effort: logs errors but does not throw (import already succeeded).
+   */
+  private async updateWidgetQdrantStatus(widgetId: string, collectionName: string) {
+    try {
+      const widget = await Widget.findByPk(widgetId);
+      if (!widget) {
+        logger.warn(`Cannot update Qdrant status: widget ${widgetId} not found`);
+        return;
+      }
+
+      const updateData: Record<string, any> = {
+        qdrantCollectionStatus: 'created',
+        qdrantCollectionName: collectionName,
+        qdrantCollectionLastUpdated: new Date(),
+        qdrantCollectionError: null,
+      };
+
+      // Only set createdAt on first creation
+      if (!widget.qdrantCollectionCreatedAt) {
+        updateData.qdrantCollectionCreatedAt = new Date();
+      }
+
+      await widget.update(updateData);
+      logger.info(`Updated widget ${widgetId} Qdrant status to 'created' (collection: ${collectionName})`);
+    } catch (error: any) {
+      logger.error(`Error updating Qdrant status for widget ${widgetId}:`, error);
+    }
+  }
+
   /**
    * Import transcript to chat-copilot memory
    */
