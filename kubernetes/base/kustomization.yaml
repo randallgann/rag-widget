@@ -1,18 +1,11 @@
-# Kustomize base configuration for rag-widget
-# This references the existing manifests in the parent kubernetes/ directory
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 
-# Reference existing manifests from parent directory
 resources:
-  - ../api-service.yml
-  - ../frontend.yml
-  - ../postgres.yml
-  - ../qdrant.yml
-  - ../chat-copilot-webapi.yml
-  - ../youtube-video-transcriptor.yml
-  - ../redis.yml
-
-# Common labels for all resources
-commonLabels:
-  project: rag-widget
+  - api-service.yml
+  - frontend.yml
+  - postgres.yml
+  - qdrant.yml
+  - chat-copilot-webapi.yml
+  - youtube-video-transcriptor.yml
+  - redis.yml

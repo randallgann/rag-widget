@@ -96,12 +96,12 @@ print_status "=== Starting Resource Cleanup ==="
 # Delete application services (in reverse deployment order)
 resources=(
     "kubernetes/ingress.yml"
-    "kubernetes/youtube-video-transcriptor.yml"
-    "kubernetes/qdrant.yml"
-    "kubernetes/chat-copilot-webapi.yml"
-    "kubernetes/frontend.yml"
-    "kubernetes/api-service.yml"
-    "kubernetes/postgres.yml"
+    "kubernetes/base/youtube-video-transcriptor.yml"
+    "kubernetes/base/qdrant.yml"
+    "kubernetes/base/chat-copilot-webapi.yml"
+    "kubernetes/base/frontend.yml"
+    "kubernetes/base/api-service.yml"
+    "kubernetes/base/postgres.yml"
 )
 
 for resource in "${resources[@]}"; do

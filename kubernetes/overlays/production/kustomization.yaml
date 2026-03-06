@@ -8,14 +8,8 @@ namespace: rag-widget
 
 # Resources - directly referencing manifests
 resources:
-  # Existing manifests from kubernetes/ root
-  - ../../api-service.yml
-  - ../../frontend.yml
-  - ../../postgres.yml
-  - ../../qdrant.yml
-  - ../../chat-copilot-webapi.yml
-  - ../../youtube-video-transcriptor.yml
-  - ../../redis.yml
+  # Base manifests
+  - ../../base
   # Production-specific resources
   - namespace.yaml
   - gcp-config.yaml
@@ -246,6 +240,21 @@ patches:
               configMapKeyRef:
                 name: gcp-config
                 key: URL_PROCESSING_SUBSCRIPTION
+          - name: GCS_UPLOAD_BUCKET
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: GCS_UPLOAD_BUCKET
+          - name: UPLOAD_PROCESSING_TOPIC
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: UPLOAD_PROCESSING_TOPIC
+          - name: UPLOAD_PROCESSING_SUBSCRIPTION
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: UPLOAD_PROCESSING_SUBSCRIPTION
           - name: QDRANT_URL
             value: "http://qdrant:6333"
 
@@ -313,11 +322,6 @@ patches:
       - op: replace
         path: /spec/template/spec/containers/0/imagePullPolicy
         value: IfNotPresent
-      - op: add
-        path: /spec/template/spec/containers/0/env/-
-        value:
-          name: PGDATA
-          value: /var/lib/postgresql/data/pgdata
       - op: replace
         path: /spec/template/spec/containers/0/resources
         value:

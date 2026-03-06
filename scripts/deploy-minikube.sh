@@ -71,19 +71,19 @@ fi
 # Storage is included in postgres.yml, skipping separate storage file
 
 echo "  → Applying database..."
-kubectl apply -f kubernetes/postgres.yml
+kubectl apply -f kubernetes/base/postgres.yml
 
 echo "  → Applying Redis (for job queues)..."
-kubectl apply -f kubernetes/redis.yml
+kubectl apply -f kubernetes/base/redis.yml
 
 echo "  → Applying core services..."
-kubectl apply -f kubernetes/api-service.yml
-kubectl apply -f kubernetes/frontend.yml
-kubectl apply -f kubernetes/qdrant.yml
-kubectl apply -f kubernetes/chat-copilot-webapi.yml
+kubectl apply -f kubernetes/base/api-service.yml
+kubectl apply -f kubernetes/base/frontend.yml
+kubectl apply -f kubernetes/base/qdrant.yml
+kubectl apply -f kubernetes/base/chat-copilot-webapi.yml
 
 echo "  → Applying transcription service..."
-kubectl apply -f kubernetes/youtube-video-transcriptor.yml
+kubectl apply -f kubernetes/base/youtube-video-transcriptor.yml
 
 
 echo "  → Applying ingress configurations..."

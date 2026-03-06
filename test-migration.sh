@@ -68,8 +68,8 @@ print_status "Testing configuration files..."
 CONFIG_FILES=(
     "$CLUSTER_DIR/rag-widget/docker-compose.yml"
     "$CLUSTER_DIR/rag-widget/scripts/build-minikube-images.sh"
-    "$CLUSTER_DIR/rag-widget/kubernetes/api-service.yml"
-    "$CLUSTER_DIR/rag-widget/kubernetes/frontend.yml"
+    "$CLUSTER_DIR/rag-widget/kubernetes/base/api-service.yml"
+    "$CLUSTER_DIR/rag-widget/kubernetes/base/frontend.yml"
 )
 
 for file in "${CONFIG_FILES[@]}"; do
@@ -126,7 +126,7 @@ fi
 print_status "Testing Kubernetes manifests..."
 if command -v kubectl > /dev/null 2>&1; then
     cd "$CLUSTER_DIR/rag-widget"
-    for manifest in kubernetes/*.yml; do
+    for manifest in kubernetes/*.yml kubernetes/base/*.yml; do
         if [ -f "$manifest" ]; then
             if kubectl apply --dry-run=client -f "$manifest" > /dev/null 2>&1; then
                 print_success "$(basename $manifest) is valid"
