@@ -317,8 +317,13 @@
   align-items: flex-end;
 }
 
-.rag-chat-input {
+.rag-chat-input-wrapper {
   flex: 1;
+  position: relative;
+}
+
+.rag-chat-input {
+  width: 100%;
   padding: 10px 14px;
   border: 1px solid var(--rag-border-color);
   border-radius: 20px;
@@ -328,6 +333,21 @@
   max-height: 100px;
   outline: none;
   transition: border-color 0.2s ease;
+}
+
+/* Character Counter */
+.rag-char-counter {
+  position: absolute;
+  right: 12px;
+  bottom: -18px;
+  font-size: 0.75rem;
+  color: #6b7280;
+  pointer-events: none;
+}
+
+.rag-char-counter--limit {
+  color: #dc2626;
+  font-weight: 600;
 }
 
 .rag-chat-input:focus {

@@ -4,7 +4,9 @@ import { useViewNavigation } from '../hooks/useViewNavigation';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
 import { HomeView } from './views/HomeView';
+import { CharacterCounter } from './CharacterCounter';
 import { renderMarkdown, sanitizeText } from '../utils/sanitize';
+import { warnIfSecretKey } from '../utils/detectSecretKey';
 import type { ChatWidgetProps, WidgetView } from '../types';
 import '../styles/widget.css';
 
@@ -22,6 +24,11 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   onMessageReceived
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+
+  // Warn once on mount if the API key looks like a secret key
+  useEffect(() => {
+    warnIfSecretKey(apiKey);
+  }, []);
 
   // Determine the API base URL
   const baseUrl = apiBaseUrl || (typeof window !== 'undefined' ? window.location.origin : '');
@@ -263,6 +270,7 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
   const [inputValue, setInputValue] = React.useState('');
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
+  const maxLength = config.allowedMessageLength || 2000;
 
   // Scroll to bottom when new messages arrive
   React.useEffect(() => {
@@ -278,7 +286,7 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    if (inputValue.trim() && !isLoading) {
+    if (inputValue.trim() && inputValue.trim().length <= maxLength && !isLoading) {
       onSendMessage(inputValue.trim());
       setInputValue('');
     }
@@ -313,21 +321,24 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
       </div>
 
       <form className="rag-chat-input-container" onSubmit={handleSubmit}>
-        <textarea
-          ref={inputRef}
-          className="rag-chat-input"
-          value={inputValue}
-          onChange={e => setInputValue(e.target.value)}
-          onKeyDown={handleKeyDown}
-          placeholder={config.placeholder || 'Type a message...'}
-          rows={1}
-          maxLength={config.allowedMessageLength || 2000}
-          disabled={isLoading}
-        />
+        <div className="rag-chat-input-wrapper">
+          <textarea
+            ref={inputRef}
+            className="rag-chat-input"
+            value={inputValue}
+            onChange={e => setInputValue(e.target.value)}
+            onKeyDown={handleKeyDown}
+            placeholder={config.placeholder || 'Type a message...'}
+            rows={1}
+            maxLength={maxLength}
+            disabled={isLoading}
+          />
+          <CharacterCounter current={inputValue.length} max={maxLength} />
+        </div>
         <button
           type="submit"
           className="rag-chat-send-button"
-          disabled={!inputValue.trim() || isLoading}
+          disabled={!inputValue.trim() || inputValue.length > maxLength || isLoading}
           style={{ backgroundColor: config.primaryColor }}
           aria-label="Send message"
         >
@@ -339,7 +350,7 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
 
       {config.showPoweredBy && (
         <div className="rag-chat-powered-by">
-          Powered by <a href="https://rag-widget.com" target="_blank" rel="noopener noreferrer">RAG Widget</a>
+          Powered by <a href="https://llmexpert.io" target="_blank" rel="noopener noreferrer">LLMExpert</a>
         </div>
       )}
     </>
