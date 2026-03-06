@@ -1,4 +1,4 @@
-import { PorterStemmer } from 'natural';
+import { stemmer } from 'stemmer';
 import { Scorer, ScoringInput, StrategyResult, KeywordMatchDetail } from './types';
 
 /**
@@ -46,7 +46,7 @@ function tokenizeAndStem(text: string): string[] {
   const tokens = normalized.split(/[\s,;:!?()[\]{}"]+/).filter(Boolean);
   return tokens.map(token => {
     const cleaned = token.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '');
-    return cleaned.length > 0 ? PorterStemmer.stem(cleaned) : '';
+    return cleaned.length > 0 ? stemmer(cleaned) : '';
   }).filter(Boolean);
 }
 
@@ -73,7 +73,7 @@ function scoreAgainstAnswer(
     }
 
     // Try stemmed match: stem the keyword and check against stemmed response tokens
-    const stemmedKeyword = PorterStemmer.stem(keyword);
+    const stemmedKeyword = stemmer(keyword);
     if (stemmedResponseTokens.includes(stemmedKeyword)) {
       return { keyword, found: true, matchedAs: 'stemmed' as const };
     }

@@ -3,6 +3,10 @@
   "version": "0.1.0",
   "description": "A SaaS service that enables YouTube content creators to add an AI-powered Q&A widget to their websites",
   "main": "dist/app.js",
+  "engines": {
+    "node": ">=22",
+    "npm": ">=10"
+  },
   "scripts": {
     "start": "node dist/app.js",
     "dev": "concurrently \"PORT=3001 nodemon src/app.ts\" \"webpack --watch\"",
@@ -64,7 +68,6 @@
     "mammoth": "^1.11.0",
     "morgan": "^1.10.0",
     "multer": "^2.0.2",
-    "natural": "^8.1.1",
     "node-fetch": "^2.7.0",
     "pdf-parse": "^1.1.1",
     "pg": "^8.11.3",
@@ -77,6 +80,7 @@
     "recharts": "^3.7.0",
     "remark-gfm": "^4.0.1",
     "sequelize": "^6.33.0",
+    "stemmer": "^2.0.1",
     "stripe": "^18.4.0",
     "uuid": "^11.1.0",
     "winston": "^3.10.0"
@@ -96,7 +100,6 @@
     "@types/jest": "^29.5.5",
     "@types/jsonwebtoken": "^9.0.3",
     "@types/morgan": "^1.9.6",
-    "@types/natural": "^5.1.5",
     "@types/node": "^20.8.4",
     "@types/node-fetch": "^2.6.12",
     "@types/pdf-parse": "^1.1.5",
