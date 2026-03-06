@@ -152,7 +152,7 @@ describe('Public Widget Controller - getWidgetConfig', () => {
           primaryColor: '#FF5500',
           position: 'bottom-left',
           showPoweredBy: true,
-          channelName: 'Test Channel'
+          channelName: 'Test Widget'
         })
       });
 

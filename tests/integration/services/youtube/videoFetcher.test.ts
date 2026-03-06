@@ -23,7 +23,7 @@ describe('YouTube Video Fetcher', () => {
 
   beforeAll(() => {
     // Get API key from environment or use a test key
-    apiKey = config.youtube?.apiKey || 'TEST_API_KEY';
+    apiKey = config.youtube?.apiKey || '';
     console.log('Using API key:', apiKey ? apiKey : 'No API key available');
   });
 
@@ -160,7 +160,8 @@ describe('YouTube Video Fetcher', () => {
   });
 
   // These tests require a real API key to run
-  describe('API integration', () => {
+  const describeWithApiKey = config.youtube?.apiKey ? describe : describe.skip;
+  describeWithApiKey('API integration', () => {
     // Use YouTube's official channel for testing - known to have public videos
     const testChannelId = 'UCBR8-60-B28hp2BmDPdntcQ'; // YouTube's official channel
 
