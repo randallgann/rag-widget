@@ -29,6 +29,7 @@
     "@testing-library/jest-dom": "^6.9.1",
     "@testing-library/react": "^16.3.2",
     "@testing-library/user-event": "^14.6.1",
+    "@types/dompurify": "^3.0.5",
     "@types/react": "^18.2.0",
     "@types/react-dom": "^18.2.0",
     "@vitejs/plugin-react": "^5.1.2",
@@ -62,5 +63,9 @@
   "homepage": "https://github.com/randallgann/rag-widget/tree/main/widget#readme",
   "bugs": {
     "url": "https://github.com/randallgann/rag-widget/issues"
+  },
+  "dependencies": {
+    "dompurify": "^3.3.2",
+    "marked": "^17.0.4"
   }
 }
