@@ -4,6 +4,7 @@ import { useViewNavigation } from '../hooks/useViewNavigation';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
 import { HomeView } from './views/HomeView';
+import { renderMarkdown, sanitizeText } from '../utils/sanitize';
 import type { ChatWidgetProps, WidgetView } from '../types';
 import '../styles/widget.css';
 
@@ -204,6 +205,47 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   );
 };
 
+// Individual message bubble with sanitized rendering
+interface MessageBubbleProps {
+  message: ReturnType<typeof useChatWidget>['messages'][number];
+}
+
+const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
+  const assistantHtml = React.useMemo(
+    () => message.role === 'assistant' && message.content ? renderMarkdown(message.content) : '',
+    [message.content, message.role]
+  );
+
+  return (
+    <div className={`rag-chat-message ${message.role}`}>
+      {message.isStreaming && !message.content ? (
+        <div className="rag-chat-loading">
+          <div className="rag-chat-loading-dot" />
+          <div className="rag-chat-loading-dot" />
+          <div className="rag-chat-loading-dot" />
+        </div>
+      ) : message.role === 'assistant' ? (
+        <div
+          className="rag-chat-message-content rag-markdown"
+          dangerouslySetInnerHTML={{ __html: assistantHtml }}
+        />
+      ) : (
+        <p className="rag-chat-message-content">{message.content}</p>
+      )}
+      {message.sources && message.sources.length > 0 && (
+        <div className="rag-chat-message-sources">
+          <div className="rag-chat-message-sources-title">Sources:</div>
+          {message.sources.map((source, index) => (
+            <div key={index} className="rag-chat-message-source">
+              {sanitizeText(source.title)}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+};
+
 // Extracted chat window content (without header)
 interface ChatWindowContentProps {
   config: NonNullable<ReturnType<typeof useChatWidget>['config']>;
@@ -255,36 +297,16 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
         {messages.length === 0 && (config.uspText || config.greeting) && (
           <div className="rag-chat-greeting">
             {config.uspText && (
-              <p className="rag-chat-usp-text">{config.uspText}</p>
+              <p className="rag-chat-usp-text">{sanitizeText(config.uspText)}</p>
             )}
             {config.greeting && (
-              <p className="rag-chat-greeting-text">{config.greeting}</p>
+              <p className="rag-chat-greeting-text">{sanitizeText(config.greeting)}</p>
             )}
           </div>
         )}
 
         {messages.map(message => (
-          <div key={message.id} className={`rag-chat-message ${message.role}`}>
-            {message.isStreaming && !message.content ? (
-              <div className="rag-chat-loading">
-                <div className="rag-chat-loading-dot" />
-                <div className="rag-chat-loading-dot" />
-                <div className="rag-chat-loading-dot" />
-              </div>
-            ) : (
-              <p className="rag-chat-message-content">{message.content}</p>
-            )}
-            {message.sources && message.sources.length > 0 && (
-              <div className="rag-chat-message-sources">
-                <div className="rag-chat-message-sources-title">Sources:</div>
-                {message.sources.map((source, index) => (
-                  <div key={index} className="rag-chat-message-source">
-                    {source.title}
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+          <MessageBubble key={message.id} message={message} />
         ))}
 
         <div ref={messagesEndRef} />
