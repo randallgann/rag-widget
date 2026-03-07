@@ -74,7 +74,7 @@ const App: React.FC = () => {
   // App configuration state
   const [appConfig, setAppConfig] = useState<AppConfig>({
     environment: 'development',
-    showDebug: true // Default to show debug until we fetch config
+    showDebug: false // Default to suppress; /api/config will enable for non-prod
   });
 
   // Track URL changes for state_token

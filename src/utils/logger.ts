@@ -13,6 +13,11 @@
  * ```
  */
 
+// Private alias so Terser's pure_funcs: ['console.log'] won't strip logger output.
+// Uses indirect reference (_c.log) so Terser doesn't recognise it as console.log().
+const _c = console;
+const _log = (...args: unknown[]) => _c.log(...args);
+
 export interface Logger {
   debug: (message: string, data?: any) => void;
   info: (message: string, data?: any) => void;
@@ -33,9 +38,9 @@ export interface CreateLoggerOptions {
 
 /**
  * Runtime verbose-logging flag, controlled by /api/config showDebug.
- * Defaults to true so early logs (before config loads) are visible.
+ * Defaults to false so production stays quiet until config explicitly enables it.
  */
-let _verboseLogging: boolean = true;
+let _verboseLogging: boolean = false;
 
 /**
  * Set verbose logging at runtime. Called from App.tsx after /api/config responds.
@@ -87,12 +92,12 @@ export const createLogger = (context: string, options: CreateLoggerOptions = {})
   return {
     debug: (message: string, data?: any) => {
       if (alwaysLogDebug || !shouldSuppressVerbose()) {
-        console.log(`[${context} DEBUG] ${message}`, data || '');
+        _log(`[${context} DEBUG] ${message}`, data || '');
       }
     },
     info: (message: string, data?: any) => {
       if (!shouldSuppressVerbose()) {
-        console.log(`[${context} INFO] ${message}`, data || '');
+        _log(`[${context} INFO] ${message}`, data || '');
       }
     },
     warn: (message: string, data?: any) => {
