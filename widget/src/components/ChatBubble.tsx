@@ -22,29 +22,27 @@ const CloseIcon: React.FC = () => (
   </svg>
 );
 
-export const ChatBubble: React.FC<ChatBubbleProps> = ({
-  isOpen,
-  onClick,
-  primaryColor = '#007bff',
-  position = 'bottom-right',
-  unreadCount = 0
-}) => {
-  return (
-    <button
-      className={`rag-chat-bubble ${position}`}
-      onClick={onClick}
-      style={{ backgroundColor: primaryColor }}
-      aria-label={isOpen ? 'Close chat' : 'Open chat'}
-      type="button"
-    >
-      {isOpen ? <CloseIcon /> : <ChatIcon />}
-      {!isOpen && unreadCount > 0 && (
-        <span className="rag-chat-bubble-badge">
-          {unreadCount > 9 ? '9+' : unreadCount}
-        </span>
-      )}
-    </button>
-  );
-};
+export const ChatBubble = React.forwardRef<HTMLButtonElement, ChatBubbleProps>(
+  ({ isOpen, onClick, primaryColor = '#007bff', position = 'bottom-right', unreadCount = 0 }, ref) => {
+    return (
+      <button
+        ref={ref}
+        className={`rag-chat-bubble ${position}`}
+        onClick={onClick}
+        style={{ backgroundColor: primaryColor }}
+        aria-label={isOpen ? 'Close chat' : 'Open chat'}
+        type="button"
+      >
+        {isOpen ? <CloseIcon /> : <ChatIcon />}
+        {!isOpen && unreadCount > 0 && (
+          <span className="rag-chat-bubble-badge">
+            {unreadCount > 9 ? '9+' : unreadCount}
+          </span>
+        )}
+      </button>
+    );
+  }
+);
+ChatBubble.displayName = 'ChatBubble';
 
 export default ChatBubble;

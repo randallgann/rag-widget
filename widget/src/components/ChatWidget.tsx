@@ -2,6 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { useChatWidget } from '../hooks/useChatWidget';
 import { useViewNavigation } from '../hooks/useViewNavigation';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss';
+import { useFocusTrap } from '../hooks/useFocusTrap';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
 import { HomeView } from './views/HomeView';
@@ -72,6 +73,27 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   } = useViewNavigation(initialView);
 
   const headerRef = React.useRef<HTMLDivElement>(null);
+  const chatWindowRef = React.useRef<HTMLDivElement>(null);
+  const launcherRef = React.useRef<HTMLButtonElement>(null);
+
+  // Track last completed assistant message for aria-live announcements
+  const [lastCompletedMessage, setLastCompletedMessage] = React.useState<string>('');
+  const prevMessagesRef = React.useRef(messages);
+
+  // Detect when a streaming assistant message completes
+  React.useEffect(() => {
+    if (messages.length === 0) return;
+    const last = messages[messages.length - 1];
+    if (
+      last.role === 'assistant' &&
+      !last.isStreaming &&
+      last.content &&
+      last.content !== lastCompletedMessage
+    ) {
+      setLastCompletedMessage(last.content);
+    }
+    prevMessagesRef.current = messages;
+  }, [messages]);
 
   // Update view when config loads - fixes race condition where config isn't
   // available on first render but homeView.enabled is true
@@ -87,8 +109,17 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
 
   const handleClose = () => {
     setIsOpen(false);
+    // Return focus to launcher after close
+    setTimeout(() => launcherRef.current?.focus(), 0);
   };
 
+  const handleEscapeClose = React.useCallback(() => {
+    setIsOpen(false);
+    // Return focus to launcher button
+    launcherRef.current?.focus();
+  }, []);
+
+  useFocusTrap(chatWindowRef, isOpen, handleEscapeClose);
   useSwipeDismiss(headerRef, handleClose);
 
   const handleStartChat = () => {
@@ -107,12 +138,13 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     return (
       <div className="rag-chat-widget">
         <ChatBubble
+          ref={launcherRef}
           isOpen={isOpen}
           onClick={handleToggle}
           primaryColor={effectivePrimaryColor}
           position={effectivePosition}
         />
-        <div className={`rag-chat-window ${effectivePosition}`}>
+        <div className={`rag-chat-window ${effectivePosition}`} role="dialog" aria-modal="true" aria-label="Chat">
           <div className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
             <h3 className="rag-chat-header-title">Chat</h3>
             <button
@@ -149,6 +181,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   return (
     <div className="rag-chat-widget">
       <ChatBubble
+        ref={launcherRef}
         isOpen={isOpen}
         onClick={handleToggle}
         primaryColor={effectivePrimaryColor}
@@ -156,8 +189,13 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
       />
       {isOpen && mergedConfig && (
         <div
+          ref={chatWindowRef}
           className={`rag-chat-window ${effectivePosition}`}
           style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}
+          role="dialog"
+          aria-modal="true"
+          aria-label={mergedConfig.name || 'Chat'}
+          tabIndex={-1}
         >
           {/* Header */}
           <div ref={headerRef} className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
@@ -211,6 +249,16 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
               />
             )}
           </div>
+
+          {/* Screen reader announcements for completed messages */}
+          <div
+            aria-live="polite"
+            aria-atomic="false"
+            className="rag-sr-only"
+            role="log"
+          >
+            {lastCompletedMessage && <span>{lastCompletedMessage}</span>}
+          </div>
         </div>
       )}
     </div>
@@ -231,7 +279,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
   return (
     <div className={`rag-chat-message ${message.role}`}>
       {message.isStreaming && !message.content ? (
-        <div className="rag-chat-loading">
+        <div className="rag-chat-loading" role="status" aria-label="Assistant is typing">
           <div className="rag-chat-loading-dot" />
           <div className="rag-chat-loading-dot" />
           <div className="rag-chat-loading-dot" />
@@ -247,11 +295,13 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
       {message.sources && message.sources.length > 0 && (
         <div className="rag-chat-message-sources">
           <div className="rag-chat-message-sources-title">Sources:</div>
-          {message.sources.map((source, index) => (
-            <div key={index} className="rag-chat-message-source">
-              {sanitizeText(source.title)}
-            </div>
-          ))}
+          <div role="list">
+            {message.sources.map((source, index) => (
+              <div key={index} className="rag-chat-message-source" role="listitem">
+                {sanitizeText(source.title)}
+              </div>
+            ))}
+          </div>
         </div>
       )}
     </div>
@@ -283,11 +333,6 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
       messagesEndRef.current.scrollIntoView({ behavior: 'smooth' });
     }
   }, [messages]);
-
-  // Focus input when content mounts
-  React.useEffect(() => {
-    inputRef.current?.focus();
-  }, []);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
