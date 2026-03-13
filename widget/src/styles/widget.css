@@ -498,7 +498,7 @@
   border-color: var(--rag-primary-color);
 }
 
-.rag-start-chat-card:focus {
+.rag-start-chat-card:focus-visible {
   outline: 2px solid var(--rag-primary-color);
   outline-offset: 2px;
 }
@@ -576,7 +576,7 @@
   background-color: #f8f9fa;
 }
 
-.rag-ticket-category:focus {
+.rag-ticket-category:focus-visible {
   outline: 2px solid var(--rag-primary-color);
   outline-offset: -2px;
 }
@@ -639,7 +639,7 @@
   background: #e8e8e8;
 }
 
-.rag-bookmark:focus {
+.rag-bookmark:focus-visible {
   outline: 2px solid var(--rag-primary-color);
   outline-offset: 2px;
 }
@@ -766,6 +766,29 @@
   align-items: center;
 }
 
+/* Screen Reader Only Utility */
+.rag-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* Focus-Visible Rules */
+.rag-chat-widget *:focus {
+  outline: none;
+}
+
+.rag-chat-widget *:focus-visible {
+  outline: 2px solid var(--rag-primary-color);
+  outline-offset: 2px;
+}
+
 /* Reduced Motion Preference */
 @media (prefers-reduced-motion: reduce) {
   .rag-chat-bubble,
@@ -795,22 +818,51 @@
   }
 }
 
-/* Responsive */
-@media (max-width: 480px) {
+/* Responsive - Mobile Full-Screen Takeover */
+@media (max-width: 768px) {
   .rag-chat-window {
-    width: calc(100vw - 20px);
-    height: calc(100vh - 100px);
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
     max-height: none;
-    bottom: 10px !important;
-    right: 10px !important;
-    left: 10px !important;
-    top: auto !important;
-    border-radius: 12px;
+    border-radius: 0;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-left: env(safe-area-inset-left, 0px);
+    padding-right: env(safe-area-inset-right, 0px);
   }
 
-  .rag-chat-bubble {
-    width: 56px;
-    height: 56px;
+  /* Input area safe area inset */
+  .rag-chat-input-container {
+    padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Touch target sizing - 44px minimum */
+  .rag-chat-header-close,
+  .rag-chat-header-back,
+  .rag-chat-send-button,
+  .rag-ticket-category,
+  .rag-bookmark,
+  .rag-start-chat-card {
+    min-height: 44px;
+    min-width: 44px;
+  }
+
+  .rag-chat-send-button {
+    width: 48px;
+    height: 48px;
+  }
+
+  .rag-bookmarks-row {
+    gap: 12px;
+  }
+
+  .rag-ticket-category {
+    padding: 14px 0;
   }
 
   /* Home View Mobile Adjustments */
@@ -821,14 +873,5 @@
 
   .rag-home-greeting {
     font-size: 20px;
-  }
-
-  .rag-bookmarks-row {
-    gap: 8px;
-  }
-
-  .rag-bookmark {
-    padding: 6px 10px;
-    font-size: 12px;
   }
 }
