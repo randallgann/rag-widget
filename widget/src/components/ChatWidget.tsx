@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useChatWidget } from '../hooks/useChatWidget';
 import { useViewNavigation } from '../hooks/useViewNavigation';
+import { useSwipeDismiss } from '../hooks/useSwipeDismiss';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
 import { HomeView } from './views/HomeView';
@@ -70,6 +71,8 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
     navigateToHome,
   } = useViewNavigation(initialView);
 
+  const headerRef = React.useRef<HTMLDivElement>(null);
+
   // Update view when config loads - fixes race condition where config isn't
   // available on first render but homeView.enabled is true
   useEffect(() => {
@@ -85,6 +88,8 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   const handleClose = () => {
     setIsOpen(false);
   };
+
+  useSwipeDismiss(headerRef, handleClose);
 
   const handleStartChat = () => {
     navigateToChat();
@@ -155,7 +160,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
           style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}
         >
           {/* Header */}
-          <div className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
+          <div ref={headerRef} className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
             <div className="rag-chat-header-left">
               {canGoBack && (
                 <button
