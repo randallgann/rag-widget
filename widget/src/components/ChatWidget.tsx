@@ -350,7 +350,7 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
   };
 
   return (
-    <>
+    <div className="rag-chat-content-wrapper">
       <div className="rag-chat-messages">
         {messages.length === 0 && (config.uspText || config.greeting) && (
           <div className="rag-chat-greeting">
@@ -403,7 +403,7 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
           Powered by <a href="https://llmexpert.io" target="_blank" rel="noopener noreferrer">LLMExpert</a>
         </div>
       )}
-    </>
+    </div>
   );
 };
 

@@ -670,6 +670,14 @@
   text-decoration: underline;
 }
 
+/* Content Wrapper - flex parent for messages + input + footer */
+.rag-chat-content-wrapper {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  overflow: hidden;
+}
+
 /* View Transitions */
 .rag-view-container {
   position: relative;
@@ -822,13 +830,9 @@
 @media (max-width: 768px) {
   .rag-chat-window {
     position: fixed;
-    top: 0;
-    left: 0;
-    right: 0;
-    bottom: 0;
+    inset: 0;
     width: 100%;
-    height: 100vh;
-    height: 100dvh;
+    height: 100%;
     max-height: none;
     border-radius: 0;
     padding-top: env(safe-area-inset-top, 0px);
