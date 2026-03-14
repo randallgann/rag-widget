@@ -250,6 +250,16 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
             )}
           </div>
 
+          {/* Screen reader announcement for typing status */}
+          <div
+            aria-live="assertive"
+            aria-atomic="true"
+            className="rag-sr-only"
+            role="status"
+          >
+            {isLoading ? 'Assistant is typing' : ''}
+          </div>
+
           {/* Screen reader announcements for completed messages */}
           <div
             aria-live="polite"
