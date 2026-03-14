@@ -352,6 +352,25 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
     }
   };
 
+  // Prevent iOS auto-zoom on input focus by temporarily setting viewport maximum-scale
+  const handleInputFocus = () => {
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      const content = viewport.getAttribute('content') || '';
+      if (!content.includes('maximum-scale')) {
+        viewport.setAttribute('content', content + ', maximum-scale=1');
+      }
+    }
+  };
+
+  const handleInputBlur = () => {
+    const viewport = document.querySelector('meta[name="viewport"]');
+    if (viewport) {
+      const content = viewport.getAttribute('content') || '';
+      viewport.setAttribute('content', content.replace(/, maximum-scale=1/g, ''));
+    }
+  };
+
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
@@ -388,6 +407,8 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
             value={inputValue}
             onChange={e => setInputValue(e.target.value)}
             onKeyDown={handleKeyDown}
+            onFocus={handleInputFocus}
+            onBlur={handleInputBlur}
             placeholder={config.placeholder || 'Type a message...'}
             rows={1}
             maxLength={maxLength}

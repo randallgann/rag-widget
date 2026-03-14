@@ -328,7 +328,7 @@
   padding: 10px 14px;
   border: 1px solid var(--rag-border-color);
   border-radius: 20px;
-  font-size: 14px;
+  font-size: 16px;
   font-family: inherit;
   resize: none;
   max-height: 100px;
@@ -351,8 +351,10 @@
   font-weight: 600;
 }
 
-.rag-chat-input:focus {
+.rag-chat-input:focus,
+.rag-chat-input:focus-visible {
   border-color: var(--rag-primary-color);
+  outline: none;
 }
 
 .rag-chat-input::placeholder {
@@ -877,5 +879,15 @@
 
   .rag-home-greeting {
     font-size: 20px;
+  }
+
+  /* Prevent user message bubbles from clipping on right edge */
+  .rag-chat-message {
+    max-width: 80%;
+  }
+
+  /* Prevent iOS auto-zoom on input focus (requires >= 16px) */
+  .rag-chat-input {
+    font-size: 16px;
   }
 }
