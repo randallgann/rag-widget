@@ -289,7 +289,7 @@ const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
   return (
     <div className={`rag-chat-message ${message.role}`}>
       {message.isStreaming && !message.content ? (
-        <div className="rag-chat-loading" role="status" aria-label="Assistant is typing">
+        <div className="rag-chat-loading" aria-hidden="true">
           <div className="rag-chat-loading-dot" />
           <div className="rag-chat-loading-dot" />
           <div className="rag-chat-loading-dot" />
