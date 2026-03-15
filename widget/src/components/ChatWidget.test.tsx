@@ -1,5 +1,5 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { ChatWidget } from './ChatWidget';
 
 // Mock the useChatWidget hook
@@ -122,6 +122,7 @@ describe('ChatWidget with Home View', () => {
   });
 
   it('should close widget when close button is clicked', () => {
+    vi.useFakeTimers();
     render(<ChatWidget apiKey="test-key" widgetId="test-widget" />);
 
     // Open widget
@@ -134,7 +135,14 @@ describe('ChatWidget with Home View', () => {
     expect(headerCloseButton).toBeDefined();
     fireEvent.click(headerCloseButton!);
 
+    // Advance past the 200ms close animation delay
+    act(() => {
+      vi.advanceTimersByTime(200);
+    });
+
     // Home view should not be visible
     expect(screen.queryByText('Need help?')).not.toBeInTheDocument();
+
+    vi.useRealTimers();
   });
 });

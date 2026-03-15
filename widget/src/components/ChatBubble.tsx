@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState } from 'react';
 import type { ChatBubbleProps } from '../types';
 
 const ChatIcon: React.FC = () => (
@@ -24,13 +24,18 @@ const CloseIcon: React.FC = () => (
 
 export const ChatBubble = React.forwardRef<HTMLButtonElement, ChatBubbleProps>(
   ({ isOpen, onClick, primaryColor = '#007bff', position = 'bottom-right', unreadCount = 0 }, ref) => {
+    const [shouldPulse, setShouldPulse] = useState(true);
+
+    const pulseClass = shouldPulse && !isOpen ? ' rag-pulse' : '';
+
     return (
       <button
         ref={ref}
-        className={`rag-chat-bubble ${position}`}
+        className={`rag-chat-bubble ${position}${pulseClass}`}
         onClick={onClick}
         aria-label={isOpen ? 'Close chat' : 'Open chat'}
         type="button"
+        onAnimationEnd={() => setShouldPulse(false)}
       >
         {isOpen ? <CloseIcon /> : <ChatIcon />}
         {!isOpen && unreadCount > 0 && (

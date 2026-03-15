@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useChatWidget } from '../hooks/useChatWidget';
 import { useViewNavigation } from '../hooks/useViewNavigation';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss';
@@ -27,6 +27,10 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   onMessageReceived
 }) => {
   const [isOpen, setIsOpen] = useState(false);
+  const [isClosing, setIsClosing] = useState(false);
+  const prefersReducedMotion = useRef(
+    typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+  );
 
   // Warn once on mount if the API key looks like a secret key
   useEffect(() => {
@@ -109,15 +113,31 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   };
 
   const handleClose = () => {
-    setIsOpen(false);
-    // Return focus to launcher after close
-    setTimeout(() => launcherRef.current?.focus(), 0);
+    if (prefersReducedMotion.current) {
+      setIsOpen(false);
+      setTimeout(() => launcherRef.current?.focus(), 0);
+      return;
+    }
+    setIsClosing(true);
+    setTimeout(() => {
+      setIsClosing(false);
+      setIsOpen(false);
+      launcherRef.current?.focus();
+    }, 200); // match rag-window-close duration
   };
 
   const handleEscapeClose = React.useCallback(() => {
-    setIsOpen(false);
-    // Return focus to launcher button
-    launcherRef.current?.focus();
+    if (prefersReducedMotion.current) {
+      setIsOpen(false);
+      launcherRef.current?.focus();
+      return;
+    }
+    setIsClosing(true);
+    setTimeout(() => {
+      setIsClosing(false);
+      setIsOpen(false);
+      launcherRef.current?.focus();
+    }, 200);
   }, []);
 
   useFocusTrap(chatWindowRef, isOpen, handleEscapeClose);
@@ -195,10 +215,10 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
         primaryColor={effectivePrimaryColor}
         position={effectivePosition}
       />
-      {isOpen && mergedConfig && (
+      {(isOpen || isClosing) && mergedConfig && (
         <div
           ref={chatWindowRef}
-          className={`rag-chat-window ${effectivePosition}`}
+          className={`rag-chat-window ${effectivePosition}${isClosing ? ' rag-closing' : ''}`}
           role="dialog"
           aria-modal="true"
           aria-label={mergedConfig.name || 'Chat'}
@@ -285,16 +305,21 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
 // Individual message bubble with sanitized rendering
 interface MessageBubbleProps {
   message: ReturnType<typeof useChatWidget>['messages'][number];
+  isNew?: boolean;
+  animationDelay?: number;
 }
 
-const MessageBubble: React.FC<MessageBubbleProps> = ({ message }) => {
+const MessageBubble: React.FC<MessageBubbleProps> = ({ message, isNew, animationDelay }) => {
   const assistantHtml = React.useMemo(
     () => message.role === 'assistant' && message.content ? renderMarkdown(message.content) : '',
     [message.content, message.role]
   );
 
+  const className = `rag-chat-message ${message.role}${isNew ? ' rag-message-new' : ''}`;
+  const style = isNew && animationDelay ? { animationDelay: `${animationDelay}ms` } : undefined;
+
   return (
-    <div className={`rag-chat-message ${message.role}`}>
+    <div className={className} style={style}>
       {message.isStreaming && !message.content ? (
         <div className="rag-chat-loading" aria-hidden="true">
           <div className="rag-chat-loading-dot" />
@@ -343,6 +368,26 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
   const messagesEndRef = React.useRef<HTMLDivElement>(null);
   const inputRef = React.useRef<HTMLTextAreaElement>(null);
   const maxLength = config.allowedMessageLength || 2000;
+  const prevMessageCountRef = React.useRef(0);
+  const initialLoadRef = React.useRef(true);
+
+  // Track message count for animation (skip animation on initial load / session restore)
+  React.useEffect(() => {
+    if (initialLoadRef.current && messages.length > 0) {
+      // Session restore or initial load -- don't animate existing messages
+      prevMessageCountRef.current = messages.length;
+      initialLoadRef.current = false;
+    }
+  }, [messages]);
+
+  // After render, update the previous count so only truly new messages animate
+  React.useEffect(() => {
+    // Use a microtask to ensure this runs after the render cycle
+    const id = requestAnimationFrame(() => {
+      prevMessageCountRef.current = messages.length;
+    });
+    return () => cancelAnimationFrame(id);
+  }, [messages.length]);
 
   // Scroll to bottom when new messages arrive
   React.useEffect(() => {
@@ -399,9 +444,18 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
           </div>
         )}
 
-        {messages.map(message => (
-          <MessageBubble key={message.id} message={message} />
-        ))}
+        {messages.map((message, index) => {
+          const isNew = index >= prevMessageCountRef.current;
+          const staggerDelay = isNew ? (index - prevMessageCountRef.current) * 50 : 0;
+          return (
+            <MessageBubble
+              key={message.id}
+              message={message}
+              isNew={isNew}
+              animationDelay={staggerDelay}
+            />
+          );
+        })}
 
         <div ref={messagesEndRef} />
       </div>
