@@ -42,6 +42,13 @@
    Launcher Button:
      --rag-launcher-size      Floating button diameter (default: 60px)
      --rag-launcher-radius    Floating button border-radius (default: 50%)
+
+   Dark Mode:
+     Set data-theme="dark" on the widget element, or use theme="dark" prop.
+     Auto-detection: widget respects prefers-color-scheme when theme="auto" (default).
+     Dark mode overrides: --rag-bg-color, --rag-text-color, --rag-border-color,
+     --rag-shadow, --rag-assistant-bubble-color, and secondary surface/text tokens.
+     User bubble color (--rag-user-bubble-color) is NOT overridden in dark mode.
    =========================================== */
 
 /* RAG Chat Widget Styles */
@@ -75,10 +82,58 @@
   --rag-launcher-size: 60px;
   --rag-launcher-radius: 50%;
 
+  /* Secondary text & surfaces (used by muted elements) */
+  --rag-text-muted: #666;
+  --rag-text-faint: #999;
+  --rag-surface-raised: #f5f5f5;
+  --rag-surface-hover: #e8e8e8;
+  --rag-surface-subtle: #fafafa;
+  --rag-code-bg: rgba(0, 0, 0, 0.06);
+  --rag-divider: rgba(0, 0, 0, 0.1);
+  --rag-blockquote-border: rgba(0, 0, 0, 0.2);
+
   font-family: var(--rag-font-family);
   font-size: 14px;
   line-height: 1.5;
   box-sizing: border-box;
+}
+
+/* Auto dark mode (OS preference, no explicit theme set) */
+@media (prefers-color-scheme: dark) {
+  .rag-chat-widget:not([data-theme]) {
+    --rag-bg-color: #2d2d2d;
+    --rag-text-color: #e0e0e0;
+    --rag-border-color: #4a4a4a;
+    --rag-shadow: 0 8px 30px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.2);
+    --rag-assistant-bubble-color: #404040;
+    --rag-text-muted: #aaa;
+    --rag-text-faint: #888;
+    --rag-surface-raised: #3a3a3a;
+    --rag-surface-hover: #454545;
+    --rag-surface-subtle: #333;
+    --rag-code-bg: rgba(255, 255, 255, 0.08);
+    --rag-divider: rgba(255, 255, 255, 0.1);
+    --rag-blockquote-border: rgba(255, 255, 255, 0.2);
+    color-scheme: dark;
+  }
+}
+
+/* Explicit dark mode override */
+.rag-chat-widget[data-theme="dark"] {
+  --rag-bg-color: #2d2d2d;
+  --rag-text-color: #e0e0e0;
+  --rag-border-color: #4a4a4a;
+  --rag-shadow: 0 8px 30px rgba(0, 0, 0, 0.3), 0 2px 8px rgba(0, 0, 0, 0.2);
+  --rag-assistant-bubble-color: #404040;
+  --rag-text-muted: #aaa;
+  --rag-text-faint: #888;
+  --rag-surface-raised: #3a3a3a;
+  --rag-surface-hover: #454545;
+  --rag-surface-subtle: #333;
+  --rag-code-bg: rgba(255, 255, 255, 0.08);
+  --rag-divider: rgba(255, 255, 255, 0.1);
+  --rag-blockquote-border: rgba(255, 255, 255, 0.2);
+  color-scheme: dark;
 }
 
 .rag-chat-widget *,
@@ -315,14 +370,14 @@
 .rag-markdown em, .rag-markdown i { font-style: italic; }
 .rag-markdown a { color: inherit; text-decoration: underline; }
 .rag-markdown code {
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--rag-code-bg);
   padding: 2px 4px;
   border-radius: 3px;
   font-size: 0.9em;
   font-family: 'SFMono-Regular', Consolas, monospace;
 }
 .rag-markdown pre {
-  background: rgba(0, 0, 0, 0.06);
+  background: var(--rag-code-bg);
   padding: 8px 12px;
   border-radius: 6px;
   overflow-x: auto;
@@ -336,7 +391,7 @@
 .rag-markdown ul, .rag-markdown ol { margin: 4px 0; padding-left: 20px; }
 .rag-markdown li { margin: 2px 0; }
 .rag-markdown blockquote {
-  border-left: 3px solid rgba(0, 0, 0, 0.2);
+  border-left: 3px solid var(--rag-blockquote-border);
   margin: 8px 0;
   padding: 4px 12px;
   color: inherit;
@@ -354,9 +409,9 @@
 .rag-chat-message-sources {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px solid rgba(0, 0, 0, 0.1);
+  border-top: 1px solid var(--rag-divider);
   font-size: 12px;
-  color: #666;
+  color: var(--rag-text-muted);
 }
 
 .rag-chat-message-sources-title {
@@ -373,7 +428,7 @@
   display: flex;
   gap: 4px;
   padding: 10px 14px;
-  background-color: #f0f0f0;
+  background-color: var(--rag-assistant-bubble-color);
   border-radius: 12px;
   align-self: flex-start;
 }
@@ -381,7 +436,7 @@
 .rag-chat-loading-dot {
   width: 8px;
   height: 8px;
-  background-color: #999;
+  background-color: var(--rag-text-faint);
   border-radius: 50%;
   animation: rag-bounce 1.4s infinite ease-in-out both;
 }
@@ -428,6 +483,8 @@
   max-height: 100px;
   outline: none;
   transition: border-color 0.2s ease;
+  background-color: var(--rag-bg-color);
+  color: var(--rag-text-color);
 }
 
 /* Character Counter */
@@ -436,7 +493,7 @@
   right: 12px;
   bottom: -18px;
   font-size: 0.75rem;
-  color: #6b7280;
+  color: var(--rag-text-faint);
   pointer-events: none;
 }
 
@@ -452,7 +509,7 @@
 }
 
 .rag-chat-input::placeholder {
-  color: #999;
+  color: var(--rag-text-faint);
 }
 
 .rag-chat-send-button {
@@ -492,12 +549,12 @@
   padding: 8px;
   text-align: center;
   font-size: 11px;
-  color: #999;
-  background-color: #fafafa;
+  color: var(--rag-text-faint);
+  background-color: var(--rag-surface-subtle);
 }
 
 .rag-chat-powered-by a {
-  color: #666;
+  color: var(--rag-text-muted);
   text-decoration: none;
 }
 
@@ -530,13 +587,13 @@
 .rag-chat-greeting {
   text-align: center;
   padding: 20px;
-  color: #666;
+  color: var(--rag-text-muted);
 }
 
 .rag-chat-usp-text {
   font-weight: 700;
   margin: 0 0 12px 0;
-  color: #333;
+  color: var(--rag-text-color);
 }
 
 .rag-chat-greeting-text {
@@ -621,7 +678,7 @@
 
 .rag-start-chat-card__subtitle {
   font-size: 13px;
-  color: #666;
+  color: var(--rag-text-muted);
   margin-top: 2px;
 }
 
@@ -641,7 +698,7 @@
 .rag-ticket-section__title {
   font-size: 12px;
   font-weight: 500;
-  color: #666;
+  color: var(--rag-text-muted);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   margin-bottom: 8px;
@@ -670,7 +727,7 @@
 }
 
 .rag-ticket-category:hover {
-  background-color: #f8f9fa;
+  background-color: var(--rag-surface-raised);
 }
 
 .rag-ticket-category:focus-visible {
@@ -681,7 +738,7 @@
 .rag-ticket-category__icon {
   width: 20px;
   margin-right: 12px;
-  color: #666;
+  color: var(--rag-text-muted);
   font-size: 14px;
 }
 
@@ -695,7 +752,7 @@
 .rag-ticket-category__chevron {
   width: 16px;
   height: 16px;
-  color: #999;
+  color: var(--rag-text-faint);
 }
 
 /* Bookmarks Section */
@@ -707,7 +764,7 @@
 .rag-bookmarks-section__title {
   font-size: 12px;
   font-weight: 500;
-  color: #666;
+  color: var(--rag-text-muted);
   text-transform: uppercase;
   letter-spacing: 0.5px;
   margin-bottom: 12px;
@@ -724,7 +781,7 @@
   align-items: center;
   gap: 6px;
   padding: 8px 12px;
-  background: #f5f5f5;
+  background: var(--rag-surface-raised);
   border-radius: 6px;
   font-size: 13px;
   text-decoration: none;
@@ -733,7 +790,7 @@
 }
 
 .rag-bookmark:hover {
-  background: #e8e8e8;
+  background: var(--rag-surface-hover);
 }
 
 .rag-bookmark:focus-visible {
@@ -754,12 +811,12 @@
   margin-top: auto;
   text-align: center;
   font-size: 11px;
-  color: #999;
+  color: var(--rag-text-faint);
   padding-top: 16px;
 }
 
 .rag-home-footer a {
-  color: #666;
+  color: var(--rag-text-muted);
   text-decoration: none;
 }
 

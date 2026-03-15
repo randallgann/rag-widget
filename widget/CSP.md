@@ -7,7 +7,7 @@ If your site enforces a strict Content Security Policy, you will need to allow s
 | Directive | Required Value | Reason |
 |-----------|---------------|--------|
 | `script-src` | URL of the host serving the widget JS bundle | The widget JavaScript must be loaded and executed on the page. |
-| `style-src` | `'unsafe-inline'` | The widget uses React inline styles and injects CSS at runtime via rollup-plugin-postcss. A future release (Phase 12) plans to reduce inline style dependency. |
+| `style-src` | `'unsafe-inline'` | The widget sets a small number of CSS custom properties on its root element at runtime (e.g., `--rag-primary-color`, `--rag-header-gradient-end`). All visual styling has been migrated to a bundled CSS file, so the inline style surface is minimal -- only CSS variable values, not arbitrary styles. `'unsafe-inline'` is still required for this root-level custom property injection. |
 | `connect-src` | Your widget API base URL (the `apiBaseUrl` prop value) | The widget makes HTTP requests for configuration, session creation, and uses Server-Sent Events (SSE) for streaming responses. |
 
 ## Optional Directives
@@ -94,7 +94,7 @@ Alternatively, use the HTML meta tag approach shown above in your `gatsby-ssr.js
 
 ### "Refused to apply inline style"
 
-Add `'unsafe-inline'` to your `style-src` directive. The widget injects styles at runtime for theming and layout.
+Add `'unsafe-inline'` to your `style-src` directive. The widget applies a small set of CSS custom properties (color variables) on its root element at runtime. The attack surface is minimal -- only CSS variable values are injected, not arbitrary style declarations.
 
 ```
 style-src 'self' 'unsafe-inline';
