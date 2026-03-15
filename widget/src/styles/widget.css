@@ -156,6 +156,29 @@
   padding: 0 6px;
 }
 
+/* Animation Keyframes */
+@keyframes rag-window-open {
+  0% { opacity: 0; transform: scale(0.8); }
+  70% { opacity: 1; transform: scale(1.02); }
+  100% { opacity: 1; transform: scale(1); }
+}
+
+@keyframes rag-window-close {
+  from { opacity: 1; transform: scale(1); }
+  to { opacity: 0; transform: scale(0.95); }
+}
+
+@keyframes rag-message-appear {
+  from { opacity: 0; transform: translateY(12px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes rag-launcher-pulse {
+  0% { box-shadow: var(--rag-shadow), 0 0 0 0 color-mix(in srgb, var(--rag-primary-color) 40%, transparent); }
+  70% { box-shadow: var(--rag-shadow), 0 0 0 12px color-mix(in srgb, var(--rag-primary-color) 0%, transparent); }
+  100% { box-shadow: var(--rag-shadow), 0 0 0 0 color-mix(in srgb, var(--rag-primary-color) 0%, transparent); }
+}
+
 /* Chat Window */
 .rag-chat-window {
   position: fixed;
@@ -169,18 +192,21 @@
   flex-direction: column;
   overflow: hidden;
   z-index: 9999;
-  animation: rag-slide-up 0.3s ease;
+  animation: rag-window-open 0.3s cubic-bezier(0.34, 1.56, 0.64, 1);
 }
 
-@keyframes rag-slide-up {
-  from {
-    opacity: 0;
-    transform: translateY(20px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+.rag-chat-window.rag-closing {
+  animation: rag-window-close 0.2s ease-out forwards;
+}
+
+/* Message appear animation */
+.rag-chat-message.rag-message-new {
+  animation: rag-message-appear 0.2s ease-out both;
+}
+
+/* Launcher pulse animation */
+.rag-chat-bubble.rag-pulse {
+  animation: rag-launcher-pulse 2s ease-out 3;
 }
 
 .rag-chat-window.bottom-right {
@@ -206,7 +232,7 @@
 /* Chat Header */
 .rag-chat-header {
   padding: 16px;
-  background: var(--rag-header-bg, var(--rag-primary-color));
+  background: var(--rag-header-bg, linear-gradient(to right, var(--rag-primary-color), var(--rag-header-gradient-end, var(--rag-primary-color))));
   color: #ffffff;
   display: flex;
   align-items: center;
@@ -881,6 +907,18 @@
   }
 
   .rag-chat-window {
+    animation: none;
+  }
+
+  .rag-chat-window.rag-closing {
+    animation: none;
+  }
+
+  .rag-chat-message.rag-message-new {
+    animation: none;
+  }
+
+  .rag-chat-bubble.rag-pulse {
     animation: none;
   }
 
