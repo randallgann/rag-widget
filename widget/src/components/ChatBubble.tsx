@@ -29,7 +29,6 @@ export const ChatBubble = React.forwardRef<HTMLButtonElement, ChatBubbleProps>(
         ref={ref}
         className={`rag-chat-bubble ${position}`}
         onClick={onClick}
-        style={{ backgroundColor: primaryColor }}
         aria-label={isOpen ? 'Close chat' : 'Open chat'}
         type="button"
       >

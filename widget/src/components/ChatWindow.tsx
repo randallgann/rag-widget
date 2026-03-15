@@ -97,7 +97,7 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
       className={`rag-chat-window ${position}`}
       style={{ '--rag-primary-color': primaryColor } as React.CSSProperties}
     >
-      <div className="rag-chat-header" style={{ backgroundColor: primaryColor }}>
+      <div className="rag-chat-header">
         <h3 className="rag-chat-header-title">{config?.name || 'Chat'}</h3>
         <button
           className="rag-chat-header-close"
@@ -144,7 +144,6 @@ export const ChatWindow: React.FC<ChatWindowProps> = ({
           type="submit"
           className="rag-chat-send-button"
           disabled={!inputValue.trim() || isLoading}
-          style={{ backgroundColor: primaryColor }}
           aria-label="Send message"
         >
           <SendIcon />

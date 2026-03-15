@@ -9,6 +9,7 @@ import { HomeView } from './views/HomeView';
 import { CharacterCounter } from './CharacterCounter';
 import { renderMarkdown, sanitizeText } from '../utils/sanitize';
 import { warnIfSecretKey } from '../utils/detectSecretKey';
+import { generateGradientEnd, generateAssistantBubbleColor } from '../utils/colorUtils';
 import type { ChatWidgetProps, WidgetView } from '../types';
 import '../styles/widget.css';
 
@@ -136,7 +137,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   // Show error state in the window if there's an error
   if (error && isOpen) {
     return (
-      <div className="rag-chat-widget">
+      <div className="rag-chat-widget" style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}>
         <ChatBubble
           ref={launcherRef}
           isOpen={isOpen}
@@ -145,7 +146,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
           position={effectivePosition}
         />
         <div className={`rag-chat-window ${effectivePosition}`} role="dialog" aria-modal="true" aria-label="Chat">
-          <div className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
+          <div className="rag-chat-header">
             <h3 className="rag-chat-header-title">Chat</h3>
             <button
               className="rag-chat-header-close"
@@ -179,7 +180,14 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   const shouldShowChatView = currentView === 'chat' || !homeViewEnabled;
 
   return (
-    <div className="rag-chat-widget">
+    <div
+      className="rag-chat-widget"
+      style={{
+        '--rag-primary-color': effectivePrimaryColor,
+        '--rag-header-gradient-end': generateGradientEnd(effectivePrimaryColor),
+        '--rag-assistant-bubble-color': generateAssistantBubbleColor(effectivePrimaryColor),
+      } as React.CSSProperties}
+    >
       <ChatBubble
         ref={launcherRef}
         isOpen={isOpen}
@@ -191,14 +199,13 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
         <div
           ref={chatWindowRef}
           className={`rag-chat-window ${effectivePosition}`}
-          style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}
           role="dialog"
           aria-modal="true"
           aria-label={mergedConfig.name || 'Chat'}
           tabIndex={-1}
         >
           {/* Header */}
-          <div ref={headerRef} className="rag-chat-header" style={{ backgroundColor: effectivePrimaryColor }}>
+          <div ref={headerRef} className="rag-chat-header">
             <div className="rag-chat-header-left">
               {canGoBack && (
                 <button
@@ -420,7 +427,6 @@ const ChatWindowContent: React.FC<ChatWindowContentProps> = ({
           type="submit"
           className="rag-chat-send-button"
           disabled={!inputValue.trim() || inputValue.length > maxLength || isLoading}
-          style={{ backgroundColor: config.primaryColor }}
           aria-label="Send message"
         >
           <svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
