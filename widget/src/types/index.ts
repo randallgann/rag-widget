@@ -76,6 +76,7 @@ export interface ChatWidgetProps {
   greeting?: string;
   placeholder?: string;
   showPoweredBy?: boolean;
+  theme?: 'auto' | 'dark' | 'light';
   onError?: (error: Error) => void;
   onMessageSent?: (message: string) => void;
   onMessageReceived?: (message: Message) => void;

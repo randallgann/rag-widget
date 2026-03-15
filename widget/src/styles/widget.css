@@ -1,11 +1,79 @@
+/* ===========================================
+   RAG Chat Widget - CSS Custom Properties
+   ===========================================
+   Override these on the embedding page to customize
+   the widget appearance. Example:
+
+   .rag-chat-widget {
+     --rag-primary-color: #6366f1;
+     --rag-bg-color: #fafafa;
+     --rag-border-radius: 20px;
+     --rag-user-bubble-color: #6366f1;
+     --rag-assistant-bubble-color: rgba(99, 102, 241, 0.08);
+   }
+
+   Available properties:
+
+   Core Colors:
+     --rag-primary-color      Primary brand color (default: #007bff)
+     --rag-bg-color           Window background (default: #ffffff)
+     --rag-text-color         Body text color (default: #333333)
+     --rag-border-color       Border and divider color (default: #e0e0e0)
+
+   Shadow:
+     --rag-shadow             Window drop shadow (default: multi-layer soft shadow)
+
+   Typography:
+     --rag-font-family        Font stack (default: system fonts)
+
+   Window Geometry:
+     --rag-border-radius      Window corner radius (default: 16px)
+     --rag-window-width       Chat window width (default: 380px)
+     --rag-window-max-height  Chat window max height (default: 80vh)
+
+   Message Bubbles:
+     --rag-bubble-radius      Message bubble corner radius (default: 12px)
+     --rag-user-bubble-color  User message background (default: var(--rag-primary-color))
+     --rag-assistant-bubble-color  Assistant message background (default: #f0f0f0)
+
+   Header:
+     --rag-header-bg          Header background override (default: none; falls back to primary color)
+
+   Launcher Button:
+     --rag-launcher-size      Floating button diameter (default: 60px)
+     --rag-launcher-radius    Floating button border-radius (default: 50%)
+   =========================================== */
+
 /* RAG Chat Widget Styles */
 .rag-chat-widget {
+  /* Core colors */
   --rag-primary-color: #007bff;
   --rag-bg-color: #ffffff;
   --rag-text-color: #333333;
   --rag-border-color: #e0e0e0;
-  --rag-shadow: 0 4px 12px rgba(0, 0, 0, 0.15);
+
+  /* Shadow */
+  --rag-shadow: 0 8px 30px rgba(0, 0, 0, 0.12), 0 2px 8px rgba(0, 0, 0, 0.06);
+
+  /* Typography */
   --rag-font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Oxygen, Ubuntu, sans-serif;
+
+  /* Window geometry */
+  --rag-border-radius: 16px;
+  --rag-window-width: 380px;
+  --rag-window-max-height: 80vh;
+
+  /* Message bubbles */
+  --rag-bubble-radius: 12px;
+  --rag-user-bubble-color: var(--rag-primary-color);
+  --rag-assistant-bubble-color: #f0f0f0;
+
+  /* Header */
+  --rag-header-bg: none;
+
+  /* Launcher */
+  --rag-launcher-size: 60px;
+  --rag-launcher-radius: 50%;
 
   font-family: var(--rag-font-family);
   font-size: 14px;
@@ -22,9 +90,9 @@
 /* Chat Bubble Button */
 .rag-chat-bubble {
   position: fixed;
-  width: 60px;
-  height: 60px;
-  border-radius: 50%;
+  width: var(--rag-launcher-size);
+  height: var(--rag-launcher-size);
+  border-radius: var(--rag-launcher-radius);
   background-color: var(--rag-primary-color);
   border: none;
   cursor: pointer;
@@ -91,11 +159,11 @@
 /* Chat Window */
 .rag-chat-window {
   position: fixed;
-  width: 380px;
+  width: var(--rag-window-width);
   height: 520px;
-  max-height: 80vh;
+  max-height: var(--rag-window-max-height);
   background-color: var(--rag-bg-color);
-  border-radius: 12px;
+  border-radius: var(--rag-border-radius);
   box-shadow: var(--rag-shadow);
   display: flex;
   flex-direction: column;
@@ -138,7 +206,7 @@
 /* Chat Header */
 .rag-chat-header {
   padding: 16px;
-  background-color: var(--rag-primary-color);
+  background: var(--rag-header-bg, var(--rag-primary-color));
   color: #ffffff;
   display: flex;
   align-items: center;
@@ -187,20 +255,20 @@
 .rag-chat-message {
   max-width: 85%;
   padding: 10px 14px;
-  border-radius: 12px;
+  border-radius: var(--rag-bubble-radius);
   word-wrap: break-word;
 }
 
 .rag-chat-message.user {
   align-self: flex-end;
-  background-color: var(--rag-primary-color);
+  background-color: var(--rag-user-bubble-color);
   color: #ffffff;
   border-bottom-right-radius: 4px;
 }
 
 .rag-chat-message.assistant {
   align-self: flex-start;
-  background-color: #f0f0f0;
+  background-color: var(--rag-assistant-bubble-color);
   color: var(--rag-text-color);
   border-bottom-left-radius: 4px;
 }
@@ -830,6 +898,10 @@
 
 /* Responsive - Mobile Full-Screen Takeover */
 @media (max-width: 768px) {
+  .rag-chat-widget {
+    --rag-border-radius: 0;
+  }
+
   .rag-chat-window {
     position: fixed;
     inset: 0;
