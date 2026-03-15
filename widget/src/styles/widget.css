@@ -75,8 +75,8 @@
   --rag-user-bubble-color: var(--rag-primary-color);
   --rag-assistant-bubble-color: #f0f0f0;
 
-  /* Header */
-  --rag-header-bg: none;
+  /* Header - unset by default; gradient used unless overridden */
+  /* --rag-header-bg: override with a color or gradient to replace the default */
 
   /* Launcher */
   --rag-launcher-size: 60px;
@@ -229,8 +229,8 @@
 }
 
 @keyframes rag-launcher-pulse {
-  0% { box-shadow: var(--rag-shadow), 0 0 0 0 color-mix(in srgb, var(--rag-primary-color) 40%, transparent); }
-  70% { box-shadow: var(--rag-shadow), 0 0 0 12px color-mix(in srgb, var(--rag-primary-color) 0%, transparent); }
+  0% { box-shadow: var(--rag-shadow), 0 0 0 0 color-mix(in srgb, var(--rag-primary-color) 60%, transparent); }
+  70% { box-shadow: var(--rag-shadow), 0 0 0 20px color-mix(in srgb, var(--rag-primary-color) 0%, transparent); }
   100% { box-shadow: var(--rag-shadow), 0 0 0 0 color-mix(in srgb, var(--rag-primary-color) 0%, transparent); }
 }
 
