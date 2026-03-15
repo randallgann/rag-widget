@@ -3,6 +3,7 @@ import { useChatWidget } from '../hooks/useChatWidget';
 import { useViewNavigation } from '../hooks/useViewNavigation';
 import { useSwipeDismiss } from '../hooks/useSwipeDismiss';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { useTheme } from '../hooks/useTheme';
 import { ChatBubble } from './ChatBubble';
 import { ChatWindow } from './ChatWindow';
 import { HomeView } from './views/HomeView';
@@ -22,10 +23,12 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   greeting,
   placeholder,
   showPoweredBy,
+  theme,
   onError,
   onMessageSent,
   onMessageReceived
 }) => {
+  const resolvedTheme = useTheme(theme);
   const [isOpen, setIsOpen] = useState(false);
   const [isClosing, setIsClosing] = useState(false);
   const prefersReducedMotion = useRef(
@@ -157,7 +160,7 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   // Show error state in the window if there's an error
   if (error && isOpen) {
     return (
-      <div className="rag-chat-widget" style={{ '--rag-primary-color': effectivePrimaryColor } as React.CSSProperties}>
+      <div className="rag-chat-widget" data-theme={resolvedTheme} style={{ '--rag-primary-color': effectivePrimaryColor, ...(resolvedTheme === 'dark' ? { colorScheme: 'dark' } : {}) } as React.CSSProperties}>
         <ChatBubble
           ref={launcherRef}
           isOpen={isOpen}
@@ -202,10 +205,12 @@ export const ChatWidget: React.FC<ChatWidgetProps> = ({
   return (
     <div
       className="rag-chat-widget"
+      data-theme={resolvedTheme}
       style={{
         '--rag-primary-color': effectivePrimaryColor,
         '--rag-header-gradient-end': generateGradientEnd(effectivePrimaryColor),
         '--rag-assistant-bubble-color': generateAssistantBubbleColor(effectivePrimaryColor),
+        ...(resolvedTheme === 'dark' ? { colorScheme: 'dark' } : {}),
       } as React.CSSProperties}
     >
       <ChatBubble
