@@ -1,6 +1,6 @@
 # Widget Demo App
 
-A standalone React application that demonstrates the RAG Widget (`@rag-widget/chat-widget`) installation experience. Use this app to test widget functionality against your minikube cluster or Cloud Run deployment.
+A standalone React application that demonstrates the RAG Widget (`@llmexpert/chat-widget`) installation experience. Use this app to test widget functionality against your minikube cluster or Cloud Run deployment.
 
 ## Quick Start
 
@@ -167,10 +167,10 @@ The widget and dashboard UI use different communication patterns with the chat-c
 
 ### Widget Integration
 
-The app imports `ChatWidget` from `@rag-widget/chat-widget` and renders it with the configured credentials:
+The app imports `ChatWidget` from `@llmexpert/chat-widget` and renders it with the configured credentials:
 
 ```tsx
-import { ChatWidget } from '@rag-widget/chat-widget';
+import { ChatWidget } from '@llmexpert/chat-widget';
 
 <ChatWidget
   apiKey={config.apiKey}
@@ -213,8 +213,8 @@ import { ChatWidget } from '@rag-widget/chat-widget';
 
 **Solution:** Import the widget styles in your app:
 ```tsx
-import { ChatWidget } from '@rag-widget/chat-widget';
-import '@rag-widget/chat-widget/dist/styles.css';  // Required!
+import { ChatWidget } from '@llmexpert/chat-widget';
+import '@llmexpert/chat-widget/dist/styles.css';  // Required!
 ```
 
 ### 403 Forbidden on widget config
