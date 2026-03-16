@@ -1,5 +1,5 @@
-import { ChatWidget } from '@rag-widget/chat-widget';
-import '@rag-widget/chat-widget/dist/styles.css';
+import { ChatWidget } from '@llmexpert/chat-widget';
+import '@llmexpert/chat-widget/dist/styles.css';
 import { config } from './config';
 
 function App() {
@@ -58,8 +58,8 @@ function App() {
         <section className="demo-section">
           <h2>Integration Code</h2>
           <pre className="code-block">
-            <code>{`import { ChatWidget } from '@rag-widget/chat-widget';
-import '@rag-widget/chat-widget/dist/styles.css';
+            <code>{`import { ChatWidget } from '@llmexpert/chat-widget';
+import '@llmexpert/chat-widget/dist/styles.css';
 
 function App() {
   return (

@@ -1,12 +1,14 @@
 {
-  "name": "@rag-widget/chat-widget",
-  "version": "0.1.3",
-  "description": "Embeddable chat widget for RAG-powered knowledge bases",
+  "name": "@llmexpert/chat-widget",
+  "version": "1.0.0",
+  "description": "Embeddable AI chat widget for knowledge bases - add a chat experience to any website with a few lines of code",
   "main": "dist/index.js",
   "module": "dist/index.esm.js",
   "types": "dist/index.d.ts",
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "rollup -c",
@@ -46,9 +48,12 @@
     "chat",
     "widget",
     "embeddable",
-    "rag",
     "ai",
-    "knowledge-base"
+    "chatbot",
+    "knowledge-base",
+    "rag",
+    "llm",
+    "customer-support"
   ],
   "author": "",
   "license": "MIT",

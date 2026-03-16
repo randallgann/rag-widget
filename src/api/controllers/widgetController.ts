@@ -355,7 +355,7 @@ export const getEmbedCode = async (req: Request, res: Response, next: NextFuncti
   });
 </script>`;
 
-    const reactEmbed = `import { ChatWidget } from '@rag-widget/chat-widget';
+    const reactEmbed = `import { ChatWidget } from '@llmexpert/chat-widget';
 
 function App() {
   return (
@@ -366,7 +366,7 @@ function App() {
   );
 }`;
 
-    const npmInstall = 'npm install @rag-widget/chat-widget';
+    const npmInstall = 'npm install @llmexpert/chat-widget';
 
     res.status(200).json({
       status: 'success',
