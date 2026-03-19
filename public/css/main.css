@@ -1,1 +1,8 @@
 @import "tailwindcss";
+
+/* Ensure full-height scrollable document on all devices */
+html, body {
+  height: 100%;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+}
