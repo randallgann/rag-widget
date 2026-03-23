@@ -253,7 +253,9 @@ app.use(helmet({
       styleSrc: ["'self'", "'unsafe-inline'"], // Allow inline styles for React-generated styles
       imgSrc: ["'self'", "data:", "https://s.gravatar.com", "https://*.gravatar.com", "https://*.auth0.com", "https://cdn.auth0.com", "https://*.wp.com", "https://i0.wp.com", "https://i1.wp.com", "https://i2.wp.com", "https://i3.wp.com", "https://i.ytimg.com", "https://*.googleusercontent.com", "https://lh3.googleusercontent.com"],
       connectSrc: [...connectSrcList, "https://api.stripe.com", "http://rag-widget.local", "ws://rag-widget.local"], // Dynamic list based on environment plus Stripe and Kubernetes
-      frameSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"] // Allow Stripe iframe for payment elements
+      frameSrc: ["'self'", "https://js.stripe.com", "https://*.stripe.com"], // Allow Stripe iframe for payment elements
+      // Disable upgrade-insecure-requests in development to allow HTTP access via LAN IP
+      ...(process.env.NODE_ENV !== 'production' ? { upgradeInsecureRequests: null } : {})
     }
   }
 }));

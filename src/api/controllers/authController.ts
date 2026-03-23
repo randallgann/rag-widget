@@ -52,13 +52,22 @@ export const initiateLogin = (req: Request, res: Response) => {
   const state = crypto.randomBytes(16).toString('hex');
   req.session!.authState = state;
 
+  // Use configured callback URL when explicitly set (production/SIT).
+  // Fall back to dynamic URL from request origin for local dev so login
+  // works from localhost, LAN IPs, or custom domains without reconfiguration.
+  const configuredUrl = config.auth.auth0.callbackUrl;
+  const isDefaultLocalCallback = !configuredUrl || configuredUrl === 'http://localhost:3001/api/auth/callback';
+  const callbackUrl = isDefaultLocalCallback
+    ? `${req.protocol}://${req.get('host')}/api/auth/callback`
+    : configuredUrl;
+
   // Construct Auth0 authorization URL with PKCE parameters
   const authUrl = `https://${config.auth.auth0.domain}/authorize?` +
     `response_type=code&` +
     `code_challenge=${codeChallenge}&` +
     `code_challenge_method=S256&` +
     `client_id=${config.auth.auth0.clientId}&` +
-    `redirect_uri=${encodeURIComponent(config.auth.auth0.callbackUrl)}&` +
+    `redirect_uri=${encodeURIComponent(callbackUrl)}&` +
     `scope=openid%20profile%20email%20offline_access&` + // Include offline_access for refresh tokens
     `audience=https://${config.auth.auth0.audience}&` +
     `state=${state}`;
@@ -111,11 +120,16 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       throw new AppError('Code verifier not found', 400);
     }
     
-    // Exchange code for tokens using PKCE
+    // Exchange code for tokens using PKCE — must match the redirect_uri from the authorize request
+    const configuredUrl = config.auth.auth0.callbackUrl;
+    const isDefaultLocalCallback = !configuredUrl || configuredUrl === 'http://localhost:3001/api/auth/callback';
+    const callbackUrl = isDefaultLocalCallback
+      ? `${req.protocol}://${req.get('host')}/api/auth/callback`
+      : configuredUrl;
     logger.debug('Exchanging authorization code for tokens with codeVerifier');
     const tokenResponse = await auth0Service.exchangeCodeWithPKCE(
       code as string,
-      config.auth.auth0.callbackUrl,
+      callbackUrl,
       codeVerifier
     );
     
@@ -258,17 +272,9 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       }
       
       // Redirect to the dashboard with state token
-      // Handle different URL patterns for localhost vs ingress deployments
-      let redirectUrl: string;
-      if (apiServiceUrl.includes('/api')) {
-        // For ingress deployments where API_SERVICE_URL includes /api path
-        // Strip the /api suffix and append /dashboard
-        const baseUrl = apiServiceUrl.replace(/\/api$/, '');
-        redirectUrl = `${baseUrl}/dashboard?state_token=${stateToken}`;
-      } else {
-        // For localhost/docker-compose deployments
-        redirectUrl = `${apiServiceUrl}/dashboard?state_token=${stateToken}`;
-      }
+      // Use the request origin so redirects work from any host (localhost, LAN IP, etc.)
+      const requestBaseUrl = `${req.protocol}://${req.get('host')}`;
+      const redirectUrl = `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
       logger.info('Redirecting to', { url: redirectUrl });
       res.redirect(redirectUrl);
     });

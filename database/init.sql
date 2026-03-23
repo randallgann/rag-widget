@@ -201,7 +201,7 @@ CREATE TABLE IF NOT EXISTS video_segments (
     start_time INTEGER NOT NULL,
     end_time INTEGER NOT NULL,
     transcript TEXT NOT NULL,
-    embedding VECTOR(1536),
+    embedding TEXT,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
