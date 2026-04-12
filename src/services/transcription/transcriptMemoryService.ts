@@ -110,14 +110,15 @@ interface TranscriptData {
 }
 
 /**
- * Interface for chat-copilot import request
+ * Interface for chat-copilot content import request
  */
 interface ChatCopilotImportRequest {
   userId: string;
   channelId: string;
-  videoId: string;
-  videoTitle: string;
-  videoUrl: string;
+  contentId: string;
+  contentTitle: string;
+  contentUrl: string;
+  sourceType: string;
   segments: Array<{
     text: string;
     startTime: number;
@@ -414,9 +415,10 @@ export class TranscriptMemoryService extends EventEmitter {
       const importRequest: ChatCopilotImportRequest = {
         userId: effectiveUserId,
         channelId: collectionIdentifier,  // contextId for chat-copilot collection naming
-        videoId: content_source_id,       // content source identifier
-        videoTitle: metadata.title,
-        videoUrl: `content://${source_type}/${content_source_id}`,
+        contentId: content_source_id,
+        contentTitle: metadata.title,
+        contentUrl: `content://${source_type}/${content_source_id}`,
+        sourceType: source_type,
         segments: segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
@@ -597,16 +599,17 @@ export class TranscriptMemoryService extends EventEmitter {
       const importRequest: ChatCopilotImportRequest = {
         userId: channel.userId,
         channelId: collectionIdentifier,
-        videoId: video_id,
-        videoTitle: transcriptData.video_title || video.title,
-        videoUrl: transcriptData.video_url || completionData.video_url,
+        contentId: video_id,
+        contentTitle: transcriptData.video_title || video.title,
+        contentUrl: transcriptData.video_url || completionData.video_url,
+        sourceType: 'youtube',
         segments: transcriptData.segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
           endTime: segment.end_time
         }))
       };
-      
+
       logger.info(`Importing ${importRequest.segments.length} transcript segments to chat-copilot for video ${video_id}`);
       
       // Update progress
@@ -712,9 +715,10 @@ export class TranscriptMemoryService extends EventEmitter {
       const importRequest: ChatCopilotImportRequest = {
         userId: user_id,
         channelId: collectionIdentifier,
-        videoId: upload_id,  // Using uploadId as the content identifier
-        videoTitle: metadata.title || upload.title,
-        videoUrl: `document://${upload_id}/${metadata.filename}`,  // Document URI scheme
+        contentId: upload_id,
+        contentTitle: metadata.title || upload.title,
+        contentUrl: `document://${upload_id}/${metadata.filename}`,
+        sourceType: 'upload',
         segments: segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
@@ -920,11 +924,11 @@ export class TranscriptMemoryService extends EventEmitter {
   }
 
   /**
-   * Import transcript to chat-copilot memory
+   * Import content to chat-copilot memory
    */
   private async importToChatCopilot(request: ChatCopilotImportRequest): Promise<ChatCopilotImportResponse> {
     try {
-      const url = `${this.chatCopilotBaseUrl}/api/memory/import-transcript`;
+      const url = `${this.chatCopilotBaseUrl}/api/memory/import-content`;
       
       logger.debug(`Calling chat-copilot import API: ${url}`);
       

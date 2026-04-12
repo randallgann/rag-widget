@@ -760,8 +760,9 @@ class KernelService {
   }
 
   /**
-   * Delete vectors for a specific content source from Qdrant collection
-   * Uses filter by content_source_id to selectively delete only that content's vectors
+   * Delete vectors for a specific content source from Qdrant collection.
+   * Deletes vectors matching either the new content_id tag or the legacy video_id tag
+   * to handle both old and new vector formats.
    * @param collectionName The Qdrant collection name
    * @param contentSourceId The content source ID to filter by
    */
@@ -772,27 +773,43 @@ class KernelService {
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
       const url = `${qdrantUrl}/collections/${collectionName}/points/delete`;
 
-      const response = await fetch(url, {
+      // Delete vectors with new tag format (content_id)
+      const newTagResponse = await fetch(url, {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           filter: {
             must: [
-              { key: 'content_source_id', match: { value: contentSourceId } }
+              { key: 'tags', match: { value: `content_id:${contentSourceId}` } }
             ]
           }
         })
       });
 
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Failed to delete vectors: ${response.status} ${response.statusText} - ${errorText}`);
+      if (!newTagResponse.ok) {
+        const errorText = await newTagResponse.text();
+        throw new Error(`Failed to delete vectors (content_id): ${newTagResponse.status} ${newTagResponse.statusText} - ${errorText}`);
       }
 
-      const result = await response.json();
-      logger.info(`Deleted vectors for content source ${contentSourceId} from ${collectionName}:`, result);
+      // Delete vectors with legacy tag format (video_id)
+      const legacyTagResponse = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: 'tags', match: { value: `video_id:${contentSourceId}` } }
+            ]
+          }
+        })
+      });
+
+      if (!legacyTagResponse.ok) {
+        const errorText = await legacyTagResponse.text();
+        throw new Error(`Failed to delete vectors (video_id): ${legacyTagResponse.status} ${legacyTagResponse.statusText} - ${errorText}`);
+      }
+
+      logger.info(`Deleted vectors for content source ${contentSourceId} from ${collectionName}`);
     } catch (error: any) {
       logger.error(`Error deleting vectors for content source ${contentSourceId}:`, error);
       throw error;
