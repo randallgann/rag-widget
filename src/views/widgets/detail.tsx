@@ -7,6 +7,7 @@ import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
 import { Button } from '../../components/button';
 import { ModelSelector } from '../../components/model-selector';
+import { useSurface } from '../hooks/useSurface';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { USPSettings } from '../../components/usp-settings';
 import { HomeViewSettings } from '../../components/home-view-settings';
@@ -71,6 +72,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const { widgetId } = useParams<{ widgetId: string }>();
   const history = useHistory();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
+  const { isStudio } = useSurface(user);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
@@ -429,7 +431,8 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 )}
               </div>
 
-              {/* AI Model Selection */}
+              {/* AI Model Selection — hidden for Creator-surface users (FLAG-02) */}
+              {isStudio && (
               <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
                 <Heading level={3} className="mb-2">AI Model Configuration</Heading>
                 <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
@@ -442,6 +445,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   userName={user?.email}
                 />
               </div>
+              )}
 
               {/* System Description Settings */}
               <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">

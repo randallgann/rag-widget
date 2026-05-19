@@ -20,6 +20,8 @@ export interface UserProfileResponse {
     picture: string | null;
     isActive: boolean;
     createdAt: string;
+    // Product surface tier (FLAG-02 / FLAG-03)
+    productSurface?: 'creator' | 'studio';
     // Token & Billing fields
     stripeCustomerId: string | null;
     tokenBalance: number;
