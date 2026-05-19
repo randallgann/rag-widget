@@ -7,11 +7,13 @@ CREATE EXTENSION IF NOT EXISTS "pg_trgm";
 
 -- ENUM types (need to be created before tables that use them)
 DROP TYPE IF EXISTS user_role_enum CASCADE;
+DROP TYPE IF EXISTS product_surface_enum CASCADE;
 DROP TYPE IF EXISTS status_enum CASCADE;
 DROP TYPE IF EXISTS processing_status_enum CASCADE;
 DROP TYPE IF EXISTS content_type_enum CASCADE;
 
 CREATE TYPE user_role_enum AS ENUM ('admin', 'user');
+CREATE TYPE product_surface_enum AS ENUM ('creator', 'studio');
 CREATE TYPE status_enum AS ENUM ('active', 'inactive', 'pending');
 CREATE TYPE processing_status_enum AS ENUM ('pending', 'processing', 'completed', 'failed');
 CREATE TYPE content_type_enum AS ENUM ('youtube', 'upload', 'mixed');
@@ -30,6 +32,7 @@ CREATE TABLE IF NOT EXISTS users (
     auth0_id VARCHAR(255) NOT NULL UNIQUE,
     last_login TIMESTAMP WITH TIME ZONE,
     role user_role_enum DEFAULT 'user',
+    product_surface product_surface_enum NOT NULL DEFAULT 'studio',
     picture VARCHAR(255),
     preferences JSONB DEFAULT '{}',
     is_active BOOLEAN DEFAULT TRUE,
