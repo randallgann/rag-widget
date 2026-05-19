@@ -35,24 +35,18 @@ import {
 // Navigation configuration - single source of truth
 // adminOnly: true items are hidden for normal users
 // surface: 'studio' items are hidden for Creator-surface users (FLAG-02)
+// YouTube (/channels) is visible to ALL surfaces (subject to adminOnly: true) per FLAG-03 / ROADMAP SC#3
+// Upload (/upload) and Library (/library) are Studio-only (surface: 'studio')
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
-  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true, surface: 'studio' as const },
+  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
   { href: '/settings/billing', label: 'Billing', icon: TicketIcon },
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },
 ];
-
-// FLAG-03 ordering assertion: YouTube (/channels) must remain in lead position (index <= 2)
-// This guards against silent regression of the "YouTube leads nav" intent.
-const channelsIndex = navigationItems.findIndex(item => item.href === '/channels');
-console.assert(
-  channelsIndex <= 2,
-  `FLAG-03 violation: /channels nav item is at index ${channelsIndex}, expected <= 2 (YouTube must lead nav)`
-);
 
 // Footer items hidden until we have actual content for Support and Changelog
 // See todos/033-pending-p3-sidebar-support-changelog-decision.md for future plans
@@ -100,6 +94,20 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
   const visibleItems = navigationItems.filter(item =>
     (!item.adminOnly || isAdmin) &&
     (!item.surface || (item.surface === 'studio' ? isStudio : isCreator))
+  );
+
+  // FLAG-03 runtime assertions: YouTube (/channels) visibility and lead position.
+  // These are non-fatal dev-aids — they fire only when conditions are true for the current user.
+  // Assertion 1: when isAdmin is true, /channels must appear in visibleItems (surface no longer filters it).
+  console.assert(
+    !isAdmin || visibleItems.some(i => i.href === '/channels'),
+    'FLAG-03 violation: /channels is missing from visibleItems for an admin user — YouTube must be visible to all surfaces'
+  );
+  // Assertion 2: when /channels is visible, it must lead the nav (index <= 2).
+  const channelsVisibleIndex = visibleItems.findIndex(i => i.href === '/channels');
+  console.assert(
+    channelsVisibleIndex === -1 || channelsVisibleIndex <= 2,
+    `FLAG-03 violation: /channels is at visibleItems index ${channelsVisibleIndex}, expected <= 2 (YouTube must lead nav)`
   );
 
   // Automatically determine active item based on current route
