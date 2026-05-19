@@ -17,6 +17,7 @@ interface AddContentModalProps {
   onAddYouTube: (data: AddYouTubeData) => Promise<void>;
   onAddDocument: (data: AddDocumentData) => Promise<void>;
   onAddUrl: (data: AddUrlData) => Promise<void>;
+  isStudio?: boolean;
 }
 
 export interface AddYouTubeData {
@@ -53,7 +54,8 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
   widgetId: _widgetId,
   onAddYouTube,
   onAddDocument,
-  onAddUrl
+  onAddUrl,
+  isStudio = true
 }) => {
   const [activeTab, setActiveTab] = useState<TabType>('youtube');
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -251,11 +253,12 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
     }
   };
 
-  const tabs: { id: TabType; label: string; icon: React.ReactNode }[] = [
+  const allTabs: { id: TabType; label: string; icon: React.ReactNode }[] = [
     { id: 'youtube', label: 'YouTube', icon: <VideoCameraIcon className="h-4 w-4" /> },
     { id: 'document', label: 'Document', icon: <DocumentTextIcon className="h-4 w-4" /> },
     { id: 'url', label: 'URL', icon: <GlobeAltIcon className="h-4 w-4" /> }
   ];
+  const tabs = allTabs.filter(tab => isStudio || tab.id === 'youtube');
 
   return (
     <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">

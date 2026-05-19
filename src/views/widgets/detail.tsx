@@ -335,6 +335,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
             <ContentManager
               widgetId={widgetId}
               authenticatedFetch={authenticatedFetch}
+              isStudio={isStudio}
             />
           )}
 

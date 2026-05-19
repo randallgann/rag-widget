@@ -19,6 +19,7 @@ import { ContentSourceType } from '../../../types/contentSource';
 interface ContentManagerProps {
   widgetId: string;
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  isStudio: boolean;
 }
 
 interface ContentStats {
@@ -43,7 +44,8 @@ const logger = createLogger('CONTENT_MANAGER');
  */
 export const ContentManager: React.FC<ContentManagerProps> = ({
   widgetId,
-  authenticatedFetch
+  authenticatedFetch,
+  isStudio
 }) => {
   const [content, setContent] = useState<ContentSourceItem[]>([]);
   const [stats, setStats] = useState<ContentStats | null>(null);
@@ -337,6 +339,7 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
         onAddYouTube={handleAddYouTube}
         onAddDocument={handleAddDocument}
         onAddUrl={handleAddUrl}
+        isStudio={isStudio}
       />
     </div>
   );
