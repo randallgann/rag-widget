@@ -11,6 +11,7 @@ interface UserAttributes {
   auth0Id: string;
   lastLogin: Date | null;
   role: 'admin' | 'user';
+  productSurface: 'creator' | 'studio';
   preferences: object;
   picture: string | null;
   isActive: boolean;
@@ -29,7 +30,7 @@ interface UserAttributes {
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd'> {}
+interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd' | 'productSurface'> {}
 
 class User extends Model<UserAttributes, UserCreationAttributes> implements UserAttributes {
   public id!: string;
@@ -38,6 +39,7 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public auth0Id!: string;
   public lastLogin!: Date | null;
   public role!: 'admin' | 'user';
+  public productSurface!: 'creator' | 'studio';
   public preferences!: object;
   public picture!: string | null;
   public isActive!: boolean;
@@ -100,6 +102,12 @@ User.init(
     role: {
       type: DataTypes.ENUM('admin', 'user'),
       defaultValue: 'user',
+    },
+    productSurface: {
+      type: DataTypes.ENUM('creator', 'studio'),
+      defaultValue: 'studio',
+      allowNull: false,
+      field: 'product_surface',
     },
     preferences: {
       type: DataTypes.JSONB,
