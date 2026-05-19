@@ -8,6 +8,7 @@ import { Button } from '@/components/button';
 import { TokenBalance } from '../../components/token-balance';
 import { PageLoader } from '../../components/loading';
 import { createLogger } from '../../utils/logger';
+import { useSurface } from '../hooks/useSurface';
 import {
   ChevronDownIcon,
   ChevronUpIcon,
@@ -149,6 +150,24 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   // Billing data state - fetched like other dashboard data
   const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
+
+  // Surface detection — drives Creator-only upsell card visibility
+  const { isCreator } = useSurface(user);
+  const [studioRequestStatus, setStudioRequestStatus] = useState<'idle' | 'sending' | 'success' | 'error'>('idle');
+
+  const handleRequestStudioAccess = async () => {
+    setStudioRequestStatus('sending');
+    try {
+      const response = await authenticatedFetch('/api/studio-access-request', { method: 'POST' });
+      if (response.ok) {
+        setStudioRequestStatus('success');
+      } else {
+        setStudioRequestStatus('error');
+      }
+    } catch (_err) {
+      setStudioRequestStatus('error');
+    }
+  };
 
   useEffect(() => {
     logger.debug('Dashboard component mounted', {
@@ -724,6 +743,39 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           )}
         </div>
       </div>
+
+      {/* Creator-only Studio features upsell card */}
+      {isCreator && (
+        <div className="rounded-lg border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 mt-8">
+          <Heading level={3} className="mb-2 font-medium">Studio features</Heading>
+          <Text color="subtle" className="mb-4">
+            Unlock advanced content ingestion and model options available on the Studio plan.
+          </Text>
+          <ul className="mb-6 space-y-2 text-sm text-zinc-600 dark:text-zinc-400 list-disc list-inside">
+            <li><span className="font-medium">Document upload</span> — Import PDFs, DOCX, and plain-text files directly into your knowledge base.</li>
+            <li><span className="font-medium">URL crawl</span> — Index any public web page and keep it in sync automatically.</li>
+            <li><span className="font-medium">Multi-model selector</span> — Choose the underlying LLM for each widget independently.</li>
+          </ul>
+          {studioRequestStatus === 'success' ? (
+            <Button disabled color="blue">Request received</Button>
+          ) : (
+            <>
+              <Button
+                onClick={handleRequestStudioAccess}
+                disabled={studioRequestStatus === 'sending'}
+                color="blue"
+              >
+                {studioRequestStatus === 'sending' ? 'Sending…' : 'Request Studio access'}
+              </Button>
+              {studioRequestStatus === 'error' && (
+                <Text color="subtle" className="mt-2 text-red-500 dark:text-red-400">
+                  Something went wrong. Please try again.
+                </Text>
+              )}
+            </>
+          )}
+        </div>
+      )}
 
       {/* Channel Onboarding Modal */}
   <ChannelOnboardingModal
