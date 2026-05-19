@@ -28,8 +28,6 @@ export interface UserProfileResponse {
     subscriptionStatus: string;
     trialTokensRemaining: number;
     trialExpiresAt: string | null;
-    // Product surface tier
-    productSurface?: 'creator' | 'studio';
   };
 }
 
