@@ -12,11 +12,12 @@ interface SubscriptionPlanAttributes {
   features: string[];
   isActive: boolean;
   sortOrder: number;
+  productSurface: 'creator' | 'studio' | null;
   createdAt: Date;
   updatedAt: Date;
 }
 
-interface SubscriptionPlanCreationAttributes extends Optional<SubscriptionPlanAttributes, 'id' | 'createdAt' | 'updatedAt' | 'stripePriceId' | 'isActive' | 'description' | 'features' | 'sortOrder' | 'widgetsIncluded'> {}
+interface SubscriptionPlanCreationAttributes extends Optional<SubscriptionPlanAttributes, 'id' | 'createdAt' | 'updatedAt' | 'stripePriceId' | 'isActive' | 'description' | 'features' | 'sortOrder' | 'widgetsIncluded' | 'productSurface'> {}
 
 class SubscriptionPlan extends Model<SubscriptionPlanAttributes, SubscriptionPlanCreationAttributes> implements SubscriptionPlanAttributes {
   public id!: string;
@@ -29,6 +30,7 @@ class SubscriptionPlan extends Model<SubscriptionPlanAttributes, SubscriptionPla
   public features!: string[];
   public isActive!: boolean;
   public sortOrder!: number;
+  public productSurface!: 'creator' | 'studio' | null;
   public createdAt!: Date;
   public updatedAt!: Date;
 }
@@ -84,6 +86,12 @@ SubscriptionPlan.init(
       allowNull: false,
       defaultValue: 0,
       field: 'sort_order'
+    },
+    productSurface: {
+      type: DataTypes.ENUM('creator', 'studio'),
+      allowNull: true,
+      defaultValue: null,
+      field: 'product_surface'
     },
     createdAt: {
       type: DataTypes.DATE,

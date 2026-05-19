@@ -317,6 +317,7 @@ CREATE TABLE IF NOT EXISTS subscription_plans (
     features JSONB DEFAULT '[]',
     is_active BOOLEAN DEFAULT TRUE,
     sort_order INTEGER DEFAULT 0,
+    product_surface product_surface_enum,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
@@ -528,11 +529,15 @@ VALUES ('auth0|123456789', 'admin@example.com', 'Admin User', 'admin')
 ON CONFLICT (auth0_id) DO NOTHING;
 
 -- Insert default subscription plans (updated pricing per plan)
-INSERT INTO subscription_plans (name, description, price_cents, tokens_included, widgets_included, features, is_active, sort_order)
+-- Creator/Studio rows: stripe_price_id must be UPDATED post-init via env (STRIPE_CREATOR_PRICE_ID/STRIPE_STUDIO_PRICE_ID).
+-- Legacy Starter/Pro/Business rows keep product_surface NULL so the Stripe webhook does NOT flip subscribers' user.product_surface (phase-16 D-L1).
+INSERT INTO subscription_plans (name, description, price_cents, tokens_included, widgets_included, stripe_price_id, features, is_active, sort_order, product_surface)
 VALUES
-    ('Starter', '50,000 tokens/month, 3 widgets, custom branding', 2900, 50000, 3, '["All AI models", "Custom branding", "Email support"]', TRUE, 1),
-    ('Pro', '250,000 tokens/month, 10 widgets, custom domain, API access', 7900, 250000, 10, '["All AI models", "Custom branding", "Custom domain", "API access", "Analytics dashboard", "Priority email support"]', TRUE, 2),
-    ('Business', '1,000,000 tokens/month, 50 widgets, priority support', 19900, 1000000, 50, '["All AI models", "Custom branding", "Custom domain", "API access", "Advanced analytics", "Priority support", "Team management"]', TRUE, 3)
+    ('Starter', '50,000 tokens/month, 3 widgets, custom branding', 2900, 50000, 3, NULL, '["All AI models", "Custom branding", "Email support"]', TRUE, 1, NULL),
+    ('Pro', '250,000 tokens/month, 10 widgets, custom domain, API access', 7900, 250000, 10, NULL, '["All AI models", "Custom branding", "Custom domain", "API access", "Analytics dashboard", "Priority email support"]', TRUE, 2, NULL),
+    ('Business', '1,000,000 tokens/month, 50 widgets, priority support', 19900, 1000000, 50, NULL, '["All AI models", "Custom branding", "Custom domain", "API access", "Advanced analytics", "Priority support", "Team management"]', TRUE, 3, NULL),
+    ('Creator', 'Turn your YouTube channel into an AI knowledge base', 4900, 250000, 1, NULL, '["1 YouTube channel", "Transcript-based knowledge base", "Embeddable chat widget for your site", "Included tokens for conversations"]', TRUE, 10, 'creator'),
+    ('Studio', 'For educators who need full content flexibility', 14900, 500000, 999, NULL, '["Unlimited channels", "Transcript-based knowledge base", "Embeddable chat widget for your site", "Document upload", "URL crawl", "Multi-model selector", "Included tokens for conversations"]', TRUE, 11, 'studio')
 ON CONFLICT DO NOTHING;
 
 -- Insert model pricing multipliers
