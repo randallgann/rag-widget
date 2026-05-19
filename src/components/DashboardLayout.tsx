@@ -1,6 +1,7 @@
 import React from 'react';
 import { useLocation } from 'react-router-dom';
 import { useRole } from '../views/hooks/useRole';
+import { useSurface } from '../views/hooks/useSurface';
 import { SidebarLayout } from './sidebar-layout';
 import {
   Sidebar,
@@ -33,16 +34,25 @@ import {
 
 // Navigation configuration - single source of truth
 // adminOnly: true items are hidden for normal users
+// surface: 'studio' items are hidden for Creator-surface users (FLAG-02)
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
-  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true },
-  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true },
-  { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true },
+  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true, surface: 'studio' as const },
+  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
+  { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
   { href: '/settings/billing', label: 'Billing', icon: TicketIcon },
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },
 ];
+
+// FLAG-03 ordering assertion: YouTube (/channels) must remain in lead position (index <= 2)
+// This guards against silent regression of the "YouTube leads nav" intent.
+const channelsIndex = navigationItems.findIndex(item => item.href === '/channels');
+console.assert(
+  channelsIndex <= 2,
+  `FLAG-03 violation: /channels nav item is at index ${channelsIndex}, expected <= 2 (YouTube must lead nav)`
+);
 
 // Footer items hidden until we have actual content for Support and Changelog
 // See todos/033-pending-p3-sidebar-support-changelog-decision.md for future plans
@@ -50,7 +60,7 @@ const footerItems: Array<typeof navigationItems[0]> = [];
 
 interface DashboardLayoutProps {
   children: React.ReactNode;
-  user: { name?: string; email?: string; picture?: string | null; role?: 'admin' | 'user' } | null;
+  user: { name?: string; email?: string; picture?: string | null; role?: 'admin' | 'user'; productSurface?: 'creator' | 'studio' } | null;
   navbar?: React.ReactNode;
   onLogout: () => void;
 }
@@ -86,7 +96,11 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
 }) => {
   const location = useLocation();
   const { isAdmin } = useRole(user);
-  const visibleItems = navigationItems.filter(item => !item.adminOnly || isAdmin);
+  const { isStudio, isCreator } = useSurface(user);
+  const visibleItems = navigationItems.filter(item =>
+    (!item.adminOnly || isAdmin) &&
+    (!item.surface || (item.surface === 'studio' ? isStudio : isCreator))
+  );
 
   // Automatically determine active item based on current route
   const isActive = (href: string, exact?: boolean) => {
