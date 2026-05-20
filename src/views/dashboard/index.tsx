@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import DemoAdoptionBanner from './components/DemoAdoptionBanner';
 import { UserProfileResponse, DashboardStatsResponse, ChannelResponse, WidgetResponse } from '@/types/api';
 import { ChannelOnboardingModal } from '@/views/channelOnboarding';
 import { Heading } from '@/components/heading';
@@ -150,6 +151,20 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
   // Billing data state - fetched like other dashboard data
   const [tokenBalance, setTokenBalance] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
+
+  // D-10: demo adoption banner — shown when demo_widget_id is present in URL and not dismissed.
+  const [demoWidgetIdForBanner, setDemoWidgetIdForBanner] = useState<string | null>(() => {
+    const params = new URLSearchParams(window.location.search);
+    const widgetId = params.get('demo_widget_id');
+    if (!widgetId) return null;
+    // localStorage gate — dismissed across page navigations
+    if (localStorage.getItem('demo_adoption_banner_dismissed') === 'true') return null;
+    // Scrub the param from the URL to prevent re-triggering on reload
+    const cleanUrl = new URL(window.location.href);
+    cleanUrl.searchParams.delete('demo_widget_id');
+    window.history.replaceState({}, document.title, cleanUrl.toString());
+    return widgetId;
+  });
 
   // Surface detection — drives Creator-only upsell card visibility
   const { isCreator } = useSurface(user);
@@ -548,6 +563,14 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
             ×
           </button>
         </div>
+      )}
+
+      {/* D-10: Demo Adoption Banner — shown once after signup from a demo flow */}
+      {demoWidgetIdForBanner && (
+        <DemoAdoptionBanner
+          demoWidgetId={demoWidgetIdForBanner}
+          onDismiss={() => setDemoWidgetIdForBanner(null)}
+        />
       )}
 
       {/* Welcome Section */}
