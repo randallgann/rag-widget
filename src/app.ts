@@ -104,6 +104,7 @@ import uspRoutes from './api/routes/uspRoutes';
 import telemetryRoutes from './api/routes/telemetryRoutes';
 import guardrailRoutes from './api/routes/guardrailRoutes';
 import evalRoutes from './api/routes/evalRoutes';
+import demoRoutes from './api/routes/demoRoutes';
 
 
 const app: Application = express();
@@ -348,6 +349,10 @@ app.use('/api/telemetry', telemetryRoutes);
 // Public Widget API (no Auth0 - uses API key authentication)
 // Note: CORS for this route is handled earlier in the middleware chain (before general CORS)
 app.use('/api/v1/widget', publicWidgetRoutes);
+
+// Public Demo API (no Auth0, no API key - per-IP rate limited anonymous endpoint)
+// Mounted AFTER express.json() so the JSON body is parsed for POST /paste-url
+app.use('/api/v1/demo', demoRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
