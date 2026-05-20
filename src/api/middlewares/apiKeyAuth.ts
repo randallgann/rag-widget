@@ -22,6 +22,10 @@ declare global {
  * Middleware to validate API keys for public widget endpoints
  * Expects: X-API-Key header
  * Sets: req.apiKey, req.widget, req.channel on success
+ *
+ * Demo bypass: if the widget at req.params.widgetId has is_demo=true and
+ * status=active in the DB, the request is allowed through without a key.
+ * isDemo is ALWAYS read from the DB row — never from req.body or req.query.
  */
 export const apiKeyAuth = async (
   req: Request,
@@ -31,7 +35,40 @@ export const apiKeyAuth = async (
   try {
     const apiKeyHeader = req.headers['x-api-key'];
 
-    if (!apiKeyHeader || typeof apiKeyHeader !== 'string') {
+    // ========= is_demo BYPASS =========
+    // Check before throwing 401: if the target widget is a demo widget, allow
+    // anonymous access without an API key. widgetId is from the route param
+    // (set by publicWidgetRoutes: /:widgetId/...). We load the widget from DB to
+    // verify isDemo — never trust req.body / req.query for this decision.
+    if (!apiKeyHeader) {
+      const widgetId = req.params.widgetId as string | undefined;
+      if (widgetId) {
+        const widget = await Widget.findByPk(widgetId);
+        if (widget && widget.isDemo && widget.status === 'active') {
+          // Check expiry
+          if (widget.expiresAt && widget.expiresAt < new Date()) {
+            // Fire-and-forget lazy cleanup
+            import('../../services/widget/demoWidgetService')
+              .then(({ cleanupExpiredWidget }) => cleanupExpiredWidget(widget.id))
+              .catch((err: any) => {
+                logger.warn('Failed to trigger demo widget cleanup', { widgetId: widget.id, error: err?.message });
+              });
+            return next(new AppError('Demo widget has expired', 410));
+          }
+          // Grant access on the demo path
+          req.widget = widget;
+          req.apiKey = null as any; // demo path has no API key
+          req.widgetUserId = widget.userId || undefined;
+          logger.debug('Demo widget bypass granted', { widgetId: widget.id });
+          return next();
+        }
+      }
+      // Not a demo widget (or no widgetId) — fall through to regular 401
+      throw new AppError('API key required in X-API-Key header', 401);
+    }
+    // ========= END is_demo BYPASS =========
+
+    if (typeof apiKeyHeader !== 'string') {
       throw new AppError('API key required in X-API-Key header', 401);
     }
 
@@ -132,6 +169,12 @@ export const validateOrigin = async (
   next: NextFunction
 ): Promise<void> => {
   try {
+    // Demo widgets skip origin validation — req.apiKey is null on the demo path
+    // and there are no allowedDomains restrictions for demo traffic.
+    if (req.widget?.isDemo) {
+      return next();
+    }
+
     if (!req.apiKey) {
       throw new AppError('API key authentication required before origin validation', 500);
     }
