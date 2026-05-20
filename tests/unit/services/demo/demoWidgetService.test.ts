@@ -275,6 +275,14 @@ describe('demoWidgetService', () => {
   describe('adoptDemoContent', () => {
     const NEW_USER_ID = 'user-real-111';
 
+    /** Build a valid ephemeral demo widget that passes CR-04 validation */
+    const makeValidDemoWidget = () =>
+      makeMockWidget({
+        userId: DEMO_ACCOUNT_ID,
+        isDemo: true,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000), // non-null = ephemeral
+      });
+
     beforeEach(() => {
       mockWidgetUpdate.mockResolvedValue([1]);
       mockContentSourceUpdate.mockResolvedValue([1]);
@@ -284,6 +292,8 @@ describe('demoWidgetService', () => {
         video_url: YOUTUBE_URL,
         video_id: 'abc123',
       });
+      // CR-04: adoptDemoContent now loads the widget to validate it before re-keying.
+      mockWidgetFindByPk.mockResolvedValue(makeValidDemoWidget());
     });
 
     it('re-keys widget: userId=newUserId, isDemo=false, expiresAt=null', async () => {
@@ -328,6 +338,50 @@ describe('demoWidgetService', () => {
         YOUTUBE_URL,
         expect.objectContaining({ modelType: 'openai' })
       );
+    });
+
+    // ---- CR-04 validation tests ----
+
+    it('CR-04: refuses adoption when widget does not exist (no-op, no throw)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(null);
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).not.toHaveBeenCalled();
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
+    });
+
+    it('CR-04: refuses adoption when widget.isDemo is false (non-demo widget)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(
+        makeMockWidget({ isDemo: false, userId: DEMO_ACCOUNT_ID, expiresAt: new Date(Date.now() + 1000) })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).not.toHaveBeenCalled();
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
+    });
+
+    it('CR-04: refuses adoption when widget is not owned by DEMO_ACCOUNT_ID (already adopted or foreign widget)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(
+        makeMockWidget({ isDemo: true, userId: 'some-other-user', expiresAt: new Date(Date.now() + 1000) })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).not.toHaveBeenCalled();
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
+    });
+
+    it('CR-04: refuses adoption when widget.expiresAt is null (permanent seeded sample channel)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(
+        makeMockWidget({ isDemo: true, userId: DEMO_ACCOUNT_ID, expiresAt: null })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).not.toHaveBeenCalled();
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
     });
   });
 

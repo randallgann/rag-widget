@@ -161,6 +161,32 @@ export async function adoptDemoContent(
   demoWidgetId: string,
   newUserId: string
 ): Promise<void> {
+  // CR-04: Validate the target widget before re-keying to prevent horizontal
+  // authorization attacks (a logged-in user supplying an arbitrary widget UUID).
+  // We require:
+  //   1. Widget must exist
+  //   2. Widget must be a demo widget (isDemo === true)
+  //   3. Widget must be owned by the demo system account (not already adopted)
+  //   4. Widget must be ephemeral (expiresAt !== null) — permanent seeded sample
+  //      channels (expiresAt === null) must never be adopted by individual users.
+  const widgetToAdopt = await Widget.findByPk(demoWidgetId);
+  if (
+    !widgetToAdopt ||
+    !widgetToAdopt.isDemo ||
+    widgetToAdopt.userId !== DEMO_ACCOUNT_ID ||
+    widgetToAdopt.expiresAt === null
+  ) {
+    logger.warn('Refusing to adopt non-ephemeral/non-demo widget', {
+      demoWidgetId,
+      newUserId,
+      exists: !!widgetToAdopt,
+      isDemo: widgetToAdopt?.isDemo,
+      ownedByDemoAccount: widgetToAdopt?.userId === DEMO_ACCOUNT_ID,
+      hasExpiry: widgetToAdopt?.expiresAt !== null,
+    });
+    return;
+  }
+
   // 1. Re-key widget (clear isDemo + expiry)
   await Widget.update(
     { userId: newUserId, isDemo: false, expiresAt: null },
