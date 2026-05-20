@@ -79,7 +79,7 @@ jest.mock('@/services/guardrails/types', () => ({
 jest.mock('@/services/telemetry/telemetryService', () => ({
   __esModule: true,
   telemetryService: {
-    ingest: jest.fn()
+    ingest: jest.fn<() => Promise<void>>().mockResolvedValue(undefined as unknown as void)
   }
 }));
 
