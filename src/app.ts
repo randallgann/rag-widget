@@ -20,6 +20,7 @@ import { setupWebSocketServer } from './api/controllers/statusController';
 import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 import { seedStripePriceIds } from './services/billing/stripeService';
 import { startUSPWorker, stopUSPWorker } from './services/usp';
+import { demoCleanupJob } from './services/demo/demoCleanupJob';
 
 // Initialize GCP environment for authentication
 try {
@@ -462,6 +463,15 @@ if (process.env.NODE_ENV !== 'test') {
       } catch (error) {
         logger.error('Failed to start kernel status monitor:', error);
         // Continue application execution even if monitor fails
+      }
+
+      // Start demo widget cleanup job (hourly TTL sweep)
+      try {
+        demoCleanupJob.start();
+        logger.info('Demo cleanup job started');
+      } catch (error) {
+        logger.error('Failed to start demo cleanup job:', error);
+        // Continue application execution even if job fails
       }
 
       // Periodic eval run retention purge (every 24 hours)
