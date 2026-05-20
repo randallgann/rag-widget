@@ -48,7 +48,7 @@ export const apiKeyAuth = async (
           // Check expiry
           if (widget.expiresAt && widget.expiresAt < new Date()) {
             // Fire-and-forget lazy cleanup
-            import('../../services/widget/demoWidgetService')
+            import('../../services/demo/demoWidgetService')
               .then(({ cleanupExpiredWidget }) => cleanupExpiredWidget(widget.id))
               .catch((err: any) => {
                 logger.warn('Failed to trigger demo widget cleanup', { widgetId: widget.id, error: err?.message });

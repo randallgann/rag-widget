@@ -51,10 +51,12 @@ jest.mock('../../../../src/db/models/Channel', () => ({
 
 // Mock demoWidgetService so fire-and-forget cleanup doesn't break tests
 const mockCleanupExpiredWidget = jest.fn<() => Promise<void>>();
-jest.mock('../../../../src/services/widget/demoWidgetService', () => ({
+jest.mock('../../../../src/services/demo/demoWidgetService', () => ({
   __esModule: true,
-  cleanupExpiredWidget: mockCleanupExpiredWidget
-}), { virtual: true });
+  cleanupExpiredWidget: mockCleanupExpiredWidget,
+  adoptDemoContent: jest.fn(),
+  createDemoWidget: jest.fn(),
+}));
 
 import { apiKeyAuth, validateOrigin } from '../../../../src/api/middlewares/apiKeyAuth';
 import { errorHandler } from '../../../../src/api/middlewares/errorHandler';

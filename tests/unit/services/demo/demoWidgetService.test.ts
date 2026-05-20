@@ -1,37 +1,391 @@
 /**
- * Wave 0 stub — demoWidgetService.test.ts
- * Owner: 17-03 / Wave 2
+ * demoWidgetService.test.ts
+ * Owner: 17-03 / Task 2 / Wave 2
  *
- * These are placeholder tests (it.todo) that will be filled in by plan 17-03.
- * They exist here so the test suite has a feedback loop from the first commit.
+ * Behavioral tests for demo widget lifecycle:
+ *   - createDemoWidget: isDemo=true, DEMO_ACCOUNT_ID, expiresAt set, no triggerTranscription (cost-ceiling)
+ *   - adoptDemoContent: re-keys widget + content_source, calls triggerTranscription exactly once
+ *   - cleanupExpiredWidget: ignores non-demo widgets; deletes collection + rows + widget
  */
 
+import { describe, it, expect, beforeEach, afterEach, jest } from '@jest/globals';
+
+// ---- Mock logger ----
+jest.mock('../../../../src/config/logger', () => ({
+  logger: {
+    debug: jest.fn(),
+    info: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+}));
+
+// ---- Mock Widget model ----
+const mockWidgetCreate = jest.fn() as jest.Mock<any>;
+const mockWidgetUpdate = jest.fn() as jest.Mock<any>;
+const mockWidgetFindByPk = jest.fn() as jest.Mock<any>;
+
+jest.mock('../../../../src/db/models/Widget', () => ({
+  __esModule: true,
+  default: {
+    create: mockWidgetCreate,
+    update: mockWidgetUpdate,
+    findByPk: mockWidgetFindByPk,
+  },
+}));
+
+// ---- Mock ContentSource model ----
+const mockContentSourceCreate = jest.fn() as jest.Mock<any>;
+const mockContentSourceUpdate = jest.fn() as jest.Mock<any>;
+const mockContentSourceDestroy = jest.fn() as jest.Mock<any>;
+const mockContentSourceFindOne = jest.fn() as jest.Mock<any>;
+
+jest.mock('../../../../src/db/models/ContentSource', () => ({
+  __esModule: true,
+  default: {
+    create: mockContentSourceCreate,
+    update: mockContentSourceUpdate,
+    destroy: mockContentSourceDestroy,
+    findOne: mockContentSourceFindOne,
+  },
+}));
+
+// ---- Mock chunker ----
+const mockChunkText = jest.fn() as jest.Mock<any>;
+jest.mock('../../../../src/services/processing/chunker', () => ({
+  __esModule: true,
+  chunkText: mockChunkText,
+}));
+
+// ---- Mock embeddingService ----
+const mockGetEmbeddings = jest.fn() as jest.Mock<any>;
+jest.mock('../../../../src/services/guardrails/embeddingService', () => ({
+  __esModule: true,
+  embeddingService: { getEmbeddings: mockGetEmbeddings },
+}));
+
+// ---- Mock transcriptionTriggerService ----
+const mockTriggerTranscription = jest.fn() as jest.Mock<any>;
+jest.mock('../../../../src/services/transcription/transcriptionTrigger', () => ({
+  __esModule: true,
+  transcriptionTriggerService: { triggerTranscription: mockTriggerTranscription },
+}));
+
+// ---- Mock AppError ----
+jest.mock('../../../../src/api/middlewares/errorHandler', () => ({
+  __esModule: true,
+  AppError: class AppError extends Error {
+    statusCode: number;
+    constructor(message: string, statusCode: number) {
+      super(message);
+      this.statusCode = statusCode;
+    }
+  },
+}));
+
+// ---- Mock fetch (used to call chat-copilot and Qdrant) ----
+const mockFetch = jest.fn() as jest.Mock<any>;
+global.fetch = mockFetch as any;
+
+import {
+  createDemoWidget,
+  adoptDemoContent,
+  cleanupExpiredWidget,
+} from '../../../../src/services/demo/demoWidgetService';
+
+// ---- Test constants ----
+const DEMO_ACCOUNT_ID = '00000000-0000-0000-0000-000000000001';
+const YOUTUBE_URL = 'https://www.youtube.com/watch?v=abc123';
+const CAPTION_TEXT = 'Hello world. This is a test caption for the demo widget.';
+const WIDGET_ID = 'widget-demo-999';
+const CONTENT_SOURCE_ID = 'cs-001';
+
+/**
+ * Build a mock widget instance with an `update` and `destroy` method
+ */
+function makeMockWidget(overrides: Record<string, any> = {}) {
+  const widget = {
+    id: WIDGET_ID,
+    name: `Demo: ${YOUTUBE_URL.slice(0, 60)}`,
+    userId: DEMO_ACCOUNT_ID,
+    isDemo: true,
+    expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+    status: 'active',
+    qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+    ...overrides,
+    update: (jest.fn() as jest.Mock<any>).mockResolvedValue(null),
+    destroy: (jest.fn() as jest.Mock<any>).mockResolvedValue(null),
+  };
+  return widget;
+}
+
+/**
+ * Build a mock content source instance with an `update` method
+ */
+function makeMockContentSource(overrides: Record<string, any> = {}) {
+  return {
+    id: CONTENT_SOURCE_ID,
+    widgetId: WIDGET_ID,
+    userId: DEMO_ACCOUNT_ID,
+    sourceType: 'youtube',
+    metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL },
+    ...overrides,
+    update: (jest.fn() as jest.Mock<any>).mockResolvedValue(null),
+  };
+}
+
 describe('demoWidgetService', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env.DEMO_ACCOUNT_ID = DEMO_ACCOUNT_ID;
+
+    // Default: chunker returns one chunk
+    mockChunkText.mockReturnValue([
+      { text: CAPTION_TEXT, index: 0, startPosition: 0, endPosition: CAPTION_TEXT.length, estimatedTokens: 10 },
+    ]);
+
+    // Default: embeddings are available
+    mockGetEmbeddings.mockResolvedValue([
+      { embedding: [0.1, 0.2], tokensUsed: 10, model: 'text-embedding-ada-002' },
+    ]);
+
+    // Default: chat-copilot import succeeds
+    mockFetch.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        importId: 'imp-001',
+        status: 'success',
+        collectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+        segmentsImported: 1,
+      }),
+    });
+  });
+
+  afterEach(() => {
+    delete process.env.DEMO_ACCOUNT_ID;
+  });
+
+  // =========================================================================
+  // createDemoWidget
+  // =========================================================================
   describe('createDemoWidget', () => {
-    it.todo('creates a Widget row with isDemo=true and expiresAt set to 24h from now');
+    it('creates a widget with isDemo=true and userId=DEMO_ACCOUNT_ID', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
 
-    it.todo('sets userId to DEMO_ACCOUNT_ID (00000000-0000-0000-0000-000000000001)');
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
 
-    it.todo('does NOT call transcriptionTriggerService (cost ceiling invariant)');
+      expect(mockWidgetCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: DEMO_ACCOUNT_ID,
+          isDemo: true,
+          status: 'active',
+        })
+      );
+    });
 
-    it.todo('embeds only the first caption chunk, not the full transcript');
+    it('sets expiresAt to approximately now + 24h', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      const before = Date.now();
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+      const after = Date.now();
+
+      const createCall = mockWidgetCreate.mock.calls[0][0] as any;
+      const expiresAt: Date = createCall.expiresAt;
+      const expectedLow = before + 23 * 60 * 60 * 1000;
+      const expectedHigh = after + 25 * 60 * 60 * 1000;
+
+      expect(expiresAt.getTime()).toBeGreaterThan(expectedLow);
+      expect(expiresAt.getTime()).toBeLessThan(expectedHigh);
+    });
+
+    it('sets qdrantCollectionName matching cc-{DEMO_ACCOUNT_ID}-{widgetId}-default', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      // update() is called on the widget instance to set qdrantCollectionName
+      expect(mockWidget.update).toHaveBeenCalledWith(
+        expect.objectContaining({
+          qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+        })
+      );
+    });
+
+    it('NEVER calls triggerTranscription (cost-ceiling invariant T-17-Cost)', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      // Cost-ceiling: Whisper must never be enqueued on the anonymous path
+      expect(mockTriggerTranscription).toHaveBeenCalledTimes(0);
+    });
+
+    it('creates a ContentSource with sourceType=youtube and userId=DEMO_ACCOUNT_ID', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      expect(mockContentSourceCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: DEMO_ACCOUNT_ID,
+          widgetId: WIDGET_ID,
+          sourceType: 'youtube',
+        })
+      );
+    });
+
+    it('throws AppError 503 when embeddingService returns null', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+      mockGetEmbeddings.mockResolvedValue(null); // no embeddings configured
+
+      await expect(createDemoWidget(YOUTUBE_URL, CAPTION_TEXT)).rejects.toMatchObject({
+        statusCode: 503,
+      });
+      // triggerTranscription still must not be called
+      expect(mockTriggerTranscription).toHaveBeenCalledTimes(0);
+    });
+
+    it('returns the created widget', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      const result = await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      expect(result).toBe(mockWidget);
+    });
   });
 
+  // =========================================================================
+  // adoptDemoContent
+  // =========================================================================
   describe('adoptDemoContent', () => {
-    it.todo('re-keys Widget.userId to newUserId and clears isDemo + expiresAt');
+    const NEW_USER_ID = 'user-real-111';
 
-    it.todo('re-keys ContentSource.userId to newUserId');
+    beforeEach(() => {
+      mockWidgetUpdate.mockResolvedValue([1]);
+      mockContentSourceUpdate.mockResolvedValue([1]);
+      mockTriggerTranscription.mockResolvedValue({
+        status: 'queued',
+        message_id: 'm1',
+        video_url: YOUTUBE_URL,
+        video_id: 'abc123',
+      });
+    });
 
-    it.todo('does NOT rename the Qdrant collection (qdrantCollectionName column used as-is)');
+    it('re-keys widget: userId=newUserId, isDemo=false, expiresAt=null', async () => {
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: NEW_USER_ID,
+          isDemo: false,
+          expiresAt: null,
+        }),
+        expect.objectContaining({ where: { id: WIDGET_ID } })
+      );
+    });
+
+    it('re-keys ContentSource rows to newUserId', async () => {
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockContentSourceUpdate).toHaveBeenCalledWith(
+        { userId: NEW_USER_ID },
+        expect.objectContaining({ where: { widgetId: WIDGET_ID } })
+      );
+    });
+
+    it('calls triggerTranscription exactly once with the YouTube URL', async () => {
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockTriggerTranscription).toHaveBeenCalledTimes(1);
+      expect(mockTriggerTranscription).toHaveBeenCalledWith(
+        YOUTUBE_URL,
+        expect.objectContaining({ modelType: 'openai' })
+      );
+    });
   });
 
+  // =========================================================================
+  // cleanupExpiredWidget
+  // =========================================================================
   describe('cleanupExpiredWidget', () => {
-    it.todo('destroys ContentSource rows before destroying the Widget row');
+    it('ignores non-demo widgets (returns early without destroying)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(makeMockWidget({ isDemo: false }));
 
-    it.todo('is a no-op if the widget does not exist');
+      await cleanupExpiredWidget(WIDGET_ID);
 
-    it.todo('is a no-op if the widget has isDemo=false');
+      expect(mockContentSourceDestroy).not.toHaveBeenCalled();
+    });
 
-    it.todo('Pub/Sub enqueue fires for full background processing on adoption');
+    it('ignores non-existent widgets (returns early)', async () => {
+      mockWidgetFindByPk.mockResolvedValue(null);
+
+      await cleanupExpiredWidget(WIDGET_ID);
+
+      expect(mockContentSourceDestroy).not.toHaveBeenCalled();
+    });
+
+    it('destroys ContentSource rows for the demo widget', async () => {
+      const mockWidget = makeMockWidget({ qdrantCollectionName: null });
+      mockWidgetFindByPk.mockResolvedValue(mockWidget);
+      mockContentSourceDestroy.mockResolvedValue(1);
+
+      await cleanupExpiredWidget(WIDGET_ID);
+
+      expect(mockContentSourceDestroy).toHaveBeenCalledWith(
+        expect.objectContaining({ where: { widgetId: WIDGET_ID } })
+      );
+    });
+
+    it('calls widget.destroy() to remove the widget row', async () => {
+      const mockWidget = makeMockWidget({ qdrantCollectionName: null });
+      mockWidgetFindByPk.mockResolvedValue(mockWidget);
+      mockContentSourceDestroy.mockResolvedValue(1);
+
+      await cleanupExpiredWidget(WIDGET_ID);
+
+      expect(mockWidget.destroy).toHaveBeenCalledTimes(1);
+    });
+
+    it('attempts to delete the Qdrant collection when qdrantCollectionName is set', async () => {
+      const collectionName = `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`;
+      const mockWidget = makeMockWidget({ qdrantCollectionName: collectionName });
+      mockWidgetFindByPk.mockResolvedValue(mockWidget);
+      mockContentSourceDestroy.mockResolvedValue(1);
+      mockFetch.mockResolvedValue({ ok: true });
+
+      await cleanupExpiredWidget(WIDGET_ID);
+
+      expect(mockFetch).toHaveBeenCalledWith(
+        expect.stringContaining(collectionName),
+        expect.objectContaining({ method: 'DELETE' })
+      );
+    });
   });
 });
