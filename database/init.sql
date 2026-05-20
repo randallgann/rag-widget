@@ -99,9 +99,14 @@ CREATE TABLE IF NOT EXISTS widgets (
     branding JSONB DEFAULT '{"primaryColor": "#3B82F6", "position": "bottom-right"}',
     show_powered_by BOOLEAN DEFAULT TRUE,
     status status_enum DEFAULT 'active',
+    is_demo BOOLEAN NOT NULL DEFAULT false,
+    expires_at TIMESTAMPTZ NULL,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
+
+COMMENT ON COLUMN widgets.is_demo IS 'When true, widget bypasses API key requirement; owned by demo system account or ephemeral paste-URL session.';
+COMMENT ON COLUMN widgets.expires_at IS 'NULL = permanent. Non-null = ephemeral demo widget TTL; cleanup job deletes rows past this timestamp.';
 
 -- API Keys table for public widget access
 CREATE TABLE IF NOT EXISTS api_keys (
@@ -524,9 +529,25 @@ ALTER TABLE users
     ON DELETE SET NULL;
 
 -- Add sample data for testing (optional, can be removed for production)
-INSERT INTO users (auth0_id, email, name, role) 
+INSERT INTO users (auth0_id, email, name, role)
 VALUES ('auth0|123456789', 'admin@example.com', 'Admin User', 'admin')
 ON CONFLICT (auth0_id) DO NOTHING;
+
+-- Seed demo system account (migration 010)
+-- DEMO_ACCOUNT_ID env var = '00000000-0000-0000-0000-000000000001'
+-- Security: synthetic auth0_id 'system|demo-account' can never authenticate via Auth0 (T-17-01)
+INSERT INTO users (id, auth0_id, email, name, role, created_at, updated_at)
+SELECT
+  '00000000-0000-0000-0000-000000000001',
+  'system|demo-account',
+  'demo@system.internal',
+  'Demo System Account',
+  'admin',
+  NOW(),
+  NOW()
+WHERE NOT EXISTS (
+  SELECT 1 FROM users WHERE auth0_id = 'system|demo-account'
+);
 
 -- Insert default subscription plans (updated pricing per plan)
 -- Creator/Studio rows: stripe_price_id must be UPDATED post-init via env (STRIPE_CREATOR_PRICE_ID/STRIPE_STUDIO_PRICE_ID).

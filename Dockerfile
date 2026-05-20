@@ -9,6 +9,9 @@ FROM node:22-alpine AS build
 
 WORKDIR /app
 
+# Install python3 for youtube-dl-exec / yt-dlp (build stage)
+RUN apk --no-cache add python3
+
 # Copy package files and install dependencies
 COPY package.json package-lock.json ./
 RUN npm ci
@@ -36,8 +39,8 @@ ARG APP_TYPE
 
 WORKDIR /app
 
-# Install curl for healthcheck
-RUN apk --no-cache add curl
+# Install curl for healthcheck and python3 for youtube-dl-exec / yt-dlp (production stage)
+RUN apk --no-cache add curl python3
 
 # Copy package files and install production dependencies
 COPY package.json package-lock.json ./
