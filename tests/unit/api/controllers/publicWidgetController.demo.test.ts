@@ -206,8 +206,8 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
       expect(jsonArg.data.answer).toBe(DEFAULT_ANSWER);
     });
 
-    it('cap fires SERVER-SIDE at ANONYMOUS_MESSAGE_CAP — answer still returned, X-Demo-Messages-Remaining header = 0', async () => {
-      // Count equals cap (5 messages, at the cap boundary)
+    it('CR-02: cap is ENFORCED — blocks with 429 when used user-messages >= cap', async () => {
+      // Count equals cap (5 user messages already used): must block
       mockChatMessageCount.mockResolvedValue(5);
 
       const req = makeReq();
@@ -216,13 +216,12 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
 
       await sendWidgetMessage(req as any, res as any, next as any);
 
-      // Remaining must be 0 (Math.max(0, 5 - 5) = 0)
-      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
-
-      // Answer is STILL returned (soft cap, non-blocking)
-      expect(res.json).toHaveBeenCalled();
-      const jsonArg = (res.json as jest.Mock).mock.calls[0][0] as any;
-      expect(jsonArg.data.answer).toBe(DEFAULT_ANSWER);
+      // LLM must NOT have been called
+      expect(mockExecuteQuery).not.toHaveBeenCalled();
+      // next() must have been called with an error (429)
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 429 }));
+      // No response body sent
+      expect(res.json).not.toHaveBeenCalled();
     });
 
     it('cap is enforced by ChatMessage.count in sendWidgetMessage, not by a client-supplied count', async () => {
@@ -282,8 +281,8 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
       expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 4);
     });
 
-    it('message at cap boundary: response returned, remaining = 0, cap NOT exceeded on this call', async () => {
-      // At boundary: count = cap
+    it('CR-02: message at cap boundary (count = cap) is blocked with 429', async () => {
+      // At boundary: 5 user messages used, cap = 5 → 5 >= 5 → blocked
       mockChatMessageCount.mockResolvedValue(5);
 
       const req = makeReq();
@@ -292,13 +291,14 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
 
       await sendWidgetMessage(req as any, res as any, next as any);
 
-      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
-      // Response is still returned
-      expect(res.json).toHaveBeenCalled();
-      expect(next).not.toHaveBeenCalled(); // No error
+      // LLM must NOT have been called
+      expect(mockExecuteQuery).not.toHaveBeenCalled();
+      // next() called with 429 error
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 429 }));
+      expect(res.json).not.toHaveBeenCalled();
     });
 
-    it('message beyond cap: returns response with X-Demo-Messages-Remaining: 0', async () => {
+    it('CR-02: message beyond cap (count > cap) is blocked with 429', async () => {
       // Count exceeds cap (edge case: e.g. concurrent requests)
       mockChatMessageCount.mockResolvedValue(7);
 
@@ -308,10 +308,27 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
 
       await sendWidgetMessage(req as any, res as any, next as any);
 
-      // Math.max(0, 5 - 7) = 0
-      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
-      // Still returns an answer (soft cap)
+      // LLM must NOT have been called
+      expect(mockExecuteQuery).not.toHaveBeenCalled();
+      // next() called with 429 error
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ statusCode: 429 }));
+      expect(res.json).not.toHaveBeenCalled();
+    });
+
+    it('CR-02: message just under cap (count = cap - 1) proceeds normally', async () => {
+      // 4 user messages used, cap = 5 → 4 < 5 → allowed
+      mockChatMessageCount.mockResolvedValue(4);
+
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      // LLM IS called
+      expect(mockExecuteQuery).toHaveBeenCalled();
       expect(res.json).toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalledWith(expect.objectContaining({ statusCode: 429 }));
     });
   });
 });

@@ -388,6 +388,17 @@ export const sendWidgetMessage = async (
       throw new AppError('Session not found or expired', 404);
     }
 
+    // CR-02: Enforce anonymous message cap server-side for demo sessions BEFORE invoking the LLM.
+    // Count only user messages so assistant rows don't halve the effective cap.
+    // ANONYMOUS_MESSAGE_CAP is tunable via env var (default 5).
+    if (isDemoSession) {
+      const cap = parseInt(process.env.ANONYMOUS_MESSAGE_CAP || '5', 10);
+      const usedMessages = await ChatMessage.count({ where: { chatSessionId: sessionId, authorRole: 'user' } });
+      if (usedMessages >= cap) {
+        throw new AppError('Demo message limit reached. Sign up to continue.', 429);
+      }
+    }
+
     // Track the start time for response metrics
     const startTime = Date.now();
 
