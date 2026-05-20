@@ -32,6 +32,8 @@ declare module "express-session" {
       picture: string;
     }
     checkoutIntent?: { plan: string };
+    // D-10: demo widget adoption intent — persisted across Auth0 round-trip
+    demoIntent?: { demoWidgetId: string; youtubeUrl?: string };
   }
 }
 
@@ -55,12 +57,32 @@ export const initiateLogin = (req: Request, res: Response) => {
 
   // Phase 16 D-P2/D-P3: persist checkout intent across the Auth0 round-trip via session.
   // Whitelist plan to 'creator' | 'studio' (T-16-05) — anything else is dropped silently.
+  // T-17-CrossClear / Pitfall 4: only clear a stale checkoutIntent when the caller explicitly
+  // provides an `intent` query param that does not match 'checkout'. A demo-flow login carries
+  // `demoWidgetId` but no `intent` — it must NOT evict a pre-existing checkoutIntent.
   const intent = req.query.intent;
   const plan = req.query.plan;
   if (intent === 'checkout' && (plan === 'creator' || plan === 'studio')) {
     req.session!.checkoutIntent = { plan: plan as string };
-  } else if (req.session!.checkoutIntent) {
+  } else if (req.session!.checkoutIntent && intent !== undefined) {
+    // `intent` was explicitly provided but is not a valid checkout intent — evict stale intent.
     delete req.session!.checkoutIntent;
+  }
+  // When intent is absent entirely (e.g. demo-flow login), leave checkoutIntent alone.
+
+  // D-10: demoIntent — persist demo widget id across Auth0 round-trip (mirrors checkoutIntent).
+  // NOTE: demoIntent and checkoutIntent are independent session fields — setting one
+  // must NEVER clear the other (T-17-CrossClear / Pitfall 4).
+  const demoWidgetId = req.query.demoWidgetId;
+  const demoYoutubeUrl = req.query.demoYoutubeUrl;
+  if (demoWidgetId && typeof demoWidgetId === 'string') {
+    req.session!.demoIntent = {
+      demoWidgetId,
+      youtubeUrl: typeof demoYoutubeUrl === 'string' ? demoYoutubeUrl : undefined,
+    };
+  } else if (req.session!.demoIntent) {
+    // Clear stale demoIntent when demoWidgetId is absent or invalid on this login attempt.
+    delete req.session!.demoIntent;
   }
 
   // Use configured callback URL when explicitly set (production/SIT).
@@ -227,9 +249,14 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
     };
     
     
+    // Track the resolved internal user id for demoIntent adoption (outer scope so
+    // it is accessible after the inner try/catch block that calls findOrCreateUser).
+    let resolvedUserId: string | null = null;
+
     // Create or update user in our database
     try {
       const user = await userService.findOrCreateUser(userId, userEmail, userName, userPicture);
+      resolvedUserId = user.id;
       logger.info(`User created/updated in database: ${userEmail}`);
 
       // Sync role from Auth0 app_metadata on every login
@@ -280,6 +307,19 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       delete req.session!.checkoutIntent;
     }
 
+    // D-10: read & consume one-time demoIntent before redirect (T-17-Replay).
+    // Independent of checkoutIntent — consuming one never clears the other.
+    const demoIntent = req.session?.demoIntent;
+    if (demoIntent) {
+      delete req.session!.demoIntent;
+      // Adopt demo content to new user (fire-and-forget; failure must not break login).
+      if (resolvedUserId) {
+        import('../../services/demo/demoWidgetService')
+          .then((m) => m.adoptDemoContent(demoIntent.demoWidgetId, resolvedUserId!))
+          .catch((err) => logger.error('Demo adoption failed:', err));
+      }
+    }
+
     // Save session explicitly to ensure it's persisted
     req.session!.save((err) => {
       if (err) {
@@ -291,12 +331,16 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       // Redirect to the dashboard with state token
       // Use the request origin so redirects work from any host (localhost, LAN IP, etc.)
       const requestBaseUrl = `${req.protocol}://${req.get('host')}`;
-      // Phase 16 D-P3: when checkoutIntent is set, append intent=checkout&plan=<plan> so the
-      // dashboard can kick off Stripe checkout. encodeURIComponent is defense-in-depth on top
-      // of the 'creator'|'studio' whitelist enforced in initiateLogin (T-16-06).
-      const redirectUrl = checkoutIntent
-        ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&intent=checkout&plan=${encodeURIComponent(checkoutIntent.plan)}`
-        : `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
+      // D-10: when demoIntent is set, carry demo_widget_id so the dashboard can render
+      // the DemoAdoptionBanner. encodeURIComponent guards T-17-Inject (Pitfall 7).
+      // Phase 16 D-P3: when checkoutIntent is set, append intent=checkout&plan=<plan>.
+      // demoIntent branch takes precedence so both cannot simultaneously appear in the URL
+      // (the session fields are independent but a user unlikely holds both at once).
+      const redirectUrl = demoIntent
+        ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&demo_widget_id=${encodeURIComponent(demoIntent.demoWidgetId)}`
+        : checkoutIntent
+          ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&intent=checkout&plan=${encodeURIComponent(checkoutIntent.plan)}`
+          : `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
       logger.info('Redirecting to', { url: redirectUrl });
       res.redirect(redirectUrl);
     });
