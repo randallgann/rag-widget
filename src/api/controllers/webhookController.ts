@@ -265,6 +265,29 @@ const handleCheckoutCompleted = async (session: Stripe.Checkout.Session): Promis
       await user.update({ stripeCustomerId: customerId });
     }
 
+    // Resolve priceId for product_surface lookup (Phase 16 D-M1)
+    // Prefer expanded line items, fall back to metadata.priceId set by createCheckoutSession
+    const priceId = (session as any).line_items?.data?.[0]?.price?.id
+      || session.metadata?.priceId
+      || null;
+
+    if (priceId) {
+      const plan = await SubscriptionPlan.findOne({
+        where: { stripePriceId: priceId }
+      });
+
+      // Only flip surface when the plan row carries a non-null productSurface (D-M2/D-L1)
+      // Idempotency: skip the write when the user's current surface already matches (D-M1)
+      if (plan && plan.productSurface !== null && user.productSurface !== plan.productSurface) {
+        await user.update({ productSurface: plan.productSurface });
+        logger.info(`Updated user ${userId} productSurface to ${plan.productSurface} from checkout session ${session.id}`);
+      } else if (plan && plan.productSurface === null) {
+        logger.info(`Checkout for legacy plan (productSurface=null); leaving user ${userId} surface untouched`);
+      }
+    } else {
+      logger.warn(`No priceId resolvable from checkout session ${session.id}; skipping surface update`);
+    }
+
     logger.info(`Checkout completed for user ${userId}, session ${session.id}`);
   } catch (error: any) {
     logger.error('Error handling checkout completed:', error);
@@ -417,6 +440,11 @@ const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.
 
     if (plan) {
       updateData.subscriptionPlanId = plan.id;
+      // Phase 16 D-M2: only write surface when the plan row carries a non-null productSurface.
+      // Legacy plans (Starter/Pro/Business) have productSurface=null and must not flip user surface.
+      if (plan.productSurface !== null) {
+        updateData.productSurface = plan.productSurface;
+      }
     }
 
     // Handle upgrade: immediately add token difference
