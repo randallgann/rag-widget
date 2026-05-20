@@ -105,7 +105,7 @@ jest.mock('@/db/models/ChatSession', () => ({
 }));
 
 // Import after mocks
-import { sendWidgetMessage } from '@/api/controllers/publicWidgetController';
+import { sendWidgetMessage, createWidgetSession } from '@/api/controllers/publicWidgetController';
 
 // ---- helpers ----
 
@@ -313,5 +313,87 @@ describe('publicWidgetController — server-side anonymous message cap (DEMO-02)
       // Still returns an answer (soft cap)
       expect(res.json).toHaveBeenCalled();
     });
+  });
+});
+
+// ============================================================================
+// CR-01: createWidgetSession — demo session support
+// ============================================================================
+
+describe('publicWidgetController — createWidgetSession demo path (CR-01)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCreateSession.mockResolvedValue({
+      id: 'session-new-001',
+      chatId: 'chat-001',
+      expiresAt: new Date(Date.now() + 60 * 60 * 1000)
+    });
+  });
+
+  it('CR-01: demo widget creates session without an API key (apiKey is null on demo path)', async () => {
+    const req: any = {
+      params: { widgetId: 'widget-demo-001' },
+      body: {},
+      headers: { referer: 'https://example.com' },
+      widget: {
+        id: 'widget-demo-001',
+        isDemo: true,
+        status: 'active',
+        userId: 'user-owner-001',
+        channelId: null,
+        expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000),
+        guardrailMode: 'disabled',
+        config: { greeting: 'Hello!' },
+      },
+      apiKey: null,  // demo path: no API key
+      widgetUserId: 'user-owner-001',
+      channel: undefined,
+    };
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const next = jest.fn();
+
+    await createWidgetSession(req, res, next);
+
+    // Must NOT throw / call next with error
+    expect(next).not.toHaveBeenCalled();
+    // Session service must have been called with sentinel apiKeyId
+    expect(mockCreateSession).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKeyId: 'demo', sessionOrigin: 'embed' })
+    );
+    // Response must be 201 with session data
+    expect(res.status).toHaveBeenCalledWith(201);
+    expect(res.json).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'success' })
+    );
+  });
+
+  it('CR-01: real (non-demo) widget creates session using the actual API key id', async () => {
+    const req: any = {
+      params: { widgetId: 'widget-real-001' },
+      body: {},
+      headers: {},
+      widget: {
+        id: 'widget-real-001',
+        isDemo: false,
+        status: 'active',
+        userId: 'user-real-002',
+        channelId: null,
+        guardrailMode: 'disabled',
+        config: {}
+      },
+      apiKey: { id: 'apikey-real-001' },
+      widgetUserId: 'user-real-002',
+      channel: undefined,
+    };
+    const res: any = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    const next = jest.fn();
+
+    await createWidgetSession(req, res, next);
+
+    expect(next).not.toHaveBeenCalled();
+    expect(mockCreateSession).toHaveBeenCalledWith(
+      expect.objectContaining({ apiKeyId: 'apikey-real-001', sessionOrigin: 'embed' })
+    );
+    expect(res.status).toHaveBeenCalledWith(201);
   });
 });

@@ -314,16 +314,22 @@ export const createWidgetSession = async (
 
     const widget = req.widget!;
     const channel = req.channel; // May be undefined for new-style widgets
-    const apiKey = req.apiKey!;
+
+    // Demo sessions have no API key — guard all apiKey references.
+    // Mirrors the same guard used in sendWidgetMessage.
+    const isDemoSession = !!widget.isDemo;
+    const apiKey = isDemoSession ? null : req.apiKey!;
 
     // Capture the embed URL from Referer header
     const embedUrl = req.headers.referer || req.headers.origin || undefined;
 
     // Create a session through the widget service with embed tracking
+    // For demo sessions, apiKeyId is a sentinel value ('demo') — the DB column
+    // accepts any string, and the session is ephemeral (no billing attribution).
     const session = await widgetService.createSession({
       widget,
       channel,
-      apiKeyId: apiKey.id,
+      apiKeyId: apiKey?.id ?? 'demo',
       sessionOrigin: 'embed', // Sessions created via public API are always from embed
       embedUrl: embedUrl as string | undefined
     });
