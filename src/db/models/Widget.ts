@@ -52,6 +52,10 @@ export interface WidgetAttributes {
   // Home View configuration (help center landing page)
   homeViewConfig: HomeViewConfig | null;
 
+  // Demo flow fields (migration 010)
+  isDemo: boolean;
+  expiresAt: Date | null;
+
   retryCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -64,7 +68,8 @@ interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
-  'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig' | 'homeViewConfig'
+  'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig' | 'homeViewConfig' |
+  'isDemo' | 'expiresAt'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
@@ -102,6 +107,10 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
 
   // Home View configuration (help center landing page)
   public homeViewConfig!: HomeViewConfig | null;
+
+  // Demo flow fields (migration 010)
+  public isDemo!: boolean;
+  public expiresAt!: Date | null;
 
   public retryCount!: number;
   public createdAt!: Date;
@@ -284,6 +293,17 @@ Widget.init(
       allowNull: true,
       defaultValue: null,
       field: 'home_view_config'
+    },
+    // Demo flow fields (migration 010)
+    isDemo: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false,
+      field: 'is_demo'
+    },
+    expiresAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'expires_at'
     },
     retryCount: {
       type: DataTypes.INTEGER,
