@@ -369,7 +369,12 @@ export const sendWidgetMessage = async (
 
     const widget = req.widget!;
     const channel = req.channel; // May be undefined for new-style widgets
-    const apiKey = req.apiKey!;
+
+    // Demo sessions have no API key — guard all apiKey references below.
+    // ANONYMOUS_MESSAGE_CAP (default 5) controls the soft server-side message cap.
+    // The cap is enforced via ChatMessage.count (server-side) — never trust a client-supplied count.
+    const isDemoSession = !!widget.isDemo;
+    const apiKey = isDemoSession ? null : req.apiKey!;
 
     // Verify session exists and belongs to this widget
     const sessionValid = await widgetService.validateSession(sessionId, widget.id);
@@ -425,7 +430,7 @@ export const sendWidgetMessage = async (
 
           // Track minimal usage (only embedding cost)
           await usageTracker.recordUsage({
-            apiKeyId: apiKey.id,
+            apiKeyId: apiKey?.id || widget.userId || 'demo',
             widgetId: widget.id,
             queryHash: usageTracker.hashQuery(message),
             promptTokens: EMBEDDING_TOKEN_COST,
@@ -488,6 +493,19 @@ export const sendWidgetMessage = async (
     const acceptsSSE = req.headers.accept?.includes('text/event-stream');
 
     if (acceptsSSE) {
+      // For demo sessions: compute the pre-flight message count so we can set
+      // X-Demo-Messages-Remaining before writing the SSE headers (headers must
+      // precede the first res.write).
+      // ANONYMOUS_MESSAGE_CAP: tunable env var (default 5) — soft non-blocking nudge.
+      let demoPreflightCount = 0;
+      if (isDemoSession) {
+        const cap = parseInt(process.env.ANONYMOUS_MESSAGE_CAP || '5', 10);
+        demoPreflightCount = await ChatMessage.count({ where: { chatSessionId: sessionId } });
+        // +1 for the current message being processed
+        const afterCount = demoPreflightCount + 1;
+        res.setHeader('X-Demo-Messages-Remaining', Math.max(0, cap - afterCount));
+      }
+
       // Set up SSE headers
       res.setHeader('Content-Type', 'text/event-stream');
       res.setHeader('Cache-Control', 'no-cache');
@@ -559,7 +577,7 @@ export const sendWidgetMessage = async (
 
       // Track usage after response is complete
       await usageTracker.recordUsage({
-        apiKeyId: apiKey.id,
+        apiKeyId: apiKey?.id || widget.userId || 'demo',
         widgetId: widget.id,
         queryHash: usageTracker.hashQuery(message),
         promptTokens: result.usage?.promptTokens || 0,
@@ -625,9 +643,18 @@ export const sendWidgetMessage = async (
         logger.warn(`Failed to persist embed chat messages: ${persistError.message}`);
       }
 
+      // Demo session: enforce server-side anonymous message cap.
+      // ANONYMOUS_MESSAGE_CAP: tunable env var (default 5) — soft non-blocking nudge.
+      // Count is read from DB (ChatMessage.count) — never from client-supplied values.
+      if (isDemoSession) {
+        const cap = parseInt(process.env.ANONYMOUS_MESSAGE_CAP || '5', 10);
+        const messageCount = await ChatMessage.count({ where: { chatSessionId: sessionId } });
+        res.setHeader('X-Demo-Messages-Remaining', Math.max(0, cap - messageCount));
+      }
+
       // Track usage
       await usageTracker.recordUsage({
-        apiKeyId: apiKey.id,
+        apiKeyId: apiKey?.id || widget.userId || 'demo',
         widgetId: widget.id,
         queryHash: usageTracker.hashQuery(message),
         promptTokens: result.usage?.promptTokens || 0,

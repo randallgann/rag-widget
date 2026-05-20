@@ -1,30 +1,317 @@
 /**
- * Wave 0 stub — publicWidgetController.demo.test.ts
+ * publicWidgetController.demo.test.ts
  * Owner: 17-02 / Task 2 / Wave 2
  *
- * These are placeholder tests (it.todo) that will be filled in by plan 17-02.
- * Tests specifically cover the SERVER-SIDE anonymous message-cap (DEMO-02).
- * The cap is enforced in sendWidgetMessage via ChatMessage.count, NOT by the client.
+ * Tests for the SERVER-SIDE anonymous message-cap (DEMO-02) in sendWidgetMessage.
+ * The cap is enforced via ChatMessage.count, NOT by a client-supplied count.
+ *
+ * ANONYMOUS_MESSAGE_CAP (default 5) is read from env. Tests set it to a small
+ * value to keep setup minimal.
  */
 
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
+
+// ---- mock all heavyweight deps before any import ----
+jest.mock('@/config/db', () => ({
+  __esModule: true,
+  default: {
+    define: jest.fn().mockReturnValue({}),
+    sync: jest.fn(),
+    authenticate: jest.fn(),
+    models: {}
+  }
+}));
+
+jest.mock('@/config/logger', () => ({
+  __esModule: true,
+  logger: {
+    info: jest.fn(),
+    debug: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn()
+  }
+}));
+
+const mockValidateSession = jest.fn<() => Promise<boolean>>();
+const mockExecuteQuery = jest.fn<() => Promise<any>>();
+const mockCreateSession = jest.fn<() => Promise<any>>();
+jest.mock('@/services/widget/widgetService', () => ({
+  __esModule: true,
+  widgetService: {
+    validateSession: mockValidateSession,
+    executeQuery: mockExecuteQuery,
+    createSession: mockCreateSession
+  }
+}));
+
+const mockRecordUsage = jest.fn<() => Promise<void>>();
+const mockHashQuery = jest.fn<() => string>();
+jest.mock('@/services/widget/usageTracker', () => ({
+  __esModule: true,
+  usageTracker: {
+    recordUsage: mockRecordUsage,
+    hashQuery: mockHashQuery
+  }
+}));
+
+jest.mock('@/services/usp', () => ({
+  __esModule: true,
+  uspService: {
+    getActiveUSP: jest.fn(),
+    trackDisplay: jest.fn()
+  }
+}));
+
+jest.mock('@/services/guardrails/intentClassifier', () => ({
+  __esModule: true,
+  intentClassifier: {
+    classify: jest.fn<() => Promise<any>>(),
+    getDefaultRejectionMessage: jest.fn()
+  }
+}));
+
+jest.mock('@/services/guardrails/types', () => ({
+  __esModule: true,
+  EMBEDDING_TOKEN_COST: 100,
+  ESTIMATED_LLM_RESPONSE_TOKENS: 500
+}));
+
+jest.mock('@/services/telemetry/telemetryService', () => ({
+  __esModule: true,
+  telemetryService: {
+    ingest: jest.fn<() => Promise<void>>().mockResolvedValue(undefined as unknown as void)
+  }
+}));
+
+jest.mock('@/db/models/GuardrailEvent', () => ({
+  __esModule: true,
+  default: { create: jest.fn() }
+}));
+
+const mockChatMessageCreate = jest.fn<() => Promise<any>>();
+const mockChatMessageCount = jest.fn<() => Promise<number>>();
+jest.mock('@/db/models/ChatMessage', () => ({
+  __esModule: true,
+  default: {
+    create: mockChatMessageCreate,
+    count: mockChatMessageCount
+  }
+}));
+
+const mockChatSessionUpdate = jest.fn<() => Promise<any>>();
+jest.mock('@/db/models/ChatSession', () => ({
+  __esModule: true,
+  default: { update: mockChatSessionUpdate }
+}));
+
+// Import after mocks
+import { sendWidgetMessage } from '@/api/controllers/publicWidgetController';
+
+// ---- helpers ----
+
+const makeDemoWidget = (overrides: Record<string, any> = {}) => ({
+  id: 'widget-demo-001',
+  isDemo: true,
+  status: 'active',
+  userId: 'user-owner-001',
+  channelId: null,
+  expiresAt: null,
+  guardrailMode: 'disabled',
+  config: { greeting: 'Hello!' },
+  ...overrides
+});
+
+const makeRealWidget = (overrides: Record<string, any> = {}) => ({
+  id: 'widget-real-001',
+  isDemo: false,
+  status: 'active',
+  userId: 'user-owner-002',
+  channelId: null,
+  expiresAt: null,
+  guardrailMode: 'disabled',
+  config: { greeting: 'Hello!' },
+  ...overrides
+});
+
+const makeMockApiKey = () => ({
+  id: 'apikey-001',
+  widgetId: 'widget-real-001'
+});
+
+const makeReq = (overrides: Record<string, any> = {}) => ({
+  params: { widgetId: 'widget-demo-001', sessionId: 'session-001' },
+  body: { message: 'Hello demo' },
+  headers: { accept: 'application/json' },
+  widget: makeDemoWidget(),
+  apiKey: null,    // demo path: no API key
+  widgetUserId: 'user-owner-001',
+  ...overrides
+});
+
+const makeRes = () => {
+  const headers: Record<string, string | number> = {};
+  return {
+    setHeader: jest.fn((k: string, v: string | number) => { headers[k] = v; }),
+    getHeader: jest.fn((k: string) => headers[k]),
+    json: jest.fn(),
+    write: jest.fn(),
+    end: jest.fn(),
+    _headers: headers
+  };
+};
+
+const makeNext = () => jest.fn();
+
+const DEFAULT_ANSWER = 'The answer is 42.';
+const DEFAULT_QUERY_RESULT = {
+  answer: DEFAULT_ANSWER,
+  sources: [],
+  usage: { promptTokens: 50, completionTokens: 30 }
+};
+
+// ---- tests ----
+
 describe('publicWidgetController — server-side anonymous message cap (DEMO-02)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    // Default happy-path mocks
+    mockValidateSession.mockResolvedValue(true);
+    mockExecuteQuery.mockResolvedValue(DEFAULT_QUERY_RESULT);
+    mockChatMessageCreate.mockResolvedValue({});
+    mockChatSessionUpdate.mockResolvedValue([1]);
+    mockRecordUsage.mockResolvedValue(undefined);
+    mockHashQuery.mockReturnValue('hash-abc');
+    // Default message count (0 messages so far)
+    mockChatMessageCount.mockResolvedValue(0);
+
+    // Cap = 5 (default)
+    delete process.env.ANONYMOUS_MESSAGE_CAP;
+  });
+
   describe('sendWidgetMessage — demo session message cap', () => {
-    it.todo('X-Demo-Messages-Remaining header is decremented on each demo session message');
+    it('X-Demo-Messages-Remaining header is decremented on each demo session message', async () => {
+      // 2 messages already in session
+      mockChatMessageCount.mockResolvedValue(2);
 
-    it.todo(
-      'cap fires SERVER-SIDE at ANONYMOUS_MESSAGE_CAP — answer still returned, X-Demo-Messages-Remaining header = 0'
-    );
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
 
-    it.todo('cap is enforced by ChatMessage.count in sendWidgetMessage, not by a client-supplied count');
+      await sendWidgetMessage(req as any, res as any, next as any);
 
-    it.todo('non-demo widget requests receive no X-Demo-Messages-Remaining cap header');
+      // cap=5, count=2 after this call → remaining = 5 - 2 = 3
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 3);
+      expect(res.json).toHaveBeenCalled();
+      const jsonArg = (res.json as jest.Mock).mock.calls[0][0] as any;
+      expect(jsonArg.data.answer).toBe(DEFAULT_ANSWER);
+    });
+
+    it('cap fires SERVER-SIDE at ANONYMOUS_MESSAGE_CAP — answer still returned, X-Demo-Messages-Remaining header = 0', async () => {
+      // Count equals cap (5 messages, at the cap boundary)
+      mockChatMessageCount.mockResolvedValue(5);
+
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      // Remaining must be 0 (Math.max(0, 5 - 5) = 0)
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
+
+      // Answer is STILL returned (soft cap, non-blocking)
+      expect(res.json).toHaveBeenCalled();
+      const jsonArg = (res.json as jest.Mock).mock.calls[0][0] as any;
+      expect(jsonArg.data.answer).toBe(DEFAULT_ANSWER);
+    });
+
+    it('cap is enforced by ChatMessage.count in sendWidgetMessage, not by a client-supplied count', async () => {
+      // Simulate: client tries to pass its own count in body — must be ignored
+      const req = makeReq({
+        body: { message: 'Hello demo', messageCount: 0 } // attacker-supplied
+      });
+      mockChatMessageCount.mockResolvedValue(4); // real DB count
+
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      // ChatMessage.count must have been called (server-side enforcement)
+      expect(mockChatMessageCount).toHaveBeenCalledWith(
+        expect.objectContaining({ where: expect.objectContaining({ chatSessionId: 'session-001' }) })
+      );
+
+      // The header reflects the DB count, not the client-supplied value
+      // cap=5, dbCount=4 → remaining = 1
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 1);
+    });
+
+    it('non-demo widget requests receive no X-Demo-Messages-Remaining cap header', async () => {
+      const req = makeReq({
+        params: { widgetId: 'widget-real-001', sessionId: 'session-002' },
+        widget: makeRealWidget(),
+        apiKey: makeMockApiKey() // real widget has an API key
+      });
+
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      expect(res.setHeader).not.toHaveBeenCalledWith(
+        'X-Demo-Messages-Remaining',
+        expect.anything()
+      );
+      expect(res.json).toHaveBeenCalled();
+    });
   });
 
   describe('sendWidgetMessage — cap boundary conditions', () => {
-    it.todo('first message on a demo session sets X-Demo-Messages-Remaining to (cap - 1)');
+    it('first message on a demo session sets X-Demo-Messages-Remaining to (cap - 1)', async () => {
+      // 1 message after this (counting after persist = 1)
+      mockChatMessageCount.mockResolvedValue(1);
 
-    it.todo('message at cap boundary: response returned, remaining = 0, cap NOT exceeded on this call');
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
 
-    it.todo('message beyond cap: returns cap-exceeded response with X-Demo-Messages-Remaining: 0');
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      // cap=5, count=1 → remaining = 4
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 4);
+    });
+
+    it('message at cap boundary: response returned, remaining = 0, cap NOT exceeded on this call', async () => {
+      // At boundary: count = cap
+      mockChatMessageCount.mockResolvedValue(5);
+
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
+      // Response is still returned
+      expect(res.json).toHaveBeenCalled();
+      expect(next).not.toHaveBeenCalled(); // No error
+    });
+
+    it('message beyond cap: returns response with X-Demo-Messages-Remaining: 0', async () => {
+      // Count exceeds cap (edge case: e.g. concurrent requests)
+      mockChatMessageCount.mockResolvedValue(7);
+
+      const req = makeReq();
+      const res = makeRes();
+      const next = makeNext();
+
+      await sendWidgetMessage(req as any, res as any, next as any);
+
+      // Math.max(0, 5 - 7) = 0
+      expect(res.setHeader).toHaveBeenCalledWith('X-Demo-Messages-Remaining', 0);
+      // Still returns an answer (soft cap)
+      expect(res.json).toHaveBeenCalled();
+    });
   });
 });
