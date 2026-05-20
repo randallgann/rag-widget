@@ -83,7 +83,8 @@
     "stemmer": "^2.0.1",
     "stripe": "^18.4.0",
     "uuid": "^11.1.0",
-    "winston": "^3.10.0"
+    "winston": "^3.10.0",
+    "youtube-dl-exec": "^3.1.7"
   },
   "devDependencies": {
     "@tailwindcss/postcss": "^4.0.12",
