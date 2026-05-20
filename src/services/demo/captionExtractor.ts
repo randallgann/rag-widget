@@ -17,11 +17,17 @@ import { AppError } from '../../api/middlewares/errorHandler';
 import { logger } from '../../config/logger';
 
 /**
- * Regex to validate that a URL's hostname belongs to YouTube only.
- * Matches: youtube.com, www.youtube.com, youtu.be
- * Used to prevent SSRF via attacker-controlled URL passed to yt-dlp subprocess.
+ * Allowlist of first-party YouTube hostnames accepted by the SSRF guard.
+ * m.youtube.com and music.youtube.com are legitimate share/embed hosts.
+ * youtu.be is YouTube's official shortlink domain.
  */
-const YOUTUBE_HOSTNAME_RE = /^(www\.)?(youtube\.com|youtu\.be)$/;
+const YOUTUBE_ALLOWED_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+]);
 
 /**
  * Extract auto-captions from a YouTube video as plain text.
@@ -32,24 +38,36 @@ const YOUTUBE_HOSTNAME_RE = /^(www\.)?(youtube\.com|youtu\.be)$/;
  * @throws AppError(500) for unexpected yt-dlp errors.
  */
 export async function extractCaptions(youtubeUrl: string): Promise<string | null> {
-  // Step 1: SSRF guard — validate this is a YouTube URL before invoking yt-dlp
+  // Step 1: SSRF guard — validate this is a YouTube URL before invoking yt-dlp.
+  // Normalise to lowercase to handle any capitalisation variants.
   let hostname: string;
   try {
-    hostname = new URL(youtubeUrl).hostname;
+    hostname = new URL(youtubeUrl).hostname.toLowerCase();
   } catch {
     throw new AppError('Invalid URL', 400);
   }
 
-  if (!YOUTUBE_HOSTNAME_RE.test(hostname)) {
+  if (!YOUTUBE_ALLOWED_HOSTS.has(hostname)) {
     throw new AppError('URL must be a YouTube URL', 400);
   }
 
-  // Step 2: Create temp dir — cleaned up in finally regardless of outcome
+  // Step 2: Reconstruct a canonical URL from the validated hostname + extracted video id.
+  // Passing the raw user URL to yt-dlp is unsafe — it follows redirects so a
+  // youtube.com URL that 30x-redirects off-platform can escape the SSRF guard.
+  // A canonical https://www.youtube.com/watch?v=<id> URL eliminates that surface.
+  const videoId = extractYouTubeVideoId(youtubeUrl);
+  if (!videoId) {
+    throw new AppError('Could not extract video ID from YouTube URL', 400);
+  }
+  const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+
+  // Step 3: Create temp dir — cleaned up in finally regardless of outcome
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'demo-captions-'));
 
   try {
-    // Step 3: Check if auto-captions exist (dump-json, no audio download)
-    const info = await youtubeDl(youtubeUrl, {
+    // Step 4: Check if auto-captions exist (dump-json, no audio download)
+    // Pass the canonical URL (not the raw user URL) to yt-dlp.
+    const info = await youtubeDl(canonicalUrl, {
       dumpSingleJson: true,
       skipDownload: true,
       noCheckCertificates: true,
@@ -64,9 +82,10 @@ export async function extractCaptions(youtubeUrl: string): Promise<string | null
       return null;
     }
 
-    // Step 4: Download VTT subtitle file only (no audio/video)
+    // Step 5: Download VTT subtitle file only (no audio/video)
+    // Pass the canonical URL to yt-dlp.
     const outputTemplate = path.join(tmpDir, '%(id)s.%(ext)s');
-    await youtubeDl(youtubeUrl, {
+    await youtubeDl(canonicalUrl, {
       skipDownload: true,
       writeAutoSub: true,
       subFormat: 'vtt',
@@ -74,7 +93,7 @@ export async function extractCaptions(youtubeUrl: string): Promise<string | null
       output: outputTemplate,
     } as any);
 
-    // Step 5: Find and read the VTT file
+    // Step 6: Find and read the VTT file
     const files = fs.readdirSync(tmpDir);
     const vttFile = files.find((f: string) => f.endsWith('.vtt'));
 
@@ -95,6 +114,24 @@ export async function extractCaptions(youtubeUrl: string): Promise<string | null
   } finally {
     // Always remove the temp dir, even on errors
     fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+/**
+ * Extract the YouTube video ID from a URL.
+ * Handles:
+ *   - https://www.youtube.com/watch?v=ID  (and other youtube.com subdomains)
+ *   - https://youtu.be/ID
+ */
+function extractYouTubeVideoId(url: string): string | null {
+  try {
+    const parsed = new URL(url);
+    if (parsed.hostname === 'youtu.be') {
+      return parsed.pathname.slice(1) || null;
+    }
+    return parsed.searchParams.get('v');
+  } catch {
+    return null;
   }
 }
 

@@ -132,6 +132,78 @@ describe('captionExtractor', () => {
       expect(youtubeDlMock).toHaveBeenCalledTimes(0);
     });
 
+    // ---- CR-03: Canonical URL and broadened allowlist ----
+
+    it('CR-03: accepts m.youtube.com (mobile share link) as a valid YouTube host', async () => {
+      youtubeDlMock
+        .mockResolvedValueOnce({
+          automatic_captions: { en: [{ url: 'http://example.com/caps', ext: 'vtt' }] },
+        } as any)
+        .mockResolvedValueOnce({} as any);
+      readdirSyncMock.mockReturnValue(['abc.en.vtt'] as any);
+      readFileSyncMock.mockReturnValue(SAMPLE_VTT as any);
+
+      // Should not throw — m.youtube.com is in the allowlist
+      const result = await extractCaptions('https://m.youtube.com/watch?v=abc123');
+      expect(result).not.toBeNull();
+    });
+
+    it('CR-03: accepts music.youtube.com as a valid YouTube host', async () => {
+      youtubeDlMock
+        .mockResolvedValueOnce({
+          automatic_captions: { en: [{ url: 'http://example.com/caps', ext: 'vtt' }] },
+        } as any)
+        .mockResolvedValueOnce({} as any);
+      readdirSyncMock.mockReturnValue(['abc.en.vtt'] as any);
+      readFileSyncMock.mockReturnValue(SAMPLE_VTT as any);
+
+      const result = await extractCaptions('https://music.youtube.com/watch?v=abc123');
+      expect(result).not.toBeNull();
+    });
+
+    it('CR-03: passes canonical https://www.youtube.com/watch?v=<id> URL to yt-dlp, not the raw user URL', async () => {
+      // User provides an m.youtube.com URL — yt-dlp must receive the canonical www. URL
+      youtubeDlMock
+        .mockResolvedValueOnce({
+          automatic_captions: { en: [{ url: 'http://example.com/caps', ext: 'vtt' }] },
+        } as any)
+        .mockResolvedValueOnce({} as any);
+      readdirSyncMock.mockReturnValue(['abc.en.vtt'] as any);
+      readFileSyncMock.mockReturnValue(SAMPLE_VTT as any);
+
+      await extractCaptions('https://m.youtube.com/watch?v=abc123');
+
+      // Both yt-dlp calls must use the canonical URL, not the original m.youtube.com URL
+      expect(youtubeDlMock).toHaveBeenCalledTimes(2);
+      expect(youtubeDlMock.mock.calls[0][0]).toBe('https://www.youtube.com/watch?v=abc123');
+      expect(youtubeDlMock.mock.calls[1][0]).toBe('https://www.youtube.com/watch?v=abc123');
+    });
+
+    it('CR-03: passes canonical URL for youtu.be short links too', async () => {
+      youtubeDlMock
+        .mockResolvedValueOnce({
+          automatic_captions: { en: [{ url: 'http://example.com/caps', ext: 'vtt' }] },
+        } as any)
+        .mockResolvedValueOnce({} as any);
+      readdirSyncMock.mockReturnValue(['abc.en.vtt'] as any);
+      readFileSyncMock.mockReturnValue(SAMPLE_VTT as any);
+
+      await extractCaptions('https://youtu.be/abc123');
+
+      // Both calls must use canonical URL reconstructed from the video id
+      expect(youtubeDlMock.mock.calls[0][0]).toBe('https://www.youtube.com/watch?v=abc123');
+      expect(youtubeDlMock.mock.calls[1][0]).toBe('https://www.youtube.com/watch?v=abc123');
+    });
+
+    it('CR-03: throws AppError 400 when video ID cannot be extracted from URL', async () => {
+      // A bare youtube.com URL with no v= param has no extractable video ID
+      await expect(
+        extractCaptions('https://www.youtube.com/')
+      ).rejects.toMatchObject({ statusCode: 400 });
+
+      expect(youtubeDlMock).toHaveBeenCalledTimes(0);
+    });
+
     it('cleans up temp dir in finally block even when yt-dlp throws', async () => {
       // Arrange: make info call throw
       youtubeDlMock.mockRejectedValueOnce(new Error('yt-dlp failed'));
