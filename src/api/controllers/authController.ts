@@ -31,6 +31,7 @@ declare module "express-session" {
       email: string;
       picture: string;
     }
+    checkoutIntent?: { plan: string };
   }
 }
 
@@ -51,6 +52,16 @@ export const initiateLogin = (req: Request, res: Response) => {
   // Generate state parameter to prevent CSRF attacks
   const state = crypto.randomBytes(16).toString('hex');
   req.session!.authState = state;
+
+  // Phase 16 D-P2/D-P3: persist checkout intent across the Auth0 round-trip via session.
+  // Whitelist plan to 'creator' | 'studio' (T-16-05) — anything else is dropped silently.
+  const intent = req.query.intent;
+  const plan = req.query.plan;
+  if (intent === 'checkout' && (plan === 'creator' || plan === 'studio')) {
+    req.session!.checkoutIntent = { plan: plan as string };
+  } else if (req.session!.checkoutIntent) {
+    delete req.session!.checkoutIntent;
+  }
 
   // Use configured callback URL when explicitly set (production/SIT).
   // Fall back to dynamic URL from request origin for local dev so login
@@ -263,6 +274,12 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       // Continue the auth flow even if database update fails
     }
     
+    // Phase 16 D-P3: read & consume one-time checkout intent before redirect
+    const checkoutIntent = req.session?.checkoutIntent;
+    if (checkoutIntent) {
+      delete req.session!.checkoutIntent;
+    }
+
     // Save session explicitly to ensure it's persisted
     req.session!.save((err) => {
       if (err) {
@@ -270,11 +287,16 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       } else {
         logger.debug('Session saved successfully');
       }
-      
+
       // Redirect to the dashboard with state token
       // Use the request origin so redirects work from any host (localhost, LAN IP, etc.)
       const requestBaseUrl = `${req.protocol}://${req.get('host')}`;
-      const redirectUrl = `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
+      // Phase 16 D-P3: when checkoutIntent is set, append intent=checkout&plan=<plan> so the
+      // dashboard can kick off Stripe checkout. encodeURIComponent is defense-in-depth on top
+      // of the 'creator'|'studio' whitelist enforced in initiateLogin (T-16-06).
+      const redirectUrl = checkoutIntent
+        ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&intent=checkout&plan=${encodeURIComponent(checkoutIntent.plan)}`
+        : `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
       logger.info('Redirecting to', { url: redirectUrl });
       res.redirect(redirectUrl);
     });

@@ -470,12 +470,44 @@ export const createCheckoutSession = async (req: Request, res: Response, next: N
       });
     }
 
-    const { priceId } = req.body;
+    // Phase 16: accept either { surface: 'creator' | 'studio' } (preferred) or legacy { priceId }.
+    // When surface is provided, resolve the priceId server-side via SubscriptionPlan lookup so
+    // clients never send raw priceIds (T-16-11).
+    const { surface, priceId: bodyPriceId } = req.body as {
+      surface?: string;
+      priceId?: string;
+    };
 
-    if (!priceId) {
+    let priceId: string | undefined;
+
+    if (surface !== undefined) {
+      // Whitelist to 'creator' | 'studio'
+      if (surface !== 'creator' && surface !== 'studio') {
+        return res.status(400).json({
+          status: 'error',
+          message: 'Invalid surface. Must be "creator" or "studio".'
+        });
+      }
+
+      const plan = await SubscriptionPlan.findOne({
+        where: { productSurface: surface, isActive: true }
+      });
+
+      if (!plan || !plan.stripePriceId) {
+        return res.status(400).json({
+          status: 'error',
+          message: 'No active plan available for this surface'
+        });
+      }
+
+      priceId = plan.stripePriceId;
+    } else if (bodyPriceId) {
+      // Backward compatibility: legacy callers may still send priceId directly.
+      priceId = bodyPriceId;
+    } else {
       return res.status(400).json({
         status: 'error',
-        message: 'Price ID is required'
+        message: 'Missing surface or priceId in request body'
       });
     }
 
