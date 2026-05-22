@@ -88,6 +88,8 @@ scripts/sit/.sit-pause-state
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfvars
+*.auto.tfvars
 crash.log
 override.tf
 override.tf.json

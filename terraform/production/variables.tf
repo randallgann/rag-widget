@@ -22,9 +22,9 @@ variable "cluster_name" {
 }
 
 variable "k8s_version" {
-  description = "Kubernetes version for VKE cluster"
+  description = "Kubernetes version for VKE cluster (must be a currently-offered VKE version; query GET /v2/kubernetes/versions)"
   type        = string
-  default     = "v1.32.9+3"
+  default     = "v1.34.5+1"
 }
 
 variable "node_plan" {
