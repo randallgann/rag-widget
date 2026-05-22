@@ -152,10 +152,7 @@ async function seedChannel(channel: SampleChannel): Promise<void> {
     processingStatus: 'processing',
     metadata: {
       youtubeVideoId: extractYouTubeVideoId(channel.videoUrl) || '',
-      youtubeUrl: channel.videoUrl,
-      channelName: channel.name,
-      useCase: channel.useCase,
-      seedSlug: channel.slug,
+      youtubeChannelName: channel.name,
     },
   });
 
