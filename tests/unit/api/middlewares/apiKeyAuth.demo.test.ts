@@ -262,3 +262,55 @@ describe('apiKeyAuth — is_demo bypass', () => {
     });
   });
 });
+
+/**
+ * Regression: the production route file (publicWidgetRoutes.ts) attaches apiKeyAuth via
+ * `router.use(apiKeyAuth)` and defines the widget id on a SEPARATE route
+ * (`router.get('/:widgetId/config', ...)`). In that arrangement Express does NOT populate
+ * `req.params.widgetId` inside the router-level middleware, so the is_demo bypass must fall
+ * back to parsing the widget id from the URL. The earlier tests above mount the middleware on
+ * a path that already contains `:widgetId`, which populates req.params and masked this gap —
+ * shipping a build where the entire no-signup demo path 401'd. This block reproduces the REAL
+ * router wiring so the bug stays fixed.
+ */
+describe('apiKeyAuth — router-level middleware (req.params.widgetId NOT populated in router.use)', () => {
+  const makeRealRouterApp = () => {
+    const app = express();
+    app.use(express.json());
+    const router = express.Router();
+    router.use(apiKeyAuth);        // no path param here — mirrors publicWidgetRoutes.ts
+    router.use(validateOrigin);
+    router.get('/:widgetId/config', (_req: Request, res: Response) => {
+      res.json({ success: true, widgetId: (_req as any).params.widgetId });
+    });
+    app.use('/api/v1/widget', router);
+    app.use(errorHandler);
+    return app;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockCleanupExpiredWidget.mockResolvedValue(undefined);
+  });
+
+  it('grants the is_demo bypass via URL fallback when req.params is empty (router.use)', async () => {
+    mockWidgetFindByPk.mockResolvedValue(makeDemoWidget({ id: 'a30f991c-demo' }));
+
+    const response = await request(makeRealRouterApp())
+      .get('/api/v1/widget/a30f991c-demo/config')
+      .set('Origin', 'https://example.com');
+
+    // Old code (req.params.widgetId only) -> findByPk never called with the id -> 401.
+    expect(mockWidgetFindByPk).toHaveBeenCalledWith('a30f991c-demo');
+    expect(response.status).toBe(200);
+  });
+
+  it('still 401s a non-demo widget reached through the router-level path', async () => {
+    mockWidgetFindByPk.mockResolvedValue(makeDemoWidget({ isDemo: false }));
+
+    const response = await request(makeRealRouterApp())
+      .get('/api/v1/widget/real-widget-123/config');
+
+    expect(response.status).toBe(401);
+  });
+});

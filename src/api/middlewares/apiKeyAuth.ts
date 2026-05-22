@@ -41,7 +41,15 @@ export const apiKeyAuth = async (
     // (set by publicWidgetRoutes: /:widgetId/...). We load the widget from DB to
     // verify isDemo — never trust req.body / req.query for this decision.
     if (!apiKeyHeader) {
-      const widgetId = req.params.widgetId as string | undefined;
+      // NOTE: apiKeyAuth runs as router-level middleware (`router.use(apiKeyAuth)`),
+      // so Express has NOT yet populated route params like :widgetId here. Fall back
+      // to parsing the widget id from the URL. Public widget routes are mounted at
+      // /api/v1/widget/:widgetId/... (see publicWidgetRoutes).
+      let widgetId = req.params.widgetId as string | undefined;
+      if (!widgetId) {
+        const m = req.originalUrl.match(/\/widget\/([^/?#]+)/);
+        if (m) widgetId = decodeURIComponent(m[1]);
+      }
       if (widgetId) {
         const widget = await Widget.findByPk(widgetId);
         if (widget && widget.isDemo && widget.status === 'active') {
