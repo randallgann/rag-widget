@@ -397,4 +397,34 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
       expect(Widget.findByPk).not.toHaveBeenCalled();
     });
   });
+
+  describe('CR-01 guard: empty video_id must not match extraction-failed demo rows', () => {
+    it('short-circuits before any content_source lookup when video_id is empty', async () => {
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+      // If the guard were missing, this would match a demo row whose
+      // metadata.youtubeVideoId === '' and bind the transcript to the wrong widget.
+      (ContentSource.findOne as MockFn).mockResolvedValue(makeDemoContentSource({ metadata: { youtubeVideoId: '' } }));
+      (Widget.findByPk as MockFn).mockResolvedValue(makeChannelLessDemoWidget());
+
+      const fetchMock = jest.fn();
+      (global as any).fetch = fetchMock;
+
+      await expect(
+        (service as any).processTranscript({
+          message_id: 'msg-empty-vid',
+          video_id: '',
+          video_url: 'https://www.youtube.com/watch?v=',
+          status: 'completed',
+          transcript_location: 'gs://bucket/empty.json',
+          timestamp: new Date().toISOString(),
+        })
+      ).resolves.toBeUndefined();
+
+      // The guard fires before the content_source lookup — no lookup, no import.
+      expect(ContentSource.findOne).not.toHaveBeenCalled();
+      expect(Widget.findByPk).not.toHaveBeenCalled();
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+  });
 });

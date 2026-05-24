@@ -695,6 +695,15 @@ export class TranscriptMemoryService extends EventEmitter {
     const { video_id, transcript_location, message_id, timestamp } = completionData;
 
     try {
+      // CR-01 guard: reject an empty/falsy video_id. Demo content_sources persist
+      // `metadata.youtubeVideoId` as `extractYouTubeVideoId(...) || ''`, so an empty
+      // video_id would JSONB-match every extraction-failed demo row and bind this
+      // transcript to the wrong widget (importing wrong content into its collection).
+      if (!video_id) {
+        logger.warn('content_source widget-content fallback skipped: empty video_id');
+        return;
+      }
+
       // 1. Find the owning content_source by metadata.youtubeVideoId (the key demo
       //    rows actually carry). Restrict to youtube sourceType and take the latest.
       const contentSource = await ContentSource.findOne({
@@ -771,9 +780,16 @@ export class TranscriptMemoryService extends EventEmitter {
 
       await this.processWidgetContent(widgetContentMessage);
 
-      // 5. Re-read the content source so the success log reflects the imported count.
+      // 5. Re-read the content source to report the true outcome. processWidgetContent
+      //    swallows its own errors, so a non-positive vectorCount means the import did
+      //    NOT succeed — log that as a warning rather than a success-shaped info line.
       const refreshed = await ContentSource.findByPk(contentSource.id);
-      logger.info(`Imported demo transcript via content_source fallback: widget=${widget.id} vectors=${refreshed?.vectorCount ?? 'unknown'}`);
+      const importedVectors = refreshed?.vectorCount ?? 0;
+      if (importedVectors > 0) {
+        logger.info(`Imported demo transcript via content_source fallback: widget=${widget.id} vectors=${importedVectors}`);
+      } else {
+        logger.warn(`content_source widget-content fallback completed with no vectors imported: widget=${widget.id} contentSource=${contentSource.id} (processWidgetContent likely failed)`);
+      }
     } catch (error: any) {
       logger.error(`Error in content_source widget-content fallback for ${video_id}: ${error.message}`);
     }
