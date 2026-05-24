@@ -1,0 +1,400 @@
+/**
+ * demoTranscriptImport.test.ts
+ * Owner: 17-07 / Task 2 / Wave 1 (GAP-01 closure)
+ *
+ * Integration test for the GAP-01 routing path: a completed Whisper transcript for a
+ * channel-less, content_source-backed (is_demo / standalone) widget must be routed
+ * through processWidgetContent so the content_source reaches vectorCount > 0 and the
+ * widget's Qdrant collection / kernel become "created".
+ *
+ * This exercises transcriptMemoryService end-to-end through the service surface with
+ * external boundaries mocked (GCS download + chat-copilot import fetch). Unit tests +
+ * tsc could not catch GAP-01 — it was the routing between two real paths that was
+ * broken — so this drives the actual processTranscript → fallback → processWidgetContent
+ * flow. It fails against the pre-fix processTranscript (which returned early-and-silent).
+ *
+ * Invariants asserted (the GAP-01 truths):
+ *   - channel-less is_demo widget → contentSource.vectorCount > 0 after completion
+ *   - widget.qdrantCollectionStatus === 'created', qdrantCollectionName set, kernelStatus !== 'pending'
+ *   - chat-copilot import called with the channel-less contextId (widget.slug || id), not a channel id
+ * Guards:
+ *   - regression: a channel-backed widget is NOT imported via the fallback (no double-import)
+ *   - negative: unknown video_id with no content_source neither throws nor imports
+ */
+
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+
+// ---- Mock GCP clients (avoid real network/credentials at construction) ----
+jest.mock('@google-cloud/pubsub', () => ({
+  PubSub: jest.fn().mockImplementation(() => ({
+    subscription: jest.fn().mockReturnValue({
+      exists: jest.fn().mockImplementation(() => Promise.resolve([true])),
+      on: jest.fn(),
+      close: jest.fn(),
+    }),
+  })),
+}));
+
+jest.mock('@google-cloud/storage', () => ({
+  Storage: jest.fn().mockImplementation(() => ({})),
+}));
+
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: {
+    info: jest.fn(),
+    debug: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/config/environment', () => ({
+  __esModule: true,
+  config: {
+    gcp: {
+      projectId: 'test-project',
+      pubsub: {
+        videoProcessingResultsTopic: 'test-results-topic',
+        videoProcessingResultsSubscription: 'test-results-sub',
+      },
+    },
+    kernelApi: {
+      baseUrl: 'http://test-chat-copilot:3080',
+    },
+  },
+}));
+
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: {
+    findOne: jest.fn(),
+    findByPk: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    findAll: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Upload', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Folder', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/Widget', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/db/models/ContentSource', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
+// Mock the shared sequelize instance (db.ts destructures config.database at import).
+jest.mock('../../../../src/config/db', () => ({
+  __esModule: true,
+  default: {
+    where: jest.fn((left: any, right: any) => ({ __seqWhere: true, left, right })),
+    json: jest.fn((path: string) => ({ __seqJson: path })),
+  },
+}));
+
+// ---- Imports after mocks ----
+import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
+import Video from '../../../../src/db/models/Video';
+import Widget from '../../../../src/db/models/Widget';
+import ContentSource from '../../../../src/db/models/ContentSource';
+
+type MockFn = jest.Mock<any>;
+const mockResolvedValue = (value: any) => jest.fn().mockImplementation(() => Promise.resolve(value));
+
+const DEMO_ACCOUNT_ID = '00000000-0000-0000-0000-000000000001';
+const YT_VIDEO_ID = 'aircAruvnKk'; // mirrors the 3Blue1Brown seed row from the live debug
+const WIDGET_ID = 'widget-demo-001';
+const CONTENT_SOURCE_ID = 'cs-demo-001';
+const TRANSCRIPT_LOCATION = `gs://rag-widget-transcription-outputs/${YT_VIDEO_ID}.json`;
+
+/** Wire the service's GCS download to return a transcript with `n` segments. */
+function mockTranscriptSegments(service: TranscriptMemoryService, segments: Array<{ text: string; start_time: number; end_time: number }>) {
+  const transcriptJson = JSON.stringify({
+    video_id: YT_VIDEO_ID,
+    video_title: 'But what is a neural network?',
+    video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+    segments,
+  });
+  (service as any).storageClient = {
+    bucket: jest.fn().mockReturnValue({
+      file: jest.fn().mockReturnValue({
+        exists: mockResolvedValue([true]),
+        download: mockResolvedValue([Buffer.from(transcriptJson)]),
+      }),
+    }),
+  };
+}
+
+/** A channel-less is_demo widget instance with an update() spy. */
+function makeChannelLessDemoWidget(overrides: Record<string, any> = {}) {
+  return {
+    id: WIDGET_ID,
+    name: 'Demo: But what is a neural network?',
+    userId: DEMO_ACCOUNT_ID,
+    channelId: null,
+    slug: null,
+    isDemo: true,
+    kernelStatus: 'pending',
+    kernelCreatedAt: null,
+    qdrantCollectionStatus: 'pending',
+    qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+    qdrantCollectionCreatedAt: null,
+    update: mockResolvedValue(undefined),
+    ...overrides,
+  };
+}
+
+function makeDemoContentSource(overrides: Record<string, any> = {}) {
+  return {
+    id: CONTENT_SOURCE_ID,
+    widgetId: WIDGET_ID,
+    userId: DEMO_ACCOUNT_ID,
+    sourceType: 'youtube',
+    title: 'Demo: But what is a neural network?',
+    vectorCount: 0,
+    metadata: { youtubeVideoId: YT_VIDEO_ID },
+    ...overrides,
+  };
+}
+
+describe('GAP-01: demo transcript import via content_source fallback', () => {
+  let service: TranscriptMemoryService;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    (global as any).fetch = jest.fn();
+  });
+
+  describe('channel-less is_demo widget → vectors', () => {
+    it('routes a completed transcript into processWidgetContent and reaches vectorCount > 0', async () => {
+      // No videos row exists for this YouTube ID
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+
+      // content_source fallback lookup + owning channel-less widget
+      const contentSource = makeDemoContentSource();
+      const widget = makeChannelLessDemoWidget();
+      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (Widget.findByPk as MockFn).mockResolvedValue(widget);
+
+      // After processWidgetContent imports, vectorCount is persisted via ContentSource.update;
+      // the post-import re-read should reflect the imported count.
+      (ContentSource.update as MockFn).mockResolvedValue([1]);
+      (ContentSource.findByPk as MockFn).mockResolvedValue({ ...contentSource, vectorCount: 3, widgetId: WIDGET_ID });
+
+      mockTranscriptSegments(service, [
+        { text: 'A neural network is a function.', start_time: 0, end_time: 10 },
+        { text: 'It is built from layers of neurons.', start_time: 10, end_time: 20 },
+        { text: 'Each neuron holds an activation.', start_time: 20, end_time: 30 },
+      ]);
+
+      // chat-copilot import succeeds with 3 segments imported
+      (global as any).fetch = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-demo-1',
+          status: 'success',
+          collectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+          segmentsImported: 3,
+        }),
+      });
+
+      await (service as any).processTranscript({
+        message_id: 'msg-demo-1',
+        video_id: YT_VIDEO_ID,
+        video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+        status: 'completed',
+        transcript_location: TRANSCRIPT_LOCATION,
+        timestamp: new Date().toISOString(),
+      });
+
+      // vectorCount persisted > 0 (== 3 from the import mock)
+      const vectorUpdateCall = (ContentSource.update as MockFn).mock.calls.find(
+        (c: any) => typeof c[0]?.vectorCount === 'number'
+      ) as any;
+      expect(vectorUpdateCall).toBeDefined();
+      expect(vectorUpdateCall[0].vectorCount).toBeGreaterThan(0);
+      expect(vectorUpdateCall[0].vectorCount).toBe(3);
+    });
+
+    it('flips qdrantCollectionStatus to "created" and leaves kernelStatus not pending', async () => {
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+
+      const contentSource = makeDemoContentSource();
+      const widget = makeChannelLessDemoWidget();
+      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (Widget.findByPk as MockFn).mockResolvedValue(widget);
+      (ContentSource.update as MockFn).mockResolvedValue([1]);
+      (ContentSource.findByPk as MockFn).mockResolvedValue({ ...contentSource, vectorCount: 2 });
+
+      mockTranscriptSegments(service, [
+        { text: 'Segment one.', start_time: 0, end_time: 10 },
+        { text: 'Segment two.', start_time: 10, end_time: 20 },
+      ]);
+
+      (global as any).fetch = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-demo-2',
+          status: 'success',
+          collectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+          segmentsImported: 2,
+        }),
+      });
+
+      await (service as any).processTranscript({
+        message_id: 'msg-demo-2',
+        video_id: YT_VIDEO_ID,
+        video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+        status: 'completed',
+        transcript_location: TRANSCRIPT_LOCATION,
+        timestamp: new Date().toISOString(),
+      });
+
+      // updateWidgetQdrantStatus runs on the same widget instance
+      const widgetUpdate = (widget.update as MockFn).mock.calls.find(
+        (c: any) => c[0]?.qdrantCollectionStatus === 'created'
+      ) as any;
+      expect(widgetUpdate).toBeDefined();
+      expect(widgetUpdate[0].qdrantCollectionStatus).toBe('created');
+      expect(widgetUpdate[0].qdrantCollectionName).toBe(`cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`);
+      // kernel readiness: a pending demo widget is promoted to 'created'
+      expect(widgetUpdate[0].kernelStatus).toBe('created');
+      expect(widgetUpdate[0].kernelStatus).not.toBe('pending');
+    });
+
+    it('imports with the channel-less contextId (widget.slug || id), proving the standalone branch', async () => {
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+
+      const contentSource = makeDemoContentSource();
+      // slug is null → contextId must fall back to widget.id (NOT a channel id)
+      const widget = makeChannelLessDemoWidget({ slug: null });
+      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (Widget.findByPk as MockFn).mockResolvedValue(widget);
+      (ContentSource.update as MockFn).mockResolvedValue([1]);
+      (ContentSource.findByPk as MockFn).mockResolvedValue({ ...contentSource, vectorCount: 1 });
+
+      mockTranscriptSegments(service, [{ text: 'Only segment.', start_time: 0, end_time: 5 }]);
+
+      const fetchMock = mockResolvedValue({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-demo-3',
+          status: 'success',
+          collectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
+          segmentsImported: 1,
+        }),
+      });
+      (global as any).fetch = fetchMock;
+
+      await (service as any).processTranscript({
+        message_id: 'msg-demo-3',
+        video_id: YT_VIDEO_ID,
+        video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+        status: 'completed',
+        transcript_location: TRANSCRIPT_LOCATION,
+        timestamp: new Date().toISOString(),
+      });
+
+      // The chat-copilot import body proves the standalone branch: userId = DEMO_ACCOUNT_ID,
+      // channelId (contextId) = widget.id (since slug is null), NOT a channel UUID.
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const fetchCall = (fetchMock as MockFn).mock.calls[0] as any;
+      const body = JSON.parse(fetchCall[1].body as string);
+      expect(body.userId).toBe(DEMO_ACCOUNT_ID);
+      expect(body.channelId).toBe(WIDGET_ID);
+      expect(body.sourceType).toBe('youtube');
+    });
+  });
+
+  describe('regression: channel-backed widget is not double-imported via fallback', () => {
+    it('does not call chat-copilot import for a widget with a non-null channelId', async () => {
+      // Pre-condition for the fallback: no videos row matched (so the videos path didn't run),
+      // but a matching content_source points at a CHANNEL-backed widget. The guard must skip it.
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+
+      const contentSource = makeDemoContentSource();
+      const channelWidget = makeChannelLessDemoWidget({ channelId: 'channel-real-123', isDemo: false });
+      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (Widget.findByPk as MockFn).mockResolvedValue(channelWidget);
+
+      const fetchMock = jest.fn();
+      (global as any).fetch = fetchMock;
+
+      await (service as any).processTranscript({
+        message_id: 'msg-regress-1',
+        video_id: YT_VIDEO_ID,
+        video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+        status: 'completed',
+        transcript_location: TRANSCRIPT_LOCATION,
+        timestamp: new Date().toISOString(),
+      });
+
+      // No import attempted; the channel-backed widget is not touched by the fallback.
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(channelWidget.update).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('negative: unknown video_id with no content_source', () => {
+    it('neither throws nor imports when no content_source matches', async () => {
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+      (ContentSource.findOne as MockFn).mockResolvedValue(null);
+
+      const fetchMock = jest.fn();
+      (global as any).fetch = fetchMock;
+
+      await expect(
+        (service as any).processTranscript({
+          message_id: 'msg-neg-1',
+          video_id: 'unknown-video-xyz',
+          video_url: 'https://www.youtube.com/watch?v=unknown-video-xyz',
+          status: 'completed',
+          transcript_location: 'gs://bucket/unknown-video-xyz.json',
+          timestamp: new Date().toISOString(),
+        })
+      ).resolves.toBeUndefined();
+
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(Widget.findByPk).not.toHaveBeenCalled();
+    });
+  });
+});
