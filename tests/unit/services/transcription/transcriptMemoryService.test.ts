@@ -88,7 +88,19 @@ jest.mock('../../../../src/db/models/ContentSource', () => ({
   __esModule: true,
   default: {
     findByPk: jest.fn(),
+    findOne: jest.fn(),
     update: jest.fn(),
+  },
+}));
+
+// Mock the shared sequelize instance (db.ts destructures config.database at import,
+// which is undefined in this test env). The GAP-01 content_source fallback imports it
+// for sequelize.where()/sequelize.json() JSONB queries.
+jest.mock('../../../../src/config/db', () => ({
+  __esModule: true,
+  default: {
+    where: jest.fn((left: any, right: any) => ({ __seqWhere: true, left, right })),
+    json: jest.fn((path: string) => ({ __seqJson: path })),
   },
 }));
 

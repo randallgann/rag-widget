@@ -1,4 +1,5 @@
 import { PubSub, Subscription, Message } from '@google-cloud/pubsub';
+import { Op } from 'sequelize';
 import { Storage } from '@google-cloud/storage';
 import { EventEmitter } from 'events';
 import { logger } from '../../config/logger';
@@ -8,6 +9,7 @@ import Upload from '../../db/models/Upload';
 import Folder from '../../db/models/Folder';
 import Widget from '../../db/models/Widget';
 import ContentSource from '../../db/models/ContentSource';
+import sequelize from '../../config/db';
 import { config } from '../../config/environment';
 
 /**
@@ -553,7 +555,14 @@ export class TranscriptMemoryService extends EventEmitter {
       // Find the video in database
       const video = await this.findVideoByYouTubeId(video_id);
       if (!video) {
-        logger.error(`Video not found in database for YouTube ID: ${video_id}`);
+        // GAP-01 fallback: no `videos` row exists for this YouTube ID. This is the
+        // shape produced by channel-less is_demo widgets (DEMO-01 seeded sample
+        // channels and DEMO-03 paste-URL adopted widgets), which back their content
+        // with a `content_sources` row carrying metadata.youtubeVideoId rather than a
+        // `videos` row. Route those transcripts into the existing widget-content import
+        // path instead of silently dropping them.
+        logger.info(`No videos row for ${video_id}; attempting content_source widget-content fallback`);
+        await this.tryImportAsWidgetContent(completionData);
         return;
       }
       
@@ -663,6 +672,110 @@ export class TranscriptMemoryService extends EventEmitter {
         messageId: completionData.message_id,
         error: error.message
       });
+    }
+  }
+
+  /**
+   * GAP-01 fallback: route a completed transcript for a channel-less,
+   * content_source-backed (is_demo / standalone) widget into the existing
+   * widget-content import path.
+   *
+   * Fires only when `findVideoByYouTubeId` returns null (no `videos` row). It looks
+   * up the owning `content_sources` row by `metadata.youtubeVideoId`, confirms the
+   * owning widget is channel-less (channelId == null), downloads the transcript, and
+   * builds a WidgetContentCompletionMessage that is delegated to `processWidgetContent`.
+   * `processWidgetContent` already creates the per-widget Qdrant collection, sets
+   * ContentSource.vectorCount, and calls updateWidgetQdrantStatus.
+   *
+   * Backward compatible: the videos-table path runs first and is unchanged, so real
+   * video+channel widgets never reach this fallback. The channelId null-guard prevents
+   * double-importing into a real channel widget's collection.
+   */
+  private async tryImportAsWidgetContent(completionData: VideoCompletionMessage) {
+    const { video_id, transcript_location, message_id, timestamp } = completionData;
+
+    try {
+      // 1. Find the owning content_source by metadata.youtubeVideoId (the key demo
+      //    rows actually carry). Restrict to youtube sourceType and take the latest.
+      const contentSource = await ContentSource.findOne({
+        where: {
+          sourceType: 'youtube',
+          [Op.and]: [
+            // JSONB path match on metadata.youtubeVideoId. sequelize.json() emits the
+            // postgres #>> text-extraction operator, so this is a plain string equality.
+            sequelize.where(
+              sequelize.json("metadata.youtubeVideoId") as any,
+              video_id
+            ),
+          ],
+        } as any,
+        order: [['createdAt', 'DESC']],
+      });
+
+      if (!contentSource) {
+        // Genuinely-unknown video (no videos row AND no matching content_source).
+        logger.info(`No content_source found for YouTube ID ${video_id}; nothing to import`);
+        return;
+      }
+
+      // 2. Load the owning widget. Only the channel-less (demo/standalone) shape
+      //    should take this fallback — a channel-backed widget should have matched
+      //    the videos-table path and must not be double-imported.
+      const widget = await Widget.findByPk(contentSource.widgetId);
+      if (!widget) {
+        logger.warn(`content_source ${contentSource.id} references missing widget ${contentSource.widgetId}; skipping fallback import`);
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Owning widget not found');
+        return;
+      }
+
+      if (widget.channelId != null) {
+        logger.warn(`content_source ${contentSource.id} belongs to channel-backed widget ${widget.id}; skipping content_source fallback to avoid double-import`);
+        return;
+      }
+
+      // 3. Download the transcript from GCS.
+      if (!transcript_location) {
+        logger.warn(`No transcript_location for ${video_id}; cannot import content_source fallback`);
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Missing transcript location');
+        return;
+      }
+
+      const transcriptData = await this.downloadTranscriptFromGCS(transcript_location);
+      if (!transcriptData || !transcriptData.segments || transcriptData.segments.length === 0) {
+        logger.warn(`Empty/failed transcript download for ${video_id}; marking content_source ${contentSource.id} failed`);
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Failed to download transcript or no segments');
+        return;
+      }
+
+      // 4. Build a WidgetContentCompletionMessage from the transcript segments and
+      //    delegate to the EXISTING widget-content import path.
+      const segments = transcriptData.segments;
+      const totalCharacters = segments.reduce((sum, seg) => sum + (seg.text?.length || 0), 0);
+
+      const widgetContentMessage: WidgetContentCompletionMessage = {
+        message_id,
+        type: 'widget_content',
+        content_source_id: contentSource.id,
+        widget_id: widget.id,
+        user_id: contentSource.userId,
+        source_type: 'youtube',
+        status: 'completed',
+        segments,
+        metadata: {
+          title: transcriptData.video_title || contentSource.title,
+          chunkCount: segments.length,
+          totalCharacters,
+        },
+        timestamp,
+      };
+
+      await this.processWidgetContent(widgetContentMessage);
+
+      // 5. Re-read the content source so the success log reflects the imported count.
+      const refreshed = await ContentSource.findByPk(contentSource.id);
+      logger.info(`Imported demo transcript via content_source fallback: widget=${widget.id} vectors=${refreshed?.vectorCount ?? 'unknown'}`);
+    } catch (error: any) {
+      logger.error(`Error in content_source widget-content fallback for ${video_id}: ${error.message}`);
     }
   }
 
@@ -914,6 +1027,17 @@ export class TranscriptMemoryService extends EventEmitter {
       // Only set createdAt on first creation
       if (!widget.qdrantCollectionCreatedAt) {
         updateData.qdrantCollectionCreatedAt = new Date();
+      }
+
+      // Kernel readiness (GAP-01): once content has been imported into the collection,
+      // a still-`pending` widget (e.g. a channel-less demo widget) is now chat-ready.
+      // Promote it to 'created' so the chat path treats it as usable.
+      if (widget.kernelStatus === 'pending') {
+        updateData.kernelStatus = 'created';
+        if (!widget.kernelCreatedAt) {
+          updateData.kernelCreatedAt = new Date();
+        }
+        updateData.kernelLastUpdated = new Date();
       }
 
       await widget.update(updateData);
