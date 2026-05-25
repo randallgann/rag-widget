@@ -855,7 +855,6 @@ const App: React.FC = () => {
                     )} />
 
                     <Route exact path="/channels" render={() => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelsPage = React.lazy(() => import('./channels'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channels">
@@ -867,12 +866,10 @@ const App: React.FC = () => {
                     }} />
 
                     <Route path="/channels/new" render={() => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       return <AddChannelButton />;
                     }} />
 
                     <Route exact path="/channels/:channelId" render={(props) => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channel details">
@@ -888,7 +885,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route path="/channels/:channelId/chat" render={(props) => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       const ChannelChat = React.lazy(() => import('./channels/chat'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load chat">
