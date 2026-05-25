@@ -35,12 +35,14 @@ import {
 // Navigation configuration - single source of truth
 // adminOnly: true items are hidden for normal users
 // surface: 'studio' items are hidden for Creator-surface users (FLAG-02)
-// YouTube (/channels) is visible to ALL surfaces (subject to adminOnly: true) per FLAG-03 / ROADMAP SC#3
+// YouTube (/channels) is the core, channel-centric surface — visible to ALL
+// authenticated users and surfaces. Channel management + the video-selection
+// dashboard are decoupled from widgets; the backend already allows any user.
 // Upload (/upload) and Library (/library) are Studio-only (surface: 'studio')
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
-  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon, adminOnly: true },
+  { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
