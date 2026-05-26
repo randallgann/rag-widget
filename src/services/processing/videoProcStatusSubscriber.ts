@@ -365,12 +365,15 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         }
       }
       
-      // If not found or not a UUID, try to find by YouTube ID
+      // If not found or not a UUID, try to find by YouTube ID (legacy fallback)
+      // Post-Option-A (Phase 18): completion/progress messages carry the DB UUID, so
+      // this branch should rarely fire. Warn-logged as a legacy pre-Phase-18 path.
       if (!video) {
         try {
           video = await Video.findOne({ where: { youtubeId: videoId } });
 
           if (video) {
+            logger.warn(`[legacy] Found video by YouTube ID (pre-Phase-18 message): ${videoId}, Database ID: ${video.id}. Post-Option-A messages should carry the DB UUID.`);
             logger.info(`Found video by YouTube ID: ${videoId}, Database ID: ${video.id}`);
           } else {
             // Fallback: Check if this is a widget-centric ContentSource
