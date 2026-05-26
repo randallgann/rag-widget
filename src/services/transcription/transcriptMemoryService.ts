@@ -18,7 +18,7 @@ import { config } from '../../config/environment';
 interface VideoCompletionMessage {
   message_id: string;
   type?: 'video';  // Optional, defaults to video for backward compatibility
-  video_id: string; // YouTube video ID
+  video_id: string; // DB UUID (primary, post-Option-A) or YouTube video ID (legacy fallback)
   video_url: string;
   status: 'completed' | 'failed';
   transcript_location?: string; // GCS path to transcript JSON
@@ -552,10 +552,28 @@ export class TranscriptMemoryService extends EventEmitter {
       
       logger.info(`Processing transcript for video ${video_id} from ${transcript_location}`);
       
-      // Find the video in database
-      const video = await this.findVideoByYouTubeId(video_id);
+      // UUID-first routing (Option A, D-07/D-08): when video_id is a DB UUID, look up
+      // the exact owning row via findByPk before falling back to the legacy YouTube-ID
+      // path. This prevents cross-tenant mis-attribution where findVideoByYouTubeId
+      // could return an arbitrary tenant's row for a shared YouTube video ID.
+      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(video_id);
+
+      let video: Video | null = null;
+
+      if (isUUID) {
+        video = await Video.findByPk(video_id);
+        if (video) {
+          logger.info(`Found video by database ID: ${video_id}`);
+        }
+      }
+
+      // Legacy fallback: pre-deploy queued messages still carry YouTube ID
       if (!video) {
-        // GAP-01 fallback: no `videos` row exists for this YouTube ID. This is the
+        video = await this.findVideoByYouTubeId(video_id);
+      }
+
+      if (!video) {
+        // GAP-01 fallback: no `videos` row exists for this video_id. This is the
         // shape produced by channel-less is_demo widgets (DEMO-01 seeded sample
         // channels and DEMO-03 paste-URL adopted widgets), which back their content
         // with a `content_sources` row carrying metadata.youtubeVideoId rather than a
