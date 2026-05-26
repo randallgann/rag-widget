@@ -143,7 +143,7 @@ CREATE TABLE IF NOT EXISTS usage_logs (
 -- Videos table (enhanced with folder support)
 CREATE TABLE IF NOT EXISTS videos (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
-    youtube_id VARCHAR(255) NOT NULL UNIQUE,
+    youtube_id VARCHAR(255) NOT NULL,
     title VARCHAR(255),
     description TEXT,
     channel_id UUID NOT NULL REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE,
@@ -404,6 +404,9 @@ FROM uploads;
 CREATE INDEX IF NOT EXISTS idx_video_segments_video_id ON video_segments(video_id);
 CREATE INDEX IF NOT EXISTS idx_videos_youtube_id ON videos(youtube_id);
 CREATE INDEX IF NOT EXISTS idx_videos_channel_id ON videos(channel_id);
+-- Per-channel video uniqueness: same youtube_id may appear under different channel_id values (MULTI-02)
+ALTER TABLE videos ADD CONSTRAINT IF NOT EXISTS videos_channel_youtube_unique
+  UNIQUE (channel_id, youtube_id);
 CREATE INDEX IF NOT EXISTS idx_videos_folder_id ON videos(folder_id);
 CREATE INDEX IF NOT EXISTS idx_videos_tags ON videos USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_widgets_channel_id ON widgets(channel_id);
