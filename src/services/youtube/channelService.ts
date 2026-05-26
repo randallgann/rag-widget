@@ -148,8 +148,9 @@ export class ChannelService {
             }
             
             // Use updateOnDuplicate to handle existing records
+            // D-09: exclude processing columns — channel re-add must not reset another user's processing state
             const createdBasicVideos = await Video.bulkCreate(basicVideos, {
-              updateOnDuplicate: ['title', 'updatedAt', 'status', 'processingStatus']
+              updateOnDuplicate: ['title', 'updatedAt']
             });
             
             logger.info(`Created or updated ${createdBasicVideos.length} basic video records for channel ${channelDetails.name}`, {
@@ -288,12 +289,12 @@ export class ChannelService {
         }
 
         // Store videos in database with update on duplicate to handle existing records
+        // D-09: exclude status and processingStatus — on-conflict refresh must only touch YouTube metadata
         logger.info(`[DEBUG] Calling Video.bulkCreate with ${videosToCreate.length} records...`);
         const createdVideos = await Video.bulkCreate(videosToCreate, {
           updateOnDuplicate: [
             'title', 'description', 'thumbnailUrl', 'duration', 'durationSeconds',
-            'viewCount', 'likeCount', 'publishedAt', 'privacyStatus', 'status', 'processingStatus',
-            'updatedAt'
+            'viewCount', 'likeCount', 'publishedAt', 'privacyStatus', 'updatedAt'
           ]
         });
 
