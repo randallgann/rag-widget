@@ -106,6 +106,7 @@ jest.mock('../../../../src/config/db', () => ({
 
 // Now import after mocks
 import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
+import Video from '../../../../src/db/models/Video';
 import Widget from '../../../../src/db/models/Widget';
 import Channel from '../../../../src/db/models/Channel';
 import Folder from '../../../../src/db/models/Folder';
@@ -422,6 +423,106 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
           qdrantCollectionStatus: 'created',
           qdrantCollectionName: 'cc-user-1-my-folder-default',
         })
+      );
+    });
+  });
+
+  describe('processTranscript - UUID-first routing (MULTI-04)', () => {
+    it('routes via Video.findByPk when video_id is a UUID and does NOT call findVideoByYouTubeId (findOne)', async () => {
+      const dbUUID = '12345678-1234-1234-1234-123456789012';
+      const mockVideo = {
+        id: dbUUID,
+        channelId: 'chan-1',
+        youtubeId: 'dQw4w9WgXcQ',
+        title: 'Test Video',
+      };
+      const mockChannel = {
+        id: 'chan-1',
+        userId: 'user-1',
+        folderId: null,
+      };
+      const mockWidget = {
+        id: 'widget-1',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionCreatedAt: null,
+        update: jest.fn().mockImplementation(() => Promise.resolve(undefined)),
+      };
+
+      // UUID path: findByPk resolves, findOne should NOT be called
+      (Video.findByPk as MockFn).mockResolvedValue(mockVideo);
+      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.update as MockFn).mockResolvedValue([1]);
+
+      (Channel.findByPk as MockFn).mockResolvedValue(mockChannel);
+      (Widget.findOne as MockFn).mockResolvedValue(mockWidget);
+      (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);
+
+      // Mock GCS download
+      const transcriptJson = JSON.stringify({
+        video_id: dbUUID,
+        video_title: 'Test Video',
+        video_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        segments: [{ text: 'Hello', start_time: 0, end_time: 5 }],
+      });
+      const mockStorage = {
+        bucket: jest.fn().mockReturnValue({
+          file: jest.fn().mockReturnValue({
+            exists: jest.fn().mockImplementation(() => Promise.resolve([true])),
+            download: jest.fn().mockImplementation(() => Promise.resolve([Buffer.from(transcriptJson)])),
+          }),
+        }),
+      };
+      (service as any).storageClient = mockStorage;
+
+      // Mock successful chat-copilot import
+      (global as any).fetch = jest.fn().mockImplementation(() => Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({
+          importId: 'imp-1',
+          status: 'success',
+          collectionName: 'cc-user-1-chan-1-default',
+          segmentsImported: 1,
+        }),
+      }));
+
+      await (service as any).processTranscript({
+        message_id: 'msg-1',
+        video_id: dbUUID,
+        video_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        status: 'completed' as const,
+        transcript_location: 'gs://test-bucket/transcripts/uuid.json',
+        timestamp: new Date().toISOString(),
+      });
+
+      // MULTI-04: findByPk MUST be called with the UUID
+      expect(Video.findByPk).toHaveBeenCalledWith(dbUUID);
+      // MULTI-04: findOne (used by findVideoByYouTubeId) must NOT be called
+      expect(Video.findOne).not.toHaveBeenCalled();
+    });
+
+    it('fires tryImportAsWidgetContent when no videos row is found (MULTI-05 demo fallback)', async () => {
+      const nonUUID = 'dQw4w9WgXcQ'; // YouTube ID, not a UUID
+
+      // Both lookup paths return null → demo fallback branch
+      (Video.findByPk as MockFn).mockResolvedValue(null);
+      (Video.findOne as MockFn).mockResolvedValue(null);
+
+      // Spy on tryImportAsWidgetContent
+      const tryImportSpy = jest.spyOn(service as any, 'tryImportAsWidgetContent').mockResolvedValue(undefined);
+
+      await (service as any).processTranscript({
+        message_id: 'msg-2',
+        video_id: nonUUID,
+        video_url: 'https://youtube.com/watch?v=dQw4w9WgXcQ',
+        status: 'completed' as const,
+        transcript_location: 'gs://test-bucket/transcripts/yt.json',
+        timestamp: new Date().toISOString(),
+      });
+
+      // MULTI-05: demo/content_source fallback must be invoked
+      expect(tryImportSpy).toHaveBeenCalledTimes(1);
+      expect(tryImportSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ video_id: nonUUID })
       );
     });
   });
