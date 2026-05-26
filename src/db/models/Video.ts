@@ -94,7 +94,6 @@ Video.init(
     youtubeId: {
       type: DataTypes.STRING,
       allowNull: false,
-      unique: true,
       field: 'youtube_id'
     },
     title: {
@@ -215,6 +214,12 @@ Video.init(
     timestamps: true,
     underscored: true, // This tells Sequelize to use snake_case for all fields
     indexes: [
+      // MUST be first — Sequelize 6 uses the first unique composite as the bulkCreate conflict target (MULTI-02)
+      {
+        unique: true,
+        name: 'videos_channel_youtube_unique',
+        fields: ['channel_id', 'youtube_id']
+      },
       // Composite index for pagination queries (channel + published date)
       {
         name: 'idx_videos_channel_published',
