@@ -427,9 +427,54 @@ describe('ChannelService', () => {
           })
         ]),
         expect.objectContaining({
-          updateOnDuplicate: expect.arrayContaining(['title', 'updatedAt', 'status', 'processingStatus'])
+          // D-09: on-conflict update set refreshes metadata only, never processing/selection columns
+          updateOnDuplicate: expect.arrayContaining(['title', 'updatedAt'])
         })
       );
+    });
+
+    it('excludes processing/selection columns from every updateOnDuplicate list (MULTI-03, D-09)', async () => {
+      await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
+
+      const forbiddenColumns = [
+        'processingStatus',
+        'selectedForProcessing',
+        'processingProgress',
+        'processingError',
+        'processingStage',
+        'processingLastUpdated',
+      ];
+
+      const bulkCreateCalls = mockedVideoBulkCreate.mock.calls;
+      // The ingestion path must have invoked bulkCreate at least once
+      expect(bulkCreateCalls.length).toBeGreaterThan(0);
+
+      bulkCreateCalls.forEach(([_records, options]: any) => {
+        if (options?.updateOnDuplicate) {
+          forbiddenColumns.forEach((col) => {
+            expect(options.updateOnDuplicate).not.toContain(col);
+          });
+        }
+      });
+    });
+
+    it('scopes ingestion records per-channel by including channelId (MULTI-03)', async () => {
+      await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
+
+      const bulkCreateCalls = mockedVideoBulkCreate.mock.calls;
+      expect(bulkCreateCalls.length).toBeGreaterThan(0);
+
+      // Every record passed to bulkCreate must carry a channelId so inserts/updates
+      // land on the caller's own (channel_id, youtube_id) row, not another tenant's row
+      bulkCreateCalls.forEach(([records]: any) => {
+        expect(Array.isArray(records)).toBe(true);
+        expect(records.length).toBeGreaterThan(0);
+        records.forEach((record: any) => {
+          expect(record).toEqual(
+            expect.objectContaining({ channelId: 'db-channel-id' })
+          );
+        });
+      });
     });
 
     it('should handle empty video results', async () => {
