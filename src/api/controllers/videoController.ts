@@ -5,6 +5,7 @@ import Channel from '../../db/models/Channel';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { videoProcessorService } from '../../services/processing/videoProcessor';
+import { kernelService } from '../../services/kernel/kernelService';
 
 /**
  * Update video selection status
@@ -503,29 +504,25 @@ export const resetVideoProcessing = async (req: Request, res: Response, next: Ne
       selectedForProcessing: false // Uncheck the video when resetting
     });
     
-    // If the video was in completed state, we should also clean up its vector embeddings
+    // If the video was in completed state, delete its vector embeddings (best-effort)
     if (wasCompleted) {
-      logger.info(`Video ${id} was in completed state - cleaning up associated data`);
-      
-      // TODO: Future implementation - remove vector embeddings
-      /*
-       * This section would handle removing all vector embeddings for the video
-       * from the vector database (video_segments table)
-       * 
-       * Direct SQL approach:
-       * await sequelize.query(`DELETE FROM video_segments WHERE video_id = :videoId`, {
-       *   replacements: { videoId: id },
-       *   type: QueryTypes.DELETE
-       * });
-       * 
-       * Or using a service:
-       * await vectorDbService.removeVideoEmbeddings(id);
-       * 
-       * This would need to be implemented when the vector database functionality is added
-       */
-      
-      // Log that we would do this in the future
-      logger.info(`NOTE: In the future, vector embeddings for video ${id} would be removed here`);
+      logger.info(`Video ${id} was in completed state - cleaning up vector embeddings`);
+
+      try {
+        // Resolve the owner's Qdrant collection from the video's channel
+        const channel = await Channel.findByPk(video.channelId);
+        if (channel) {
+          const prefix = await kernelService.getCollectionNamePrefix(channel);
+          const collectionName = `${prefix}-default`;
+          await kernelService.deleteVectorsByVideoId(collectionName, id);
+          logger.info(`Deleted vectors for video ${id} from collection ${collectionName}`);
+        } else {
+          logger.warn(`Channel ${video.channelId} not found — skipping vector cleanup for video ${id}`);
+        }
+      } catch (vectorError: any) {
+        // Best-effort: a Qdrant failure must not break the reset
+        logger.warn(`Vector cleanup failed for video ${id} (non-fatal): ${vectorError.message}`);
+      }
     }
     
     logger.info(`Reset processing status for video ${id} to pending state`);
