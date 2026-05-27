@@ -766,6 +766,72 @@ class KernelService {
    * @param collectionName The Qdrant collection name
    * @param contentSourceId The content source ID to filter by
    */
+  /**
+   * Delete all vector points for a specific video from a Qdrant collection.
+   * Removes points tagged with content_id:<videoId> and video_id:<videoId> (legacy format).
+   * Tolerates a missing collection / 404 response — returns without throwing so callers
+   * can treat the deletion as best-effort.
+   * @param collectionName The Qdrant collection name (e.g. cc-{userId}-{slug}-default)
+   * @param videoId The video DB UUID
+   */
+  async deleteVectorsByVideoId(collectionName: string, videoId: string): Promise<void> {
+    try {
+      logger.info(`Deleting vectors for video ${videoId} from collection ${collectionName}`);
+
+      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
+      const url = `${qdrantUrl}/collections/${collectionName}/points/delete`;
+
+      // Delete vectors with new tag format (content_id)
+      const newTagResponse = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: 'tags', match: { value: `content_id:${videoId}` } }
+            ]
+          }
+        })
+      });
+
+      if (!newTagResponse.ok) {
+        if (newTagResponse.status === 404) {
+          logger.warn(`Collection ${collectionName} not found when deleting vectors for video ${videoId} — skipping`);
+          return;
+        }
+        const errorText = await newTagResponse.text();
+        throw new Error(`Failed to delete vectors (content_id) for video ${videoId}: ${newTagResponse.status} ${newTagResponse.statusText} - ${errorText}`);
+      }
+
+      // Delete vectors with legacy tag format (video_id)
+      const legacyTagResponse = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filter: {
+            must: [
+              { key: 'tags', match: { value: `video_id:${videoId}` } }
+            ]
+          }
+        })
+      });
+
+      if (!legacyTagResponse.ok) {
+        if (legacyTagResponse.status === 404) {
+          logger.warn(`Collection ${collectionName} not found when deleting legacy vectors for video ${videoId} — skipping`);
+          return;
+        }
+        const errorText = await legacyTagResponse.text();
+        throw new Error(`Failed to delete vectors (video_id) for video ${videoId}: ${legacyTagResponse.status} ${legacyTagResponse.statusText} - ${errorText}`);
+      }
+
+      logger.info(`Deleted vectors for video ${videoId} from ${collectionName}`);
+    } catch (error: any) {
+      logger.error(`Error deleting vectors for video ${videoId} from collection ${collectionName}:`, error);
+      throw error;
+    }
+  }
+
   async deleteVectorsByContentSourceId(collectionName: string, contentSourceId: string): Promise<void> {
     try {
       logger.info(`Deleting vectors for content source ${contentSourceId} from collection ${collectionName}`);
