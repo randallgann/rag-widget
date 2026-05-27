@@ -3,6 +3,7 @@ import { Server } from 'http';
 import { logger } from '../../config/logger';
 import { videoProcStatusSubscriber } from '../../services/processing/videoProcStatusSubscriber';
 import { transcriptMemoryService } from '../../services/transcription/transcriptMemoryService';
+import { auth0Service } from '../../services/auth/auth0Service';
 
 // Store WebSocket connections
 let connections: WebSocket[] = [];
@@ -27,6 +28,31 @@ export const setupWebSocketServer = (server: Server) => {
     
     logger.info(`New WebSocket connection established (ID: ${connectionId}). Total connections: ${connections.length}`);
     
+    // Handle auth messages — tag this connection with a verified userId.
+    // No per-video status events are delivered until authentication succeeds.
+    ws.on('message', async (raw) => {
+      try {
+        const msg = JSON.parse(raw.toString());
+        if (msg.type === 'auth' && typeof msg.token === 'string') {
+          try {
+            const decoded = await auth0Service.verifyAccessToken(msg.token);
+            if (decoded && typeof decoded === 'object' && 'sub' in decoded && decoded.sub) {
+              (ws as any).userId = decoded.sub;
+              logger.info(`WebSocket authenticated (ID: ${connectionId}) for user ${String(decoded.sub).substring(0, 8)}...`);
+            } else {
+              logger.warn(`WebSocket auth token decoded but sub missing (ID: ${connectionId})`);
+              ws.send(JSON.stringify({ type: 'auth_error', message: 'Token sub missing' }));
+            }
+          } catch (authErr: any) {
+            logger.warn(`WebSocket auth token verification failed (ID: ${connectionId}): ${authErr.message}`);
+            ws.send(JSON.stringify({ type: 'auth_error', message: 'Token verification failed' }));
+          }
+        }
+      } catch (_parseErr) {
+        // Non-JSON or non-auth messages are silently ignored
+      }
+    });
+
     // Handle disconnection
     ws.on('close', (code, reason) => {
       connections = connections.filter(conn => conn !== ws);
@@ -63,38 +89,52 @@ export const setupWebSocketServer = (server: Server) => {
     const videoId = statusUpdate.videoId;
     const databaseId = statusUpdate.databaseId;
     const youtubeId = statusUpdate.youtubeId;
-    
-    logger.debug(`Processing status update with IDs - videoId: ${videoId}, databaseId: ${databaseId}, youtubeId: ${youtubeId}`);
-    
-    // Broadcast status update to all connected WebSocket clients
+    const ownerUserId = statusUpdate.ownerUserId;
+
+    logger.debug(`Processing status update with IDs - videoId: ${videoId}, databaseId: ${databaseId}, youtubeId: ${youtubeId}, ownerUserId: ${ownerUserId ? String(ownerUserId).substring(0, 8) + '...' : 'null'}`);
+
+    // Fail closed: if ownerUserId is null/undefined, do NOT broadcast to everyone.
+    // A missing owner must not reopen the cross-tenant information-disclosure gap.
+    if (!ownerUserId) {
+      logger.warn(`statusUpdate for video (DB ID: ${databaseId}) has no ownerUserId — dropping event (fail closed)`);
+      return;
+    }
+
+    // Broadcast status update ONLY to connections authenticated as the owning user
     const payload = JSON.stringify({
       ...statusUpdate,
       serverTimestamp: new Date().toISOString()
     });
-    
+
     // Check for completed or failed statuses to log them more prominently
     if (statusUpdate.processingStatus === 'completed' || statusUpdate.processingStatus === 'failed') {
-      logger.info(`Broadcasting ${statusUpdate.processingStatus.toUpperCase()} status for video (DB ID: ${databaseId}, YouTube ID: ${youtubeId}) to ${connections.length} clients:`, statusUpdate);
+      logger.info(`Broadcasting ${statusUpdate.processingStatus.toUpperCase()} status for video (DB ID: ${databaseId}, YouTube ID: ${youtubeId}) to owner's clients`);
     } else {
-      logger.debug(`Broadcasting status update for video (DB ID: ${databaseId}, YouTube ID: ${youtubeId}) to ${connections.length} clients:`, statusUpdate);
+      logger.debug(`Broadcasting status update for video (DB ID: ${databaseId}, YouTube ID: ${youtubeId}) to owner's clients`);
     }
-    
+
     let sentCount = 0;
     connections.forEach(client => {
-      const connectionId = (client as any).connectionId || 'unknown';
+      const clientConnId = (client as any).connectionId || 'unknown';
+      const clientUserId = (client as any).userId;
       if (client.readyState === WebSocket.OPEN) {
-        client.send(payload);
-        sentCount++;
+        if (clientUserId === ownerUserId) {
+          client.send(payload);
+          sentCount++;
+        }
+        // Unauthenticated or wrong-user connections silently skipped (no log spam at scale)
       } else {
         // Log connections that are not in OPEN state
-        logger.debug(`Skipping send to connection ${connectionId} - state: ${getWebSocketStateString(client.readyState)}`);
+        logger.debug(`Skipping send to connection ${clientConnId} - state: ${getWebSocketStateString(client.readyState)}`);
       }
     });
-    
-    logger.debug(`Sent status update to ${sentCount}/${connections.length} active clients`);
+
+    logger.debug(`Sent status update to ${sentCount}/${connections.length} active clients (owner-only filter)`);
   });
 
   // Set up event listener for upload/document status updates from videoProcStatusSubscriber
+  // TODO(18-07): uploadStatusUpdate does not yet carry an ownerUserId field.
+  // Once Upload -> User ownership is resolved, apply the same owner-only filter here.
   videoProcStatusSubscriber.on('uploadStatusUpdate', (statusUpdate) => {
     // Broadcast upload status update to all connected WebSocket clients
     const payload = JSON.stringify({
@@ -283,6 +323,8 @@ export const setupWebSocketServer = (server: Server) => {
   });
 
   // Listen for content source status updates from video processing subscriber
+  // TODO(18-07): contentSourceStatusUpdate (video path) does not yet carry ownerUserId.
+  // Resolve Widget.userId from ContentSource.widgetId in a future pass to add owner-only filtering.
   videoProcStatusSubscriber.on('contentSourceStatusUpdate', (statusUpdate) => {
     const payload = JSON.stringify({
       ...statusUpdate,
