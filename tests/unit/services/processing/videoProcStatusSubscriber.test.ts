@@ -1,0 +1,235 @@
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+
+// Mock all dependencies BEFORE importing the module under test
+
+jest.mock('@google-cloud/pubsub', () => ({
+  PubSub: jest.fn().mockImplementation(() => ({
+    subscription: jest.fn().mockReturnValue({
+      exists: jest.fn().mockImplementation(() => Promise.resolve([true])),
+      on: jest.fn(),
+      close: jest.fn(),
+    }),
+  })),
+}));
+
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: {
+    info: jest.fn(),
+    debug: jest.fn(),
+    warn: jest.fn(),
+    error: jest.fn(),
+  },
+}));
+
+jest.mock('../../../../src/config/environment', () => ({
+  __esModule: true,
+  config: {
+    gcp: {
+      projectId: 'test-project',
+      pubsub: {
+        videoProcessingStatusSubscription: 'test-status-sub',
+      },
+    },
+  },
+}));
+
+// --- Model mocks ---
+
+const mockVideoUpdate = jest.fn().mockImplementation(() => Promise.resolve());
+const mockVideoFindByPk = jest.fn();
+const mockVideoFindOne = jest.fn();
+
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: {
+    findByPk: (...args: any[]) => mockVideoFindByPk(...args),
+    findOne: (...args: any[]) => mockVideoFindOne(...args),
+  },
+}));
+
+const mockChannelFindByPk = jest.fn();
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {
+    findByPk: (...args: any[]) => mockChannelFindByPk(...args),
+  },
+}));
+
+const mockUploadFindByPk = jest.fn();
+jest.mock('../../../../src/db/models/Upload', () => ({
+  __esModule: true,
+  default: {
+    findByPk: (...args: any[]) => mockUploadFindByPk(...args),
+  },
+}));
+
+const mockContentSourceFindAll = jest.fn();
+const mockContentSourceFindByPk = jest.fn();
+const mockContentSourceUpdate = jest.fn().mockImplementation(() => Promise.resolve());
+
+jest.mock('../../../../src/db/models/ContentSource', () => ({
+  __esModule: true,
+  default: {
+    findAll: (...args: any[]) => mockContentSourceFindAll(...args),
+    findByPk: (...args: any[]) => mockContentSourceFindByPk(...args),
+  },
+}));
+
+// -------------------------------------------------------------------
+// Helper: build a fake PubSub Message that the subscriber can ack
+// -------------------------------------------------------------------
+function makeMessage(payload: object): { data: Buffer; ack: jest.Mock } {
+  return {
+    data: Buffer.from(JSON.stringify(payload)),
+    ack: jest.fn(),
+  };
+}
+
+// -------------------------------------------------------------------
+// Helper: make a fake Video row (minimal shape used by updateVideoStatus)
+// -------------------------------------------------------------------
+function makeFakeVideo(id: string, youtubeId: string) {
+  return {
+    id,
+    youtubeId,
+    channelId: 'channel-uuid-1',
+    processingProgress: 0,
+    processingLastUpdated: null,
+    update: mockVideoUpdate,
+  };
+}
+
+// -------------------------------------------------------------------
+// Import the class (after all mocks are in place)
+// -------------------------------------------------------------------
+import { VideoProcStatusSubscriber } from '../../../../src/services/processing/videoProcStatusSubscriber';
+
+// -------------------------------------------------------------------
+describe('VideoProcStatusSubscriber — routing guard (18-08)', () => {
+  let subscriber: VideoProcStatusSubscriber;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+
+    // By default, Channel lookup returns null (no ownerUserId)
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
+
+    // By default, ContentSource.findAll returns empty list
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
+
+    subscriber = new VideoProcStatusSubscriber();
+  });
+
+  // ----------------------------------------------------------------
+  // (a) UUID status message routes via Video.findByPk and updates that row
+  // ----------------------------------------------------------------
+  it('(a) UUID videoId: routes via Video.findByPk and updates the videos row', async () => {
+    const uuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    const fakeVideo = makeFakeVideo(uuid, 'yt-abc123');
+
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(fakeVideo));
+
+    const msg = makeMessage({
+      video_id: uuid,
+      status: 'processing',
+      progress_percent: 42,
+      current_stage: 'transcription',
+    });
+
+    // Drive through handleMessage (private but accessible via casting)
+    await (subscriber as any).handleMessage(msg);
+
+    // Must have called findByPk with the UUID
+    expect(mockVideoFindByPk).toHaveBeenCalledWith(uuid);
+
+    // Must have updated the video row
+    expect(mockVideoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        processingStatus: 'processing',
+        processingProgress: 42,
+      })
+    );
+
+    // Must NOT have called findOne (youtube-id fallback)
+    expect(mockVideoFindOne).not.toHaveBeenCalled();
+
+    expect(msg.ack).toHaveBeenCalled();
+  });
+
+  // ----------------------------------------------------------------
+  // (b) youtube-id-only message DOES NOT call Video.findOne and does NOT
+  //     mutate any arbitrary videos row
+  // ----------------------------------------------------------------
+  it('(b) youtube-id-only videoId: skips Video.findOne, does NOT mutate any videos row', async () => {
+    const youtubeId = 'tUoO4ucrNc0'; // not a UUID
+
+    // No ContentSource matches either
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
+
+    const msg = makeMessage({
+      video_id: youtubeId,
+      status: 'processing',
+      progress_percent: 15,
+      current_stage: 'download',
+    });
+
+    await (subscriber as any).handleMessage(msg);
+
+    // Must NOT have called Video.findOne({where:{youtubeId}}) — that is the bug path
+    expect(mockVideoFindOne).not.toHaveBeenCalled();
+
+    // Must NOT have called Video.findByPk (youtube id is not a UUID)
+    expect(mockVideoFindByPk).not.toHaveBeenCalled();
+
+    // Must NOT have updated any video row
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+
+    expect(msg.ack).toHaveBeenCalled();
+  });
+
+  // ----------------------------------------------------------------
+  // (c) youtube-id-only message WITH a matching ContentSource routes
+  //     to the ContentSource path (demo/widget GAP-01 preserved)
+  // ----------------------------------------------------------------
+  it('(c) youtube-id-only + matching ContentSource: routes to ContentSource path without touching videos', async () => {
+    const youtubeId = 'demoVideoYtId';
+
+    const fakeContentSource = {
+      id: 'cs-uuid-demo-1',
+      widgetId: 'widget-uuid-1',
+      sourceType: 'youtube',
+      metadata: { youtubeVideoId: youtubeId },
+      processingStartedAt: null,
+      update: mockContentSourceUpdate,
+    };
+
+    mockContentSourceFindAll.mockImplementation(() =>
+      Promise.resolve([fakeContentSource])
+    );
+
+    const msg = makeMessage({
+      video_id: youtubeId,
+      status: 'processing',
+      progress_percent: 50,
+      current_stage: 'transcription',
+    });
+
+    await (subscriber as any).handleMessage(msg);
+
+    // Must NOT have touched the videos table
+    expect(mockVideoFindOne).not.toHaveBeenCalled();
+    expect(mockVideoFindByPk).not.toHaveBeenCalled();
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+
+    // Must have updated the ContentSource row
+    expect(mockContentSourceUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        processingStatus: 'processing',
+        processingProgress: 50,
+      })
+    );
+
+    expect(msg.ack).toHaveBeenCalled();
+  });
+});
