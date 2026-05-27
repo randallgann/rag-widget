@@ -366,45 +366,41 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         }
       }
       
-      // If not found or not a UUID, try to find by YouTube ID (legacy fallback)
-      // Post-Option-A (Phase 18): completion/progress messages carry the DB UUID, so
-      // this branch should rarely fire. Warn-logged as a legacy pre-Phase-18 path.
+      // If videoId is not a UUID (youtube-id-only message), skip the videos table entirely.
+      // Post-18-08: progress and completion messages carry the DB UUID, so a youtube-id-only
+      // message is either a legacy/demo/manual request with no videos row, or an errant message.
+      // We must NOT call Video.findOne({where:{youtubeId}}) here — that would pick an arbitrary
+      // first-matching row across all users, causing cross-user progress mis-routing (T-18-23).
+      // Instead, fall through to the ContentSource (demo/widget GAP-01) lookup below.
       if (!video) {
-        try {
-          video = await Video.findOne({ where: { youtubeId: videoId } });
+        if (!isUUID) {
+          // youtube-id-only path: only the ContentSource demo fallback is eligible
+          logger.info(`[18-08] Non-UUID videoId "${videoId}" — skipping Video table lookup to prevent cross-user mis-routing; checking ContentSource only`);
+        }
 
-          if (video) {
-            logger.warn(`[legacy] Found video by YouTube ID (pre-Phase-18 message): ${videoId}, Database ID: ${video.id}. Post-Option-A messages should carry the DB UUID.`);
-            logger.info(`Found video by YouTube ID: ${videoId}, Database ID: ${video.id}`);
-          } else {
-            // Fallback: Check if this is a widget-centric ContentSource
-            // ContentSource stores youtubeVideoId in metadata.youtubeVideoId
-            logger.debug(`Video not found, checking ContentSource for YouTube ID: ${videoId}`);
+        // Fallback: Check if this is a widget-centric ContentSource (demo/widget GAP-01 path).
+        // ContentSource stores youtubeVideoId in metadata.youtubeVideoId.
+        logger.debug(`Video not found, checking ContentSource for YouTube ID: ${videoId}`);
 
-            // Search through all YouTube content sources to find matching video ID
-            const allYouTubeContent = await ContentSource.findAll({
-              where: { sourceType: 'youtube' }
-            });
+        // Search through all YouTube content sources to find matching video ID
+        const allYouTubeContent = await ContentSource.findAll({
+          where: { sourceType: 'youtube' }
+        });
 
-            const matchingContent = allYouTubeContent.find(cs => {
-              const metadata = cs.metadata as any;
-              return metadata?.youtubeVideoId === videoId;
-            });
+        const matchingContent = allYouTubeContent.find(cs => {
+          const metadata = cs.metadata as any;
+          return metadata?.youtubeVideoId === videoId;
+        });
 
-            if (matchingContent) {
-              logger.info(`Found ContentSource by YouTube ID: ${videoId}, ContentSource ID: ${matchingContent.id}`);
-              // Route to widget content status handler
-              await this.updateContentSourceStatusFromVideo(matchingContent, statusUpdate);
-              return;
-            }
-
-            logger.warn(`Video not found for status update. Tried YouTube ID: ${videoId}`);
-            return;
-          }
-        } catch (err: any) {
-          logger.error(`Error looking up video by YouTube ID: ${err.message}`);
+        if (matchingContent) {
+          logger.info(`Found ContentSource by YouTube ID: ${videoId}, ContentSource ID: ${matchingContent.id}`);
+          // Route to widget content status handler
+          await this.updateContentSourceStatusFromVideo(matchingContent, statusUpdate);
           return;
         }
+
+        logger.warn(`Video not found for status update. videoId: ${videoId} (isUUID=${isUUID})`);
+        return;
       }
       
       // Map status to database enum
