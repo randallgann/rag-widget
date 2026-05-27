@@ -1,7 +1,31 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
+import React, { createContext, useContext, useState, useEffect, useRef, ReactNode } from 'react';
 
-// Storage key for localStorage
-const VIDEO_PROCESSING_STORAGE_KEY = 'rag-widget-processing-videos';
+// Base storage key for localStorage — suffixed with user identifier at runtime
+const VIDEO_PROCESSING_STORAGE_KEY_BASE = 'rag-widget-processing-videos';
+
+/** Derive a per-user localStorage key.
+ *  Decode the JWT sub claim from the access token without full verification
+ *  (server is the authority; this is UI scoping only).
+ *  Falls back to the base key when no token is available.
+ */
+function getStorageKey(accessToken?: string | null): string {
+  if (!accessToken) return VIDEO_PROCESSING_STORAGE_KEY_BASE;
+  try {
+    const parts = accessToken.split('.');
+    if (parts.length !== 3) return VIDEO_PROCESSING_STORAGE_KEY_BASE;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padding = '='.repeat((4 - base64.length % 4) % 4);
+    const payload = JSON.parse(atob(base64 + padding));
+    const sub: string | undefined = payload?.sub;
+    if (sub) {
+      // Use first 16 chars of sub to keep key length manageable
+      return `${VIDEO_PROCESSING_STORAGE_KEY_BASE}__${sub.replace(/[^a-zA-Z0-9_-]/g, '_').substring(0, 32)}`;
+    }
+  } catch (_) {
+    // Ignore decode errors — fall back to base key
+  }
+  return VIDEO_PROCESSING_STORAGE_KEY_BASE;
+}
 
 interface VideoProcessingContextType {
   // Videos currently being processed with their detailed status
@@ -139,7 +163,13 @@ if (typeof window !== 'undefined') {
   };
 }
 
-export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ children }) => {
+export const VideoProcessingProvider: React.FC<{ children: ReactNode; accessToken?: string | null }> = ({ children, accessToken }) => {
+  // Keep a ref so reconnect callbacks always have the latest token without closure staleness
+  const latestAccessToken = useRef<string | null | undefined>(accessToken);
+  useEffect(() => {
+    latestAccessToken.current = accessToken;
+  }, [accessToken]);
+
   const [processingVideos, setProcessingVideos] = useState<Record<string, VideoProcessingStatus>>({});
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [isReconnecting, setIsReconnecting] = useState(false);
@@ -151,18 +181,20 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
     }
   );
   
-  // Initialize state from localStorage, if available
+  // Initialize state from localStorage, if available.
+  // Re-run when accessToken changes so switching users loads the correct per-user bucket.
   useEffect(() => {
+    const storageKey = getStorageKey(accessToken);
     try {
-      const storedData = localStorage.getItem(VIDEO_PROCESSING_STORAGE_KEY);
+      const storedData = localStorage.getItem(storageKey);
       if (storedData) {
         const parsedData = JSON.parse(storedData);
-        
+
         // Validate the parsed data - ensure it's an object with valid videos
         if (typeof parsedData === 'object' && parsedData !== null) {
           // Restore Date objects
           const restoredData: Record<string, VideoProcessingStatus> = {};
-          
+
           Object.entries(parsedData).forEach(([key, value]: [string, any]) => {
             if (value && value.videoId && value.processingStatus) {
               restoredData[key] = {
@@ -171,30 +203,34 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
               };
             }
           });
-          
+
           setProcessingVideos(restoredData);
-          console.log(`Restored ${Object.keys(restoredData).length} processing videos from local storage`);
+          console.log(`Restored ${Object.keys(restoredData).length} processing videos from local storage (key: ${storageKey})`);
         }
+      } else if (accessToken) {
+        // Access token available but no data under that key — start fresh (clear any prior generic state)
+        setProcessingVideos({});
       }
     } catch (error: any) {
       console.error('Error loading processing videos from localStorage:', error);
       // If there's an error, clear the storage to prevent future errors
-      localStorage.removeItem(VIDEO_PROCESSING_STORAGE_KEY);
+      localStorage.removeItem(storageKey);
     }
-  }, []);
+  }, [accessToken]);
   
-  // Save to localStorage whenever processing videos change
+  // Save to localStorage whenever processing videos change (per-user key)
   useEffect(() => {
+    const storageKey = getStorageKey(accessToken);
     try {
       if (Object.keys(processingVideos).length > 0) {
-        localStorage.setItem(VIDEO_PROCESSING_STORAGE_KEY, JSON.stringify(processingVideos));
+        localStorage.setItem(storageKey, JSON.stringify(processingVideos));
       } else {
-        localStorage.removeItem(VIDEO_PROCESSING_STORAGE_KEY);
+        localStorage.removeItem(storageKey);
       }
     } catch (error: any) {
       console.error('Error saving processing videos to localStorage:', error);
     }
-  }, [processingVideos]);
+  }, [processingVideos, accessToken]);
 
   // Function to register a video that's being processed
   const registerProcessingVideo = (videoId: string, initialStatus: VideoProcessingStatus) => {
@@ -369,9 +405,10 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
               }
             };
             
-            // Persist the updated state to localStorage
+            // Persist the updated state to localStorage (per-user key)
+            const storageKey = getStorageKey(latestAccessToken.current);
             try {
-              localStorage.setItem(VIDEO_PROCESSING_STORAGE_KEY, JSON.stringify(newState));
+              localStorage.setItem(storageKey, JSON.stringify(newState));
             } catch (error) {
               console.error('Error saving updated processing videos to localStorage:', error);
             }
@@ -471,7 +508,21 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
       newSocket.addEventListener('open', (_event) => {
         console.log(`WebSocket connection established (ID: ${socketId})`);
         setIsReconnecting(false);
-        
+
+        // Authenticate this connection immediately so the server can deliver per-user events.
+        // Use the ref so reconnects always send the most recent token.
+        const token = latestAccessToken.current;
+        if (token) {
+          try {
+            newSocket.send(JSON.stringify({ type: 'auth', token }));
+            console.log(`WebSocket auth message sent (ID: ${socketId})`);
+          } catch (sendErr) {
+            console.error(`Failed to send auth message on socket ${socketId}:`, sendErr);
+          }
+        } else {
+          console.warn(`No access token available to authenticate WebSocket (ID: ${socketId}); status events will not be delivered until auth succeeds`);
+        }
+
         // Update debug info
         if (typeof window !== 'undefined' && window.__VIDEO_PROCESSING_DEBUG__) {
           const updatedDebugInfo = {
@@ -722,6 +773,18 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
       // since it has access to the authenticatedFetch method
     }
   }, [socket]);
+
+  // Re-authenticate the open socket whenever the access token is refreshed
+  useEffect(() => {
+    if (socket && socket.readyState === WebSocket.OPEN && accessToken) {
+      try {
+        socket.send(JSON.stringify({ type: 'auth', token: accessToken }));
+        console.log(`Re-authenticated WebSocket after token refresh`);
+      } catch (sendErr) {
+        console.error('Failed to send re-auth message on existing socket:', sendErr);
+      }
+    }
+  }, [accessToken]);
   
   // Set up a periodic cleanup for stale processing videos
   useEffect(() => {
@@ -811,13 +874,14 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode }> = ({ chi
         }
       }
       
-      // Save the updated state to localStorage
+      // Save the updated state to localStorage (per-user key)
+      const storageKey = getStorageKey(latestAccessToken.current);
       try {
         if (Object.keys(newState).length > 0) {
-          localStorage.setItem(VIDEO_PROCESSING_STORAGE_KEY, JSON.stringify(newState));
+          localStorage.setItem(storageKey, JSON.stringify(newState));
         } else {
           // If there are no videos left, remove the item from localStorage
-          localStorage.removeItem(VIDEO_PROCESSING_STORAGE_KEY);
+          localStorage.removeItem(storageKey);
         }
       } catch (error) {
         console.error('Error updating localStorage after removing video:', error);
