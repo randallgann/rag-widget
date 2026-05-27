@@ -4,6 +4,7 @@ import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Upload from '../../db/models/Upload';
 import ContentSource from '../../db/models/ContentSource';
+import Channel from '../../db/models/Channel';
 import { config } from '../../config/environment';
 
 /**
@@ -440,7 +441,23 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       updateData.processingLastUpdated = new Date();
       
       await video.update(updateData);
-      
+
+      // Resolve owning userId from video.channelId -> Channel.userId for per-user WS delivery
+      let ownerUserId: string | null = null;
+      if (video.channelId) {
+        try {
+          const channel = await Channel.findByPk(video.channelId, { attributes: ['userId'] });
+          ownerUserId = channel?.userId ?? null;
+          if (!ownerUserId) {
+            logger.warn(`Could not resolve ownerUserId for video ${video.id}: channel ${video.channelId} has no userId`);
+          }
+        } catch (channelErr: any) {
+          logger.warn(`Error resolving ownerUserId for video ${video.id}: ${channelErr.message}`);
+        }
+      } else {
+        logger.warn(`Video ${video.id} has no channelId; ownerUserId will be null`);
+      }
+
       // Calculate estimated time remaining (simplified version - could be more complex in production)
       // For now, let's just use a simple linear projection
       let estimatedTimeRemaining: number | undefined = undefined;
@@ -467,6 +484,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         videoId,  // Keep this for backward compatibility - this could be either a UUID or YouTube ID
         youtubeId: video.youtubeId, // Always the YouTube ID
         databaseId: video.id,       // Always the database UUID
+        ownerUserId,                // Owner's userId (Channel.userId); null if unresolvable
         processingStatus,
         processingProgress: progress,
         processingStage: stage || null,
