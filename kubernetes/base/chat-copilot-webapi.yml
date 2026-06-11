@@ -43,6 +43,10 @@ spec:
           value: "/chat-copilot"
         - name: RagWidget__ApiBaseUrl
           value: "http://api-service:3001"
+        # Enable Semantic Kernel agent-orchestration (function-calling) path so
+        # [KernelFunction] plugins (e.g. KbStats, Phase 20-04) are auto-invoked by the LLM.
+        - name: Service__UseAgentOrchestration
+          value: "true"
         # Override storage type to use filesystem for persistence
         - name: ChatStore__Type
           value: "filesystem"
