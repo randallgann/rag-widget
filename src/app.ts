@@ -105,6 +105,7 @@ import telemetryRoutes from './api/routes/telemetryRoutes';
 import guardrailRoutes from './api/routes/guardrailRoutes';
 import evalRoutes from './api/routes/evalRoutes';
 import demoRoutes from './api/routes/demoRoutes';
+import internalRoutes from './api/routes/internalRoutes';
 
 
 const app: Application = express();
@@ -353,6 +354,10 @@ app.use('/api/v1/widget', publicWidgetRoutes);
 // Public Demo API (no Auth0, no API key - per-IP rate limited anonymous endpoint)
 // Mounted AFTER express.json() so the JSON body is parsed for POST /paste-url
 app.use('/api/v1/demo', demoRoutes);
+
+// Internal service routes — authenticated via X-Internal-Service header (controller enforces)
+// NOT in the SPA fallback array — this is an API route for server-to-server calls
+app.use('/api/internal', internalRoutes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
