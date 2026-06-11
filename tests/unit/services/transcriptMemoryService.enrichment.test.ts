@@ -21,19 +21,24 @@ jest.mock('@google-cloud/pubsub', () => ({
   })),
 }));
 
+// Storage mock — shared mutable references so beforeEach can re-configure after clearAllMocks
+const gcsTranscriptBody = JSON.stringify({
+  video_id: 'yt-abc',
+  video_title: 'Test Video',
+  video_url: 'https://youtube.com/watch?v=abc',
+  segments: [{ text: 'Hello world', start_time: 0.0, end_time: 3.0 }],
+});
+
+const mockGcsFileExists = jest.fn().mockImplementation(() => Promise.resolve([true]));
+const mockGcsFileDownload = jest.fn().mockImplementation(
+  () => Promise.resolve([Buffer.from(gcsTranscriptBody)])
+);
+const mockGcsFile = jest.fn().mockReturnValue({ exists: mockGcsFileExists, download: mockGcsFileDownload });
+const mockGcsBucket = jest.fn().mockReturnValue({ file: mockGcsFile });
+const mockStorageInstance = { bucket: mockGcsBucket };
+
 jest.mock('@google-cloud/storage', () => ({
-  Storage: jest.fn().mockImplementation(() => ({
-    bucket: jest.fn().mockReturnValue({
-      file: jest.fn().mockReturnValue({
-        download: jest.fn().mockImplementation(() => Promise.resolve([Buffer.from(JSON.stringify({
-          video_id: 'yt-abc',
-          video_title: 'Test Video',
-          video_url: 'https://youtube.com/watch?v=abc',
-          segments: [{ text: 'Hello world', start_time: 0.0, end_time: 3.0 }],
-        }))])),
-      }),
-    }),
-  })),
+  Storage: jest.fn().mockImplementation(() => mockStorageInstance),
 }));
 
 jest.mock('../../../src/config/logger', () => ({
@@ -105,6 +110,7 @@ import Upload from '../../../src/db/models/Upload';
 import Folder from '../../../src/db/models/Folder';
 import Widget from '../../../src/db/models/Widget';
 import ContentSource from '../../../src/db/models/ContentSource';
+import { Storage } from '@google-cloud/storage';
 
 // ── Follow existing test pattern: typed MockFn + mockImplementation helper ──
 type MockFn = jest.Mock<any>;
@@ -117,30 +123,30 @@ const CREATED_AT = new Date('2024-03-16T08:00:00Z');
 const UPLOAD_CREATED_AT = new Date('2024-04-01T12:00:00Z');
 
 const mockChannelData = {
-  id: 'channel-uuid-1111',
+  id: '11111111-2222-3333-4444-555555555555',
   name: 'My Tech Channel',
-  userId: 'user-uuid-9999',
+  userId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
   folderId: null,
 };
 
 const mockVideoData = {
-  id: 'video-uuid-2222',
-  channelId: 'channel-uuid-1111',
+  id: 'a1b2c3d4-e5f6-7890-abcd-ef1234567890',
+  channelId: '11111111-2222-3333-4444-555555555555',
   title: 'Test Video',
   publishedAt: PUBLISHED_AT,
   createdAt: CREATED_AT,
 };
 
 const mockWidgetData = {
-  id: 'widget-uuid-3333',
+  id: 'cccccccc-dddd-eeee-ffff-000000000001',
   name: 'My Widget',
   slug: 'my-widget',
   channelId: null,
-  userId: 'user-uuid-9999',
+  userId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
 };
 
 const mockUploadData = {
-  id: 'upload-uuid-4444',
+  id: 'dddddddd-eeee-ffff-0000-111111111111',
   title: 'My Document',
   createdAt: UPLOAD_CREATED_AT,
 };
@@ -175,7 +181,18 @@ describe('TranscriptMemoryService — META-02 enrichment fields', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     makeFetchSuccess();
+
+    // Re-configure GCS storage mocks BEFORE creating service instance
+    // (clearAllMocks clears jest.fn() implementations including the Storage constructor)
+    mockGcsFileExists.mockImplementation(() => Promise.resolve([true]));
+    mockGcsFileDownload.mockImplementation(() => Promise.resolve([Buffer.from(gcsTranscriptBody)]));
+    mockGcsFile.mockReturnValue({ exists: mockGcsFileExists, download: mockGcsFileDownload });
+    mockGcsBucket.mockReturnValue({ file: mockGcsFile });
+    (Storage as unknown as MockFn).mockImplementation(() => mockStorageInstance);
+
     service = new TranscriptMemoryService();
+    // Directly override the private storageClient to bypass any constructor mock resolution issues
+    (service as any).storageClient = mockStorageInstance;
 
     // Default safe stubs
     (Folder.findByPk as MockFn).mockImplementation(() => Promise.resolve(null));

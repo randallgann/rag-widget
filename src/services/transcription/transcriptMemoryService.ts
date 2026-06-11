@@ -121,6 +121,8 @@ interface ChatCopilotImportRequest {
   contentTitle: string;
   contentUrl: string;
   sourceType: string;
+  channelName?: string;  // META-02: human-readable channel/source name (Channel.name, widget.name, or 'Uploads')
+  uploadDate?: string;   // META-02: ISO 8601 publication/library-add date (Video.publishedAt ?? Video.createdAt ?? Upload.createdAt)
   segments: Array<{
     text: string;
     startTime: number;
@@ -380,10 +382,11 @@ export class TranscriptMemoryService extends EventEmitter {
       // to ensure content is stored in the same Qdrant collection the channel chat uses
       let collectionIdentifier: string;
       let effectiveUserId: string = user_id;
+      let channel: Channel | null = null;  // META-02: hoisted for channelName enrichment
 
       if (widget.channelId) {
         // Channel-based widget: look up channel and folder
-        const channel = await Channel.findByPk(widget.channelId);
+        channel = await Channel.findByPk(widget.channelId);
         if (!channel) {
           throw new Error(`Channel not found for widget ${widget_id}: ${widget.channelId}`);
         }
@@ -413,6 +416,9 @@ export class TranscriptMemoryService extends EventEmitter {
 
       logger.info(`[COLLECTION_DEBUG] Final context: userId=${effectiveUserId}, contextId=${collectionIdentifier} (collection: cc-${effectiveUserId}-${collectionIdentifier}-default)`);
 
+      // META-02: fetch ContentSource for uploadDate fallback (D-09)
+      const contentSourceRecord = await ContentSource.findByPk(content_source_id);
+
       // Prepare import request for chat-copilot
       const importRequest: ChatCopilotImportRequest = {
         userId: effectiveUserId,
@@ -421,6 +427,9 @@ export class TranscriptMemoryService extends EventEmitter {
         contentTitle: metadata.title,
         contentUrl: `content://${source_type}/${content_source_id}`,
         sourceType: source_type,
+        // META-02 enrichment (D-06/D-09): channel name fallback chain, upload date fallback chain
+        channelName: channel?.name ?? widget.name,
+        uploadDate: (contentSourceRecord?.createdAt ?? new Date()).toISOString(),
         segments: segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
@@ -630,6 +639,9 @@ export class TranscriptMemoryService extends EventEmitter {
         contentTitle: transcriptData.video_title || video.title,
         contentUrl: transcriptData.video_url || completionData.video_url,
         sourceType: 'youtube',
+        // META-02 enrichment (D-06/D-09): channel name is human-readable, never the UUID contextId
+        channelName: channel.name,
+        uploadDate: (video.publishedAt ?? video.createdAt).toISOString(),
         segments: transcriptData.segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
@@ -866,6 +878,9 @@ export class TranscriptMemoryService extends EventEmitter {
         contentTitle: metadata.title || upload.title,
         contentUrl: `document://${upload_id}/${metadata.filename}`,
         sourceType: 'upload',
+        // META-02 enrichment (D-09): documents have no publishedAt — use fixed fallback name and createdAt
+        channelName: 'Uploads',
+        uploadDate: upload.createdAt.toISOString(),
         segments: segments.map(segment => ({
           text: segment.text,
           startTime: segment.start_time,
