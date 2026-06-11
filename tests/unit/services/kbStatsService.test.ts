@@ -1,7 +1,7 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 // Mock all model imports before importing the service
-jest.mock('../../../../src/db/models/Video', () => {
+jest.mock('../../../src/db/models/Video', () => {
   const mockVideo = {
     count: jest.fn(),
     findAll: jest.fn(),
@@ -9,7 +9,7 @@ jest.mock('../../../../src/db/models/Video', () => {
   return { __esModule: true, default: mockVideo };
 });
 
-jest.mock('../../../../src/db/models/Channel', () => {
+jest.mock('../../../src/db/models/Channel', () => {
   const mockChannel = {
     findOne: jest.fn(),
     findAll: jest.fn(),
@@ -17,14 +17,14 @@ jest.mock('../../../../src/db/models/Channel', () => {
   return { __esModule: true, default: mockChannel };
 });
 
-jest.mock('../../../../src/db/models/Widget', () => {
+jest.mock('../../../src/db/models/Widget', () => {
   const mockWidget = {
     findOne: jest.fn(),
   };
   return { __esModule: true, default: mockWidget };
 });
 
-jest.mock('../../../../src/db/models/ContentSource', () => {
+jest.mock('../../../src/db/models/ContentSource', () => {
   const mockContentSource = {
     count: jest.fn(),
     findAll: jest.fn(),
@@ -32,14 +32,14 @@ jest.mock('../../../../src/db/models/ContentSource', () => {
   return { __esModule: true, default: mockContentSource };
 });
 
-jest.mock('../../../../src/db/models/Folder', () => {
+jest.mock('../../../src/db/models/Folder', () => {
   const mockFolder = {
     findOne: jest.fn(),
   };
   return { __esModule: true, default: mockFolder };
 });
 
-jest.mock('../../../../src/config/logger', () => ({
+jest.mock('../../../src/config/logger', () => ({
   __esModule: true,
   logger: {
     info: jest.fn(),
@@ -50,14 +50,14 @@ jest.mock('../../../../src/config/logger', () => ({
 }));
 
 // Import mocked modules
-import Video from '../../../../src/db/models/Video';
-import Channel from '../../../../src/db/models/Channel';
-import Widget from '../../../../src/db/models/Widget';
-import ContentSource from '../../../../src/db/models/ContentSource';
-import Folder from '../../../../src/db/models/Folder';
+import Video from '../../../src/db/models/Video';
+import Channel from '../../../src/db/models/Channel';
+import Widget from '../../../src/db/models/Widget';
+import ContentSource from '../../../src/db/models/ContentSource';
+import Folder from '../../../src/db/models/Folder';
 
 // Import the service under test
-import { getVideoCount, findVideoByTitle, getRecentVideos } from '../../../../src/services/kbStatsService';
+import { getVideoCount, findVideoByTitle, getRecentVideos } from '../../../src/services/kbStatsService';
 
 // Typed mock helpers
 const mockVideoCount = Video.count as jest.MockedFunction<typeof Video.count>;
