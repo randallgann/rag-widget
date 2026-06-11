@@ -34,6 +34,11 @@ data:
   Logging__LogLevel__Default: "Information"
   Logging__LogLevel__Microsoft: "Warning"
   Logging__LogLevel__System: "Warning"
+  # Qdrant diagnostic logging toggle (DIAG-01) — DEFAULT OFF.
+  # To enable: kubectl set env deployment/chat-copilot-webapi LOG_QDRANT=debug -n rag-widget
+  # To disable: kubectl set env deployment/chat-copilot-webapi LOG_QDRANT- -n rag-widget
+  # No rebuild required — pod restart only. Emits QDRANT_QUERY and QDRANT_RESULTS JSON log lines.
+  # LOG_QDRANT: "debug"
 ---
 apiVersion: apps/v1
 kind: Deployment
