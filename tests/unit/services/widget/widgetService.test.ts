@@ -270,12 +270,16 @@ describe('WidgetService', () => {
 
       expect(result.answer).toBe('AI is artificial intelligence.');
 
-      // Verify fetch was called with correct endpoint
-      const lastFetchCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1];
-      expect(lastFetchCall[0]).toBe(`http://test-api:3080/chats/${session.chatId}/messages`);
+      // Verify fetch was called with correct endpoint (the message POST —
+      // a usage-lookup GET may follow when the response carries no tokenUsage)
+      const postCall = mockFetch.mock.calls.find(
+        (call) => call[0] === `http://test-api:3080/chats/${session.chatId}/messages`
+          && (call[1] as RequestInit)?.method === 'POST'
+      )!;
+      expect(postCall).toBeDefined();
 
       // Verify request body format
-      const body = JSON.parse((lastFetchCall[1] as RequestInit).body as string);
+      const body = JSON.parse((postCall[1] as RequestInit).body as string);
       expect(body).toEqual({
         input: 'What is AI?',
         contextId: 'test-folder-slug',
@@ -314,10 +318,53 @@ describe('WidgetService', () => {
         streaming: false,
       });
 
-      const lastFetchCall = mockFetch.mock.calls[mockFetch.mock.calls.length - 1];
-      const body = JSON.parse((lastFetchCall[1] as RequestInit).body as string);
+      const postCall = mockFetch.mock.calls.find(
+        (call) => String(call[0]).endsWith('/messages') && (call[1] as RequestInit)?.method === 'POST'
+      )!;
+      const body = JSON.parse((postCall[1] as RequestInit).body as string);
 
       expect(body.variables).toContainEqual({ key: 'messageType', value: 'Message' });
+    });
+
+    it('extracts the answer from top-level value (current ChatCopilotAgent shape)', async () => {
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ chatSession: { id: 'chat-session-value-1' } }),
+      } as Response);
+
+      const session = await widgetService.createSession({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        apiKeyId: 'api-key-123',
+      });
+
+      // Message response: answer in `value`, variables only echo the request
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          value: 'Answer from value field.',
+          variables: [{ key: 'messageType', value: 'Message' }],
+        }),
+      } as Response);
+      // Usage-lookup GET on the persisted assistant message
+      mockFetch.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ([
+          { authorRole: 1, tokenUsage: { metaPromptTemplate: 120, responseCompletion: 45 } },
+          { authorRole: 0, tokenUsage: null },
+        ]),
+      } as Response);
+
+      const result = await widgetService.executeQuery({
+        widget: mockWidget as any,
+        channel: mockChannel as any,
+        question: 'Test question',
+        sessionId: session.id,
+        streaming: false,
+      });
+
+      expect(result.answer).toBe('Answer from value field.');
+      expect(result.usage).toEqual({ promptTokens: 120, completionTokens: 45 });
     });
 
     it('should throw error on API failure', async () => {
