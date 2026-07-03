@@ -1,0 +1,552 @@
+import request from 'supertest';
+import express from 'express';
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+
+/**
+ * Integration tests for the /v1 programmatic API surface.
+ * The DB/model layer and the downstream RAG pathway are mocked; the real
+ * middleware chain (auth -> rate limit -> idempotency), authorization helper,
+ * controllers, and problem+json error handling are exercised end-to-end.
+ */
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+const OWNER = 'user-1';
+const OTHER_OWNER = 'user-2';
+const BROKE_OWNER = 'user-3';
+
+const channels: Record<string, { id: string; userId: string; name: string; status: string;
+  kernelStatus: string; qdrantCollectionStatus: string; createdAt: Date; lastVideoRefresh: Date | null }> = {
+  'chan-a': {
+    id: 'chan-a', userId: OWNER, name: 'Channel A', status: 'active',
+    kernelStatus: 'created', qdrantCollectionStatus: 'created',
+    createdAt: new Date('2026-06-01T00:00:00Z'), lastVideoRefresh: new Date('2026-06-20T00:00:00Z')
+  },
+  'chan-b': {
+    id: 'chan-b', userId: OWNER, name: 'Channel B (owned, not allowlisted)', status: 'active',
+    kernelStatus: 'created', qdrantCollectionStatus: 'creating',
+    createdAt: new Date('2026-06-02T00:00:00Z'), lastVideoRefresh: null
+  },
+  'chan-foreign': {
+    id: 'chan-foreign', userId: OTHER_OWNER, name: 'Foreign channel', status: 'active',
+    kernelStatus: 'created', qdrantCollectionStatus: 'created',
+    createdAt: new Date('2026-06-03T00:00:00Z'), lastVideoRefresh: null
+  },
+  'chan-broke': {
+    id: 'chan-broke', userId: BROKE_OWNER, name: 'Broke channel', status: 'active',
+    kernelStatus: 'created', qdrantCollectionStatus: 'created',
+    createdAt: new Date('2026-06-04T00:00:00Z'), lastVideoRefresh: null
+  }
+};
+
+const videos = [
+  {
+    id: 'vid-1', channelId: 'chan-a', youtubeId: 'yt111', title: 'First video',
+    processingStatus: 'completed', processingProgress: 100, processingError: null,
+    processingLastUpdated: new Date('2026-06-10T00:00:00Z'), durationSeconds: 300,
+    createdAt: new Date('2026-06-05T00:00:00Z')
+  },
+  {
+    id: 'vid-2', channelId: 'chan-a', youtubeId: 'yt222', title: 'Second video',
+    processingStatus: 'pending', processingProgress: 0, processingError: null,
+    processingLastUpdated: null, durationSeconds: null,
+    createdAt: new Date('2026-06-06T00:00:00Z')
+  },
+  {
+    id: 'vid-foreign', channelId: 'chan-foreign', youtubeId: 'yt333', title: 'Foreign video',
+    processingStatus: 'completed', processingProgress: 100, processingError: null,
+    processingLastUpdated: new Date('2026-06-10T00:00:00Z'), durationSeconds: 60,
+    createdAt: new Date('2026-06-07T00:00:00Z')
+  }
+];
+
+const principals: Record<string, object> = {
+  'valid-key': {
+    keyId: 'key-a', publicKeyId: 'aaaaaaaaaaaaaaaa', ownerUserId: OWNER,
+    scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+  },
+  'read-only-key': {
+    keyId: 'key-read', publicKeyId: 'bbbbbbbbbbbbbbbb', ownerUserId: OWNER,
+    scopes: ['read'], allChannels: false, allowedChannelIds: ['chan-a'],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+  },
+  'over-budget-key': {
+    keyId: 'key-budget', publicKeyId: 'cccccccccccccccc', ownerUserId: OWNER,
+    scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: 5000
+  },
+  'broke-key': {
+    keyId: 'key-broke', publicKeyId: 'dddddddddddddddd', ownerUserId: BROKE_OWNER,
+    scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+  },
+  'throttled-key': {
+    keyId: 'key-throttled', publicKeyId: 'eeeeeeeeeeeeeeee', ownerUserId: OWNER,
+    scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
+    rateLimitPerMinute: 1, tokenBudgetPeriod: null
+  }
+};
+
+// Per-key consumption fixture (native tokens already spent this period)
+const consumptionByKey: Record<string, number> = {
+  'key-a': 750,
+  'key-budget': 6000, // over its 5000 budget
+  'key-broke': 0,
+  'key-read': 0,
+  'key-throttled': 0
+};
+
+// ---------------------------------------------------------------------------
+// Mocks
+// ---------------------------------------------------------------------------
+
+jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService', () => ({
+  __esModule: true,
+  programmaticApiKeyService: {
+    verifyKey: jest.fn().mockImplementation((...args: unknown[]) => {
+      const presented = args[0] as string;
+      const principal = principals[presented];
+      return Promise.resolve(principal ? { principal } : { principal: null, failure: 'not_found' });
+    }),
+    recordUsage: jest.fn().mockImplementation(() => Promise.resolve()),
+    getPeriodWindow: jest.fn().mockImplementation((...args: unknown[]) => {
+      const period = (args[0] as string) || 'current';
+      return period === 'previous'
+        ? { start: new Date('2026-06-01T00:00:00Z'), end: new Date('2026-07-01T00:00:00Z') }
+        : { start: new Date('2026-07-01T00:00:00Z'), end: new Date('2026-08-01T00:00:00Z') };
+    }),
+    getPeriodConsumption: jest.fn().mockImplementation((...args: unknown[]) =>
+      Promise.resolve(consumptionByKey[args[0] as string] ?? 0)),
+    getPeriodQueryCount: jest.fn().mockImplementation(() => Promise.resolve(3))
+  }
+}));
+
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {
+    findOne: jest.fn().mockImplementation((...args: unknown[]) => {
+      const options = args[0] as { where: { id: string } };
+      return Promise.resolve(channels[options.where.id] || null);
+    }),
+    findAll: jest.fn().mockImplementation((...args: unknown[]) => {
+      const options = (args[0] || {}) as { where?: { userId?: string; id?: unknown }; limit?: number };
+      const where = options.where || {};
+      let rows = Object.values(channels).filter(c => !where.userId || c.userId === where.userId);
+      // Op.in on id — symbols are invisible to Object.keys, so probe directly
+      if (where.id && typeof where.id === 'object') {
+        const inList = (Object.getOwnPropertySymbols(where.id)
+          .map(s => (where.id as Record<symbol, unknown>)[s])
+          .find(v => Array.isArray(v)) || []) as string[];
+        rows = rows.filter(c => inList.includes(c.id));
+      }
+      rows = [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      if (options.limit) rows = rows.slice(0, options.limit);
+      return Promise.resolve(rows);
+    })
+  }
+}));
+
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn().mockImplementation((...args: unknown[]) =>
+      Promise.resolve(videos.find(v => v.id === args[0]) || null)),
+    findAll: jest.fn().mockImplementation((...args: unknown[]) => {
+      const options = (args[0] || {}) as {
+        where?: { channelId?: unknown; processingStatus?: string };
+        limit?: number; group?: unknown; attributes?: unknown;
+      };
+      const where = options.where || {};
+
+      // Grouped count query (source_counts)
+      if (options.group) {
+        const inList = (typeof where.channelId === 'object' && where.channelId !== null
+          ? (Object.getOwnPropertySymbols(where.channelId)
+            .map(s => (where.channelId as Record<symbol, unknown>)[s])
+            .find(v => Array.isArray(v)) || [])
+          : [where.channelId]) as string[];
+        const counts = new Map<string, number>();
+        videos.filter(v => inList.includes(v.channelId))
+          .forEach(v => counts.set(v.channelId, (counts.get(v.channelId) || 0) + 1));
+        return Promise.resolve([...counts.entries()].map(([channelId, count]) => ({ channelId, count: String(count) })));
+      }
+
+      let rows = videos.filter(v => v.channelId === where.channelId);
+      if (where.processingStatus) {
+        rows = rows.filter(v => v.processingStatus === where.processingStatus);
+      }
+      rows = [...rows].sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+      if (options.limit) rows = rows.slice(0, options.limit);
+      return Promise.resolve(rows);
+    })
+  }
+}));
+
+jest.mock('../../../../src/db/models/User', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn().mockImplementation((...args: unknown[]) => {
+      const id = args[0] as string;
+      if (id === OWNER) {
+        return Promise.resolve({ id, tokenBalance: 100000, trialTokensRemaining: 0, subscriptionStatus: 'active' });
+      }
+      if (id === BROKE_OWNER) {
+        return Promise.resolve({ id, tokenBalance: 0, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' });
+      }
+      return Promise.resolve(null);
+    })
+  }
+}));
+
+jest.mock('../../../../src/db/models/Widget', () => ({
+  __esModule: true,
+  default: { findOne: jest.fn().mockImplementation(() => Promise.resolve(null)) }
+}));
+
+jest.mock('../../../../src/services/widget/widgetService', () => ({
+  __esModule: true,
+  widgetService: {
+    createChannelSession: jest.fn().mockImplementation((...args: unknown[]) => {
+      const channel = args[0] as { id: string };
+      return Promise.resolve({
+        id: 'sess-1', widgetId: `v1:${channel.id}`, apiKeyId: 'key-a',
+        chatId: 'cc-chat-1', contextId: channel.id,
+        expiresAt: new Date(Date.now() + 3600_000), createdAt: new Date(), sessionOrigin: 'api'
+      });
+    }),
+    getCachedSession: jest.fn().mockImplementation(() => undefined),
+    executeQuery: jest.fn().mockImplementation(() => Promise.resolve({
+      answer: 'Lithium batteries should be stored at 50% charge.',
+      sources: [{ documentId: 'vid-1', title: 'First video', relevanceScore: 0.92, snippet: 'store at half charge' }],
+      usage: { promptTokens: 100, completionTokens: 50 }
+    }))
+  }
+}));
+
+jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
+  __esModule: true,
+  tokenTrackingService: {
+    consumeTokensWithMultiplier: jest.fn().mockImplementation(() => Promise.resolve({
+      success: true, balance: 99250, trialTokens: 0,
+      tokensConsumed: 750, actualTokensUsed: 150, multiplier: 5
+    }))
+  }
+}));
+
+import v1Routes from '../../../../src/api/routes/v1Routes';
+import { _resetRateLimiter } from '../../../../src/api/middlewares/v1RateLimiter';
+import { _resetIdempotencyCache } from '../../../../src/api/middlewares/v1Idempotency';
+import { widgetService } from '../../../../src/services/widget/widgetService';
+import { tokenTrackingService } from '../../../../src/services/billing/tokenTrackingService';
+
+const app = express();
+app.use(express.json());
+app.use('/v1', v1Routes);
+
+const asKey = (key: string) => ({ 'X-API-Key': key });
+
+describe('/v1 programmatic API', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    _resetRateLimiter();
+    _resetIdempotencyCache();
+  });
+
+  // -------------------------------------------------------------------------
+  // Authentication
+  // -------------------------------------------------------------------------
+
+  describe('authentication', () => {
+    it('401s without an X-API-Key header, as problem+json', async () => {
+      const res = await request(app).get('/v1/channels');
+      expect(res.status).toBe(401);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(res.body).toMatchObject({ status: 401, title: 'Unauthorized' });
+      expect(res.body.instance).toMatch(/^req_/);
+    });
+
+    it('401s for an unknown key', async () => {
+      const res = await request(app).get('/v1/channels').set(asKey('nope'));
+      expect(res.status).toBe(401);
+      expect(res.body.detail).toBe('Invalid API key.');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Channels
+  // -------------------------------------------------------------------------
+
+  describe('GET /v1/channels', () => {
+    it('lists ONLY allowlisted channels, in the contract shape', async () => {
+      const res = await request(app).get('/v1/channels').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0]).toMatchObject({
+        id: 'chan-a',
+        title: 'Channel A',
+        status: 'ready',
+        source_count: 2,
+        source_counts: { video: 2, document: 0, website: 0 },
+        last_sync: '2026-06-20T00:00:00.000Z'
+      });
+      expect(res.body.pagination).toEqual({ next_cursor: null, has_more: false });
+      // chan-b is owned but NOT in the allowlist
+      expect(res.body.data.map((c: { id: string }) => c.id)).not.toContain('chan-b');
+    });
+
+    it('400s on an invalid limit', async () => {
+      const res = await request(app).get('/v1/channels?limit=0').set(asKey('valid-key'));
+      expect(res.status).toBe(400);
+      expect(res.body.errors[0].field).toBe('limit');
+    });
+
+    it('400s on a malformed cursor', async () => {
+      const res = await request(app).get('/v1/channels?cursor=@@@').set(asKey('valid-key'));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('GET /v1/channels/{channelId}', () => {
+    it('returns an allowlisted channel', async () => {
+      const res = await request(app).get('/v1/channels/chan-a').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.id).toBe('chan-a');
+    });
+
+    it("404s for another user's channel (no existence leak)", async () => {
+      const res = await request(app).get('/v1/channels/chan-foreign').set(asKey('valid-key'));
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+
+    it('403s for an owned channel outside the allowlist', async () => {
+      const res = await request(app).get('/v1/channels/chan-b').set(asKey('valid-key'));
+      expect(res.status).toBe(403);
+      expect(res.body.detail).toContain('not scoped');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Sources
+  // -------------------------------------------------------------------------
+
+  describe('GET /v1/channels/{channelId}/sources', () => {
+    it('lists video sources with type-specific fields', async () => {
+      const res = await request(app).get('/v1/channels/chan-a/sources').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(2);
+      const ready = res.body.data.find((s: { id: string }) => s.id === 'vid-1');
+      expect(ready).toMatchObject({
+        channel_id: 'chan-a',
+        type: 'video',
+        status: 'ready',
+        progress_percent: 100,
+        youtube_video_id: 'yt111',
+        url: 'https://www.youtube.com/watch?v=yt111',
+        duration_seconds: 300,
+        error: null
+      });
+      const queued = res.body.data.find((s: { id: string }) => s.id === 'vid-2');
+      expect(queued).toMatchObject({ status: 'queued', processed_at: null });
+    });
+
+    it('filters by status', async () => {
+      const res = await request(app).get('/v1/channels/chan-a/sources?status=ready').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.data).toHaveLength(1);
+      expect(res.body.data[0].id).toBe('vid-1');
+    });
+
+    it('returns an empty page for reserved source types', async () => {
+      const res = await request(app).get('/v1/channels/chan-a/sources?type=document').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.data).toEqual([]);
+    });
+
+    it('400s on an unknown type', async () => {
+      const res = await request(app).get('/v1/channels/chan-a/sources?type=podcast').set(asKey('valid-key'));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  describe('GET /v1/sources/{sourceId}', () => {
+    it('returns an accessible source', async () => {
+      const res = await request(app).get('/v1/sources/vid-1').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ id: 'vid-1', type: 'video', channel_id: 'chan-a' });
+    });
+
+    it("404s for a source in another user's channel", async () => {
+      const res = await request(app).get('/v1/sources/vid-foreign').set(asKey('valid-key'));
+      expect(res.status).toBe(404);
+      expect(res.body.detail).toContain('vid-foreign');
+    });
+
+    it('404s for a nonexistent source', async () => {
+      const res = await request(app).get('/v1/sources/vid-missing').set(asKey('valid-key'));
+      expect(res.status).toBe(404);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Query + cost governance
+  // -------------------------------------------------------------------------
+
+  describe('POST /v1/query', () => {
+    const goodBody = { channel_id: 'chan-a', query: 'How should lithium batteries be stored?' };
+
+    it('runs a query and returns answer, citations, and usage', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('valid-key')).send(goodBody);
+      expect(res.status).toBe(200);
+      expect(res.body.answer).toContain('50% charge');
+      expect(res.body.session_id).toBe('sess-1');
+      expect(res.body.citations).toEqual([
+        expect.objectContaining({
+          type: 'video',
+          source_id: 'vid-1',
+          title: 'First video',
+          score: 0.92,
+          locator: {}
+        })
+      ]);
+      expect(res.body.usage).toMatchObject({ input_tokens: 100, output_tokens: 50 });
+      expect(res.body.usage.cost_usd).toBeGreaterThan(0);
+    });
+
+    it('meters through the token engine with api_key_id attribution', async () => {
+      await request(app).post('/v1/query').set(asKey('valid-key')).send(goodBody);
+      expect(tokenTrackingService.consumeTokensWithMultiplier).toHaveBeenCalledWith(
+        OWNER,          // wallet owner
+        150,            // prompt + completion
+        expect.any(String),
+        'sess-1',
+        expect.any(String),
+        'key-a'         // per-key attribution (B5)
+      );
+    });
+
+    it('403s a read-only key (action scope enforcement)', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('read-only-key')).send(goodBody);
+      expect(res.status).toBe(403);
+      expect(res.body.detail).toContain("'query' scope");
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('402s when the key is over its period token budget — before any LLM spend', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('over-budget-key')).send(goodBody);
+      expect(res.status).toBe(402);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(res.body.title).toBe('Spend cap exceeded');
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('402s when the tenant wallet is in payment_required', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('broke-key'))
+        .send({ channel_id: 'chan-broke', query: 'anything' });
+      expect(res.status).toBe(402);
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it("404s a query against another user's channel", async () => {
+      const res = await request(app).post('/v1/query').set(asKey('valid-key'))
+        .send({ channel_id: 'chan-foreign', query: 'anything' });
+      expect(res.status).toBe(404);
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('400s on validation failures with field-level errors', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('valid-key'))
+        .send({ channel_id: 'chan-a', query: 'x'.repeat(4001), top_k: 99 });
+      expect(res.status).toBe(400);
+      const fields = res.body.errors.map((e: { field: string }) => e.field);
+      expect(fields).toContain('query');
+      expect(fields).toContain('top_k');
+    });
+
+    it('replays an identical Idempotency-Key without re-running the query', async () => {
+      const headers = { ...asKey('valid-key'), 'Idempotency-Key': 'idem-123' };
+      const first = await request(app).post('/v1/query').set(headers).send(goodBody);
+      const second = await request(app).post('/v1/query').set(headers).send(goodBody);
+
+      expect(first.status).toBe(200);
+      expect(second.status).toBe(200);
+      expect(second.headers['x-idempotency-replayed']).toBe('true');
+      expect(second.body).toEqual(first.body);
+      expect(widgetService.executeQuery).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Rate limiting
+  // -------------------------------------------------------------------------
+
+  describe('rate limiting', () => {
+    it('429s past the per-key limit with Retry-After', async () => {
+      const first = await request(app).get('/v1/channels').set(asKey('throttled-key'));
+      expect(first.status).toBe(200);
+      expect(first.headers['x-ratelimit-remaining']).toBe('0');
+
+      const second = await request(app).get('/v1/channels').set(asKey('throttled-key'));
+      expect(second.status).toBe(429);
+      expect(second.headers['content-type']).toContain('application/problem+json');
+      expect(Number(second.headers['retry-after'])).toBeGreaterThan(0);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Usage
+  // -------------------------------------------------------------------------
+
+  describe('GET /v1/usage', () => {
+    it('reports period usage and quota headroom', async () => {
+      const res = await request(app).get('/v1/usage').set(asKey('valid-key'));
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({
+        period_start: '2026-07-01T00:00:00.000Z',
+        period_end: '2026-08-01T00:00:00.000Z',
+        queries: 3,
+        tokens_consumed: 750,
+        quota: {
+          token_budget_period: null,
+          tokens_remaining: null,
+          wallet_tokens_remaining: 100000,
+          status: 'active'
+        }
+      });
+      expect(res.body.cost_usd).toBeCloseTo(0.237, 3);
+    });
+
+    it('reports payment_required when the key budget is exhausted', async () => {
+      const res = await request(app).get('/v1/usage').set(asKey('over-budget-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.quota.status).toBe('payment_required');
+      expect(res.body.quota.tokens_remaining).toBe(0);
+    });
+
+    it('400s on an invalid period', async () => {
+      const res = await request(app).get('/v1/usage?period=lastyear').set(asKey('valid-key'));
+      expect(res.status).toBe(400);
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Contract edges
+  // -------------------------------------------------------------------------
+
+  describe('contract edges', () => {
+    it('501s reserved write endpoints', async () => {
+      const res = await request(app).post('/v1/channels').set(asKey('valid-key')).send({ title: 'New' });
+      expect(res.status).toBe(501);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+
+    it('404s unknown /v1 paths as problem+json (not the SPA fallback)', async () => {
+      const res = await request(app).get('/v1/definitely-not-a-thing').set(asKey('valid-key'));
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+  });
+});
