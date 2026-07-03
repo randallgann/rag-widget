@@ -110,6 +110,7 @@ import evalRoutes from './api/routes/evalRoutes';
 import demoRoutes from './api/routes/demoRoutes';
 import internalRoutes from './api/routes/internalRoutes';
 import v1Routes from './api/routes/v1Routes';
+import internalV1Routes from './api/routes/internalV1Routes';
 import programmaticKeyRoutes from './api/routes/programmaticKeyRoutes';
 
 
@@ -369,6 +370,11 @@ app.use('/api/internal', internalRoutes);
 // X-API-Key, RFC 9457 problem+json errors. Separate surface from the session
 // /api path; will sit behind the APISIX gateway once it lands (B2)
 app.use('/v1', v1Routes);
+
+// Forward-auth endpoint for the APISIX gateway (M3) — authenticated via
+// X-Gateway-Secret (controller enforces). Cluster-internal: the ingress
+// never routes /internal, and the NetworkPolicy restricts pod-level access
+app.use('/internal/v1', internalV1Routes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,

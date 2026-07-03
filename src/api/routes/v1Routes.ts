@@ -1,9 +1,7 @@
 import { Router, Request, Response } from 'express';
 import { requestId, problemErrorHandler, sendProblem, problems } from '../middlewares/problemDetails';
-import { v1ApiKeyAuth } from '../middlewares/v1Auth';
-import { v1RateLimiter } from '../middlewares/v1RateLimiter';
+import { v1EdgeAuth, v1EdgeRateLimiter, v1EdgeSpendPreGate } from '../middlewares/v1GatewayTrust';
 import { v1Idempotency } from '../middlewares/v1Idempotency';
-import { v1SpendPreGate } from '../middlewares/v1SpendPreGate';
 import { postQuery } from '../controllers/v1/v1QueryController';
 import {
   listChannels,
@@ -17,9 +15,14 @@ import { getUsage } from '../controllers/v1/v1UsageController';
 /**
  * The /v1 programmatic API surface (contract: openapi/openapi-v1.yaml).
  * Auth is API-key only (B3); every response error is RFC 9457
- * application/problem+json (G4). Enforcement lives here as Express
- * middleware until the APISIX gateway lands (B2 — M3 relocates the
- * Redis-backed rate limit + spend pre-gate to the gateway).
+ * application/problem+json (G4).
+ *
+ * Edge enforcement (M3, B2): the v1Edge* middlewares dispatch on
+ * V1_TRUST_GATEWAY_AUTH. When the APISIX gateway fronts /v1 it has already
+ * authenticated, scope-checked, rate-limited, and spend-gated via
+ * /internal/v1/authenticate, so they pass through and only fine-grained
+ * channel authorization (in the controllers) runs here; when off, the M1/M2
+ * in-process chain runs unchanged.
  *
  * Spending routes (query + writes) run: idempotency replay first (a replay
  * was already paid for and performs no new work), then the B5 spend
@@ -28,21 +31,21 @@ import { getUsage } from '../controllers/v1/v1UsageController';
 const router = Router();
 
 router.use(requestId);
-router.use(v1ApiKeyAuth);
-router.use(v1RateLimiter);
+router.use(v1EdgeAuth);
+router.use(v1EdgeRateLimiter);
 
 // Query
-router.post('/query', v1Idempotency, v1SpendPreGate, postQuery);
+router.post('/query', v1Idempotency, v1EdgeSpendPreGate, postQuery);
 
 // Channels
 router.get('/channels', listChannels);
 router.get('/channels/:channelId', getChannel);
-router.post('/channels', v1Idempotency, v1SpendPreGate, createChannel);
+router.post('/channels', v1Idempotency, v1EdgeSpendPreGate, createChannel);
 
 // Sources
 router.get('/channels/:channelId/sources', listChannelSources);
 router.get('/sources/:sourceId', getSource);
-router.post('/channels/:channelId/sources', v1Idempotency, v1SpendPreGate, addSource);
+router.post('/channels/:channelId/sources', v1Idempotency, v1EdgeSpendPreGate, addSource);
 
 // Usage
 router.get('/usage', getUsage);

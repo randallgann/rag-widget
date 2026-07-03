@@ -60,12 +60,22 @@ export const problems = {
     new ProblemError({ status: 501, title: 'Not implemented', detail, typeSlug: 'not-implemented' }),
 };
 
+// Correlation ids must be log-safe: bounded length, no control characters
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._-]{1,64}$/;
+
 /**
  * Assigns a per-request identifier used as the problem `instance` for
- * correlation with logs/traces.
+ * correlation with logs/traces. Honors an incoming X-Request-Id (the APISIX
+ * request-id plugin sets one at the gateway, M3) when it is well-formed, so
+ * one id follows a request from the gateway access log through to the app;
+ * otherwise generates one. Echoed back so clients can report it.
  */
 export const requestId = (req: Request, res: Response, next: NextFunction) => {
-  res.locals.requestId = `req_${crypto.randomBytes(6).toString('hex')}`;
+  const incoming = req.header('X-Request-Id');
+  res.locals.requestId = incoming && REQUEST_ID_PATTERN.test(incoming)
+    ? incoming
+    : `req_${crypto.randomBytes(6).toString('hex')}`;
+  res.setHeader('X-Request-Id', res.locals.requestId);
   next();
 };
 
