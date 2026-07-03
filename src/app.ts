@@ -76,6 +76,9 @@ import EvalSuite from './db/models/EvalSuite';
 import EvalScenario from './db/models/EvalScenario';
 import EvalRun from './db/models/EvalRun';
 import EvalRunResult from './db/models/EvalRunResult';
+import ProgrammaticApiKey from './db/models/ProgrammaticApiKey';
+import ApiKeyChannel from './db/models/ApiKeyChannel';
+import ProgrammaticApiKeyAudit from './db/models/ProgrammaticApiKeyAudit';
 import { evalRunnerService } from './services/eval/evalRunnerService';
 
 // Import routes
@@ -106,6 +109,8 @@ import guardrailRoutes from './api/routes/guardrailRoutes';
 import evalRoutes from './api/routes/evalRoutes';
 import demoRoutes from './api/routes/demoRoutes';
 import internalRoutes from './api/routes/internalRoutes';
+import v1Routes from './api/routes/v1Routes';
+import programmaticKeyRoutes from './api/routes/programmaticKeyRoutes';
 
 
 const app: Application = express();
@@ -344,6 +349,7 @@ app.use('/api/api-keys', apiKeyRoutes);
 app.use('/api/widgets/:widgetId/api-keys', widgetApiKeyRoutes);
 app.use('/api/widget-chat', widgetChatRoutes);
 app.use('/api/user-keys', userApiKeyRoutes);
+app.use('/api/keys', programmaticKeyRoutes);  // Programmatic /v1 API key management
 app.use('/api/user', userActivityRoutes);
 app.use('/api/telemetry', telemetryRoutes);
 
@@ -358,6 +364,11 @@ app.use('/api/v1/demo', demoRoutes);
 // Internal service routes — authenticated via X-Internal-Service header (controller enforces)
 // NOT in the SPA fallback array — this is an API route for server-to-server calls
 app.use('/api/internal', internalRoutes);
+
+// Programmatic /v1 API (contract: openapi/openapi-v1.yaml) — API-key auth via
+// X-API-Key, RFC 9457 problem+json errors. Separate surface from the session
+// /api path; will sit behind the APISIX gateway once it lands (B2)
+app.use('/v1', v1Routes);
 
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
@@ -382,7 +393,7 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult };
+const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult, ProgrammaticApiKey, ApiKeyChannel, ProgrammaticApiKeyAudit };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);
