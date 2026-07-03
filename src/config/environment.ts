@@ -39,6 +39,12 @@ interface Config {
   openai: {
     apiKey: string;
   };
+  redis: {
+    /** Full connection URL (redis://...); takes precedence over host/port */
+    url?: string;
+    host?: string;
+    port: number;
+  };
   vectorDb: {
     type: 'pinecone' | 'qdrant';
     apiKey: string;
@@ -111,6 +117,11 @@ export const config: Config = {
   },
   openai: {
     apiKey: process.env.OPENAI_API_KEY || '',
+  },
+  redis: {
+    url: process.env.REDIS_URL,
+    host: process.env.REDIS_HOST,
+    port: parseInt(process.env.REDIS_PORT || '6379', 10),
   },
   vectorDb: {
     type: (process.env.VECTOR_DB_TYPE as 'pinecone' | 'qdrant') || 'pinecone',
