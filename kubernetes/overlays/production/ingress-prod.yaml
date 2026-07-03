@@ -89,6 +89,16 @@ spec:
                 port:
                   number: 3001
 
+          # Programmatic /v1 API (openapi/openapi-v1.yaml) — X-API-Key auth,
+          # must route to api-service (the / catch-all goes to the landing page)
+          - path: /v1
+            pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 3001
+
           # Dashboard and app routes
           - path: /dashboard
             pathType: Prefix
