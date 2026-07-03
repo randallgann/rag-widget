@@ -87,6 +87,11 @@ const principals: Record<string, object> = {
     keyId: 'key-throttled', publicKeyId: 'eeeeeeeeeeeeeeee', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
     rateLimitPerMinute: 1, tokenBudgetPeriod: null
+  },
+  'under-budget-key': {
+    keyId: 'key-under-budget', publicKeyId: 'ffffffffffffffff', ownerUserId: OWNER,
+    scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: 100000
   }
 };
 
@@ -96,7 +101,8 @@ const consumptionByKey: Record<string, number> = {
   'key-budget': 6000, // over its 5000 budget
   'key-broke': 0,
   'key-read': 0,
-  'key-throttled': 0
+  'key-throttled': 0,
+  'key-under-budget': 750
 };
 
 // ---------------------------------------------------------------------------
@@ -237,8 +243,8 @@ jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
 }));
 
 import v1Routes from '../../../../src/api/routes/v1Routes';
-import { _resetRateLimiter } from '../../../../src/api/middlewares/v1RateLimiter';
-import { _resetIdempotencyCache } from '../../../../src/api/middlewares/v1Idempotency';
+import { setRedisClientForTests } from '../../../../src/config/redis';
+import { FakeRedis } from '../../../helpers/fakeRedis';
 import { widgetService } from '../../../../src/services/widget/widgetService';
 import { tokenTrackingService } from '../../../../src/services/billing/tokenTrackingService';
 
@@ -249,10 +255,14 @@ app.use('/v1', v1Routes);
 const asKey = (key: string) => ({ 'X-API-Key': key });
 
 describe('/v1 programmatic API', () => {
+  let fakeRedis: FakeRedis;
+
   beforeEach(() => {
     jest.clearAllMocks();
-    _resetRateLimiter();
-    _resetIdempotencyCache();
+    // Fresh Redis per test: clears rate-limit windows, spend counters, and
+    // the idempotency store (all Redis-backed since M2)
+    fakeRedis = new FakeRedis();
+    setRedisClientForTests(fakeRedis as never);
   });
 
   // -------------------------------------------------------------------------
@@ -466,6 +476,17 @@ describe('/v1 programmatic API', () => {
       expect(fields).toContain('top_k');
     });
 
+    it('reconciles the Redis spend counter after the post-consume capture (B5 two-phase)', async () => {
+      const res = await request(app).post('/v1/query').set(asKey('under-budget-key')).send(goodBody);
+      expect(res.status).toBe(200);
+      // recordSpendInRedis is fire-and-forget; let its microtasks settle
+      await new Promise(resolve => setImmediate(resolve));
+
+      // The pre-gate cold-seeded 750 from Postgres, then the capture
+      // (tokensConsumed: 750) was INCRBY'd on top — next check needs no DB sum
+      expect(await fakeRedis.get('v1:spend:key-under-budget:202607')).toBe('1500');
+    });
+
     it('replays an identical Idempotency-Key without re-running the query', async () => {
       const headers = { ...asKey('valid-key'), 'Idempotency-Key': 'idem-123' };
       const first = await request(app).post('/v1/query').set(headers).send(goodBody);
@@ -537,10 +558,12 @@ describe('/v1 programmatic API', () => {
   // -------------------------------------------------------------------------
 
   describe('contract edges', () => {
-    it('501s reserved write endpoints', async () => {
+    it('403s a write endpoint for a key without the write scope', async () => {
+      // valid-key carries query+read only; the M2 write surface needs 'write'
       const res = await request(app).post('/v1/channels').set(asKey('valid-key')).send({ title: 'New' });
-      expect(res.status).toBe(501);
+      expect(res.status).toBe(403);
       expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(res.body.detail).toContain("'write' scope");
     });
 
     it('404s unknown /v1 paths as problem+json (not the SPA fallback)', async () => {
