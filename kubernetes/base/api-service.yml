@@ -85,6 +85,10 @@ spec:
           value: "redis"
         - name: REDIS_PORT
           value: "6379"
+        # Model id used to price /v1 query token consumption (must match a
+        # model_pricing row so the multiplier applies; openai-gpt4o = 5x)
+        - name: V1_QUERY_MODEL_ID
+          value: "openai-gpt4o"
         - name: AUTH0_DOMAIN
           valueFrom:
             secretKeyRef:
