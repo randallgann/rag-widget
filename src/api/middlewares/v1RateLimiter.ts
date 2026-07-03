@@ -1,39 +1,74 @@
 import { Request, Response, NextFunction } from 'express';
 import { problems } from './problemDetails';
-
-interface WindowState {
-  count: number;
-  windowStartMs: number;
-}
+import { getRedisClient } from '../../config/redis';
+import { logger } from '../../config/logger';
 
 const WINDOW_MS = 60 * 1000;
+// Counters live twice the window so a straggling read never sees a vanished key
+const KEY_TTL_MS = WINDOW_MS * 2;
 
-// In-memory fixed-window counters keyed by programmatic key id.
-// Redis takes over when the APISIX gateway lands (G1); Express-local is the
-// documented interim enforcement point.
-const windows = new Map<string, WindowState>();
+// Throttle the degradation warning so a Redis outage logs once a minute,
+// not once per request.
+let lastFailOpenWarnMs = 0;
+const FAIL_OPEN_WARN_INTERVAL_MS = 60 * 1000;
+
+function warnFailOpen(reason: string): void {
+  const now = Date.now();
+  if (now - lastFailOpenWarnMs >= FAIL_OPEN_WARN_INTERVAL_MS) {
+    lastFailOpenWarnMs = now;
+    logger.warn(`v1 rate limiter failing OPEN (documented B5 policy): ${reason}`);
+  }
+}
 
 /**
- * Per-key rate limiting for /v1 using each key's rate_limit_per_minute.
+ * Per-key rate limiting for /v1 using each key's rate_limit_per_minute,
+ * backed by Redis fixed-window counters (B5 pre-gate, gap G1) so the limit
+ * holds across replicas and under concurrent agent traffic.
  * Surfaces X-RateLimit-Remaining on success and 429 + Retry-After on excess.
+ *
+ * Degradation policy: if Redis is unconfigured or unreachable the limiter
+ * FAILS OPEN with a throttled warning — availability of the API is preferred
+ * over rate enforcement; spend enforcement (402) never fails open and is
+ * handled separately in costGovernance.
+ *
  * Must run after v1ApiKeyAuth (needs req.principal).
  */
-export const v1RateLimiter = (req: Request, res: Response, next: NextFunction) => {
+export const v1RateLimiter = async (req: Request, res: Response, next: NextFunction) => {
   const principal = req.principal;
   if (!principal) {
     return next(problems.unauthorized('Missing X-API-Key header.'));
   }
 
-  const now = Date.now();
-  let state = windows.get(principal.keyId);
-
-  if (!state || now - state.windowStartMs >= WINDOW_MS) {
-    state = { count: 0, windowStartMs: now };
-    windows.set(principal.keyId, state);
+  const redis = getRedisClient();
+  if (!redis) {
+    warnFailOpen('Redis is not configured');
+    return next();
   }
 
-  if (state.count >= principal.rateLimitPerMinute) {
-    const retryAfterSeconds = Math.max(1, Math.ceil((state.windowStartMs + WINDOW_MS - now) / 1000));
+  const now = Date.now();
+  const windowIndex = Math.floor(now / WINDOW_MS);
+  const redisKey = `v1:rl:${principal.keyId}:${windowIndex}`;
+
+  let count: number;
+  try {
+    const results = await redis
+      .multi()
+      .incr(redisKey)
+      .pexpire(redisKey, KEY_TTL_MS)
+      .exec();
+    const incrResult = results?.[0];
+    if (!incrResult || incrResult[0]) {
+      throw incrResult?.[0] || new Error('empty MULTI result');
+    }
+    count = incrResult[1] as number;
+  } catch (error: any) {
+    warnFailOpen(`Redis error: ${error.message}`);
+    return next();
+  }
+
+  if (count > principal.rateLimitPerMinute) {
+    const windowEndMs = (windowIndex + 1) * WINDOW_MS;
+    const retryAfterSeconds = Math.max(1, Math.ceil((windowEndMs - now) / 1000));
     res.setHeader('X-RateLimit-Remaining', '0');
     return next(problems.rateLimited(
       `Rate limit of ${principal.rateLimitPerMinute} requests per minute exceeded.`,
@@ -41,12 +76,6 @@ export const v1RateLimiter = (req: Request, res: Response, next: NextFunction) =
     ));
   }
 
-  state.count += 1;
-  res.setHeader('X-RateLimit-Remaining', String(principal.rateLimitPerMinute - state.count));
+  res.setHeader('X-RateLimit-Remaining', String(principal.rateLimitPerMinute - count));
   next();
-};
-
-/** Test hook: clear all rate-limit windows. */
-export const _resetRateLimiter = (): void => {
-  windows.clear();
 };
