@@ -57,9 +57,11 @@ export class TokenTrackingService {
     description?: string
   ): Promise<TokenConsumptionResult> {
     const transaction = await sequelize.transaction();
-    
+
     try {
-      const user = await User.findByPk(userId, { transaction });
+      // Row lock (SELECT ... FOR UPDATE): concurrent consumers serialize on the
+      // user row so balances can't be double-spent under agent concurrency (B5)
+      const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!user) {
         await transaction.rollback();
         return {
@@ -167,7 +169,8 @@ export class TokenTrackingService {
     actualTokensUsed: number,
     modelId: string,
     sessionId: string,
-    description?: string
+    description?: string,
+    apiKeyId?: string
   ): Promise<ModelAwareTokenConsumptionResult> {
     const transaction = await sequelize.transaction();
 
@@ -178,7 +181,9 @@ export class TokenTrackingService {
       // Calculate tokens to consume (with multiplier)
       const tokensToConsume = Math.ceil(actualTokensUsed * multiplier);
 
-      const user = await User.findByPk(userId, { transaction });
+      // Row lock (SELECT ... FOR UPDATE): concurrent consumers serialize on the
+      // user row so balances can't be double-spent under agent concurrency (B5)
+      const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!user) {
         await transaction.rollback();
         return {
@@ -243,7 +248,8 @@ export class TokenTrackingService {
         tokenBalance: user.tokenBalance - paidTokensUsed
       }, { transaction });
 
-      // Record transaction with model info
+      // Record transaction with model info (and per-key attribution when
+      // consumption came through a programmatic API key, B5)
       await TokenTransaction.create({
         userId,
         transactionType: 'consumption',
@@ -252,7 +258,8 @@ export class TokenTrackingService {
         description: description || `${modelId} (${multiplier}x): ${actualTokensUsed} actual tokens`,
         modelId,
         actualTokensUsed,
-        multiplierApplied: multiplier
+        multiplierApplied: multiplier,
+        apiKeyId: apiKeyId || null
       }, { transaction });
 
       await transaction.commit();
