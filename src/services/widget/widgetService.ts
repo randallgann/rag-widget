@@ -287,9 +287,10 @@ class WidgetService {
               answer = inputVar.value;
             }
           }
-          // Fallback to other possible fields
+          // Fallback to other possible fields. Current chat-copilot
+          // (ChatCopilotAgent) puts the answer in top-level `value`.
           if (!answer) {
-            answer = data.chatMessage?.content || data.content || data.message || '';
+            answer = data.value || data.chatMessage?.content || data.content || data.message || '';
           }
 
           // Send the full answer as a single chunk
@@ -382,9 +383,11 @@ class WidgetService {
             answer = inputVar.value;
           }
         }
-        // Fallback to other possible fields
+        // Fallback to other possible fields. Current chat-copilot
+        // (ChatCopilotAgent) puts the answer in top-level `value` and only
+        // echoes the request variables back.
         if (!answer) {
-          answer = data.chatMessage?.content || data.content || data.message || '';
+          answer = data.value || data.chatMessage?.content || data.content || data.message || '';
         }
 
         // Extract token usage from variables if available
@@ -404,6 +407,13 @@ class WidgetService {
           }
         }
 
+        // Current chat-copilot omits tokenUsage from the immediate response
+        // but records it on the persisted assistant message — fetch it so
+        // metering isn't silently zero
+        if (tokenUsage.promptTokens === 0 && tokenUsage.completionTokens === 0) {
+          tokenUsage = await this.fetchLatestMessageUsage(chatId, headers);
+        }
+
         return {
           answer,
           sources: data.sources || [],
@@ -413,6 +423,47 @@ class WidgetService {
     } catch (error) {
       logger.error('Error executing widget query:', error);
       throw error;
+    }
+  }
+
+  /**
+   * Read token usage off the most recent persisted assistant message.
+   * Chat-copilot's ChatCopilotAgent response body carries no tokenUsage, but
+   * the stored message does ({ metaPromptTemplate, responseCompletion }).
+   * Best-effort: returns zeros on any failure.
+   */
+  private async fetchLatestMessageUsage(
+    chatId: string,
+    headers: Record<string, string>
+  ): Promise<{ promptTokens: number; completionTokens: number }> {
+    try {
+      const response = await fetch(`${this.apiBaseUrl}/chats/${chatId}/messages?skip=0&count=3`, {
+        headers: { ...headers, 'Accept': 'application/json' }
+      });
+      if (!response.ok) {
+        return { promptTokens: 0, completionTokens: 0 };
+      }
+      const messages = await response.json();
+      if (!Array.isArray(messages)) {
+        return { promptTokens: 0, completionTokens: 0 };
+      }
+      // Messages come newest-first; authorRole 1 = assistant
+      const assistant = messages.find(
+        (m: { authorRole: unknown; tokenUsage: unknown }) => String(m.authorRole) === '1' && m.tokenUsage
+      );
+      if (!assistant) {
+        return { promptTokens: 0, completionTokens: 0 };
+      }
+      const usage = typeof assistant.tokenUsage === 'string'
+        ? JSON.parse(assistant.tokenUsage)
+        : assistant.tokenUsage;
+      return {
+        promptTokens: usage.metaPromptTemplate || 0,
+        completionTokens: usage.responseCompletion || 0
+      };
+    } catch (error: any) {
+      logger.warn(`Failed to fetch token usage for chat ${chatId}: ${error.message}`);
+      return { promptTokens: 0, completionTokens: 0 };
     }
   }
 
