@@ -52,6 +52,8 @@ export const problems = {
     new ProblemError({ status: 403, title: 'Forbidden', detail, typeSlug: 'forbidden' }),
   notFound: (detail: string) =>
     new ProblemError({ status: 404, title: 'Not found', detail, typeSlug: 'not-found' }),
+  conflict: (detail: string) =>
+    new ProblemError({ status: 409, title: 'Conflict', detail, typeSlug: 'conflict' }),
   rateLimited: (detail: string, retryAfterSeconds: number) =>
     new ProblemError({ status: 429, title: 'Too many requests', detail, typeSlug: 'rate-limited', retryAfterSeconds }),
   notImplemented: (detail: string) =>
