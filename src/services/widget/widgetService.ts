@@ -31,7 +31,7 @@ export interface CreateWidgetCentricDto {
 }
 
 interface QueryOptions {
-  widget: Widget;
+  widget?: Widget; // Optional for channel-scoped programmatic (/v1) queries
   channel?: Channel; // Optional for widget-centric widgets
   question: string;
   context?: string[];
@@ -139,7 +139,7 @@ class WidgetService {
    */
   private async createChatCopilotSession(
     channel: Channel,
-    widget: Widget
+    widget?: Widget
   ): Promise<{ chatId: string; contextId: string }> {
     // 1. Resolve contextId from folder slug
     const contextId = await this.getContextId(channel);
@@ -161,7 +161,7 @@ class WidgetService {
     // 4. Create chat session
     const url = `${this.apiBaseUrl}/chats`;
     const payload = {
-      title: `Widget Chat - ${channel.name || widget.name}`,
+      title: `Widget Chat - ${channel.name || widget?.name || channel.id}`,
       contextId
     };
 
@@ -216,15 +216,15 @@ class WidgetService {
 
     try {
       // Build the system prompt
-      const systemPrompt = widget.config?.systemPrompt ||
-        `You are a helpful assistant answering questions about ${widget.name || 'this content'}. ` +
+      const systemPrompt = widget?.config?.systemPrompt ||
+        `You are a helpful assistant answering questions about ${widget?.name || channel?.name || 'this content'}. ` +
         'Answer based on the provided context. If the answer is not in the context, say so.';
 
       // Get auth token
       const token = await this.getAuthToken();
 
       // Build headers - use channel userId if available, otherwise widget userId
-      const userId = channel?.userId || widget.userId;
+      const userId = channel?.userId || widget?.userId;
       if (!userId) {
         throw new Error('No user ID available for query');
       }
@@ -474,6 +474,68 @@ class WidgetService {
 
     logger.debug(`Created widget session ${sessionId} with chat-copilot session ${chatId}`);
 
+    return session;
+  }
+
+  /**
+   * Create a chat session scoped to a channel only — no widget involved.
+   * Used by the /v1 programmatic API: the retrieval pathway (chat-copilot
+   * session + contextId resolution) is identical to the widget flow; only the
+   * container differs. The session is persisted to chat_sessions so token
+   * transactions can reference it for attribution.
+   */
+  async createChannelSession(channel: Channel, apiKeyId: string): Promise<WidgetSession> {
+    const { chatId, contextId } = await this.createChatCopilotSession(channel);
+
+    const sessionId = crypto.randomUUID();
+    const now = new Date();
+    const expiresAt = new Date(now.getTime() + SESSION_TIMEOUT);
+
+    await ChatSession.create({
+      id: sessionId,
+      userId: channel.userId,
+      widgetId: null,
+      channelId: channel.id,
+      externalSessionId: chatId,
+      title: `API Query - ${channel.name || channel.id}`,
+      sessionOrigin: 'api',
+      contextId,
+      isActive: true
+    });
+
+    const session: WidgetSession = {
+      id: sessionId,
+      // Sentinel ties the cached session to its channel so /v1 can verify
+      // a reused session_id belongs to the queried channel
+      widgetId: `v1:${channel.id}`,
+      apiKeyId,
+      chatId,
+      contextId,
+      expiresAt,
+      createdAt: now,
+      sessionOrigin: 'api'
+    };
+
+    sessionStore.set(sessionId, session);
+    this.cleanupExpiredSessions();
+
+    logger.debug(`Created /v1 channel session ${sessionId} for channel ${channel.id} (chat ${chatId})`);
+
+    return session;
+  }
+
+  /**
+   * Look up a cached session if present and unexpired (no DB fallback).
+   */
+  getCachedSession(sessionId: string): WidgetSession | undefined {
+    const session = sessionStore.get(sessionId);
+    if (!session) {
+      return undefined;
+    }
+    if (new Date() > session.expiresAt) {
+      sessionStore.delete(sessionId);
+      return undefined;
+    }
     return session;
   }
 
