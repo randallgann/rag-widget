@@ -1,0 +1,37 @@
+import { Request, Response, NextFunction } from 'express';
+import { checkQueryBudget } from '../../services/programmaticApiKey/costGovernance';
+import { problems } from './problemDetails';
+
+/**
+ * Spend pre-gate for /v1 (B5, authorize half of authorize->capture): rejects
+ * requests with 402 BEFORE any LLM or ingestion-pipeline work when the key's
+ * period budget or the tenant wallet is exhausted, or the owner is in
+ * payment_required. Backed by Redis counters (costGovernance) so it is
+ * correct under concurrent agent traffic; falls back to Postgres — never
+ * open — when Redis is down.
+ *
+ * Mounted on POST /v1/query and the /v1 write endpoints, mirroring where the
+ * APISIX gateway will enforce it in M3 (before app-level channel authz, so a
+ * denial reveals only the caller's own account state).
+ *
+ * Must run after v1ApiKeyAuth (needs req.principal). A budget-check failure
+ * (e.g. Postgres also down) propagates as a 5xx: fail closed, per the
+ * documented policy.
+ */
+export const v1SpendPreGate = async (req: Request, _res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal;
+    if (!principal) {
+      throw problems.unauthorized('Missing X-API-Key header.');
+    }
+
+    const budget = await checkQueryBudget(principal);
+    if (!budget.allowed) {
+      throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.');
+    }
+
+    next();
+  } catch (error) {
+    next(error);
+  }
+};

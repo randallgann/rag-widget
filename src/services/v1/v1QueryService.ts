@@ -2,7 +2,7 @@ import Channel from '../../db/models/Channel';
 import Widget from '../../db/models/Widget';
 import { widgetService } from '../widget/widgetService';
 import { tokenTrackingService } from '../billing/tokenTrackingService';
-import { tokensToUsd } from '../programmaticApiKey/costGovernance';
+import { tokensToUsd, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
 import { ProgrammaticPrincipal } from '../../types/programmaticApi';
@@ -98,6 +98,9 @@ class V1QueryService {
         );
         if (consumption.success) {
           tokensConsumed = consumption.tokensConsumed;
+          // Reconcile the Redis pre-gate counter with the Postgres capture
+          // (B5 two-phase); best-effort, the counter TTL re-seeds on a miss.
+          recordSpendInRedis(principal.keyId, tokensConsumed).catch(() => undefined);
         } else {
           logger.warn(
             `v1 query completed but token capture failed for key ${principal.keyId}: ${consumption.error}`

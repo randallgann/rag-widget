@@ -1,6 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
 import { authorizeChannelAccess } from '../../../services/programmaticApiKey/authorization';
-import { checkQueryBudget } from '../../../services/programmaticApiKey/costGovernance';
 import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
 import { v1QueryService } from '../../../services/v1/v1QueryService';
 import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
@@ -51,9 +50,10 @@ function validateQueryBody(body: unknown): QueryBody {
 
 /**
  * POST /v1/query (scope: query) — retrieval-augmented query against a
- * channel's indexed knowledge with two-phase cost governance (B5):
- * pre-check (authorize, 402 on exhaustion) -> query via the existing RAG
- * pathway -> post-consume through the token engine with key attribution.
+ * channel's indexed knowledge with two-phase cost governance (B5). The
+ * authorize half (402 on exhaustion) runs in the v1SpendPreGate middleware
+ * BEFORE this controller; the capture half is the token engine post-consume
+ * inside v1QueryService, which then reconciles the Redis counter.
  */
 export const postQuery = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -61,11 +61,6 @@ export const postQuery = async (req: Request, res: Response, next: NextFunction)
     const body = validateQueryBody(req.body);
 
     const channel = await authorizeChannelAccess(principal, body.channel_id, 'query');
-
-    const budget = await checkQueryBudget(principal);
-    if (!budget.allowed) {
-      throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.');
-    }
 
     const result = await v1QueryService.query({
       principal,
