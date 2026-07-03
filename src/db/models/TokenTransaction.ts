@@ -14,10 +14,11 @@ interface TokenTransactionAttributes {
   modelId: string | null;
   actualTokensUsed: number | null;
   multiplierApplied: number | null;
+  apiKeyId: string | null;
   createdAt: Date;
 }
 
-interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied'> {}
+interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied' | 'apiKeyId'> {}
 
 class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactionCreationAttributes> implements TokenTransactionAttributes {
   public id!: string;
@@ -30,6 +31,7 @@ class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactio
   public modelId!: string | null;
   public actualTokensUsed!: number | null;
   public multiplierApplied!: number | null;
+  public apiKeyId!: string | null;
   public createdAt!: Date;
 
   // Define associations
@@ -103,6 +105,15 @@ TokenTransaction.init(
       type: DataTypes.INTEGER,
       allowNull: true,
       field: 'multiplier_applied'
+    },
+    apiKeyId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      field: 'api_key_id',
+      references: {
+        model: 'programmatic_api_keys',
+        key: 'id'
+      }
     },
     createdAt: {
       type: DataTypes.DATE,
