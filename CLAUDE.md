@@ -135,6 +135,36 @@ User uploads file → API Service → GCS bucket → Pub/Sub message
 - **Documents (PDF, DOCX, TXT)**: 100MB max
 - **Media (Audio/Video)**: 2GB max
 
+## /v1 Programmatic API — Redis Pre-Gate (B5)
+
+The `/v1` surface (contract: `openapi/openapi-v1.yaml` in the parent repo) enforces
+rate limits and spend caps in a **Redis-backed pre-gate** ahead of any LLM or
+ingestion-pipeline work, then captures actual spend post-consume through
+`tokenTrackingService.consumeTokensWithMultiplier` (Postgres = source of truth,
+`SELECT … FOR UPDATE` row lock). The Redis counter is bumped after each capture and
+carries a TTL (`V1_SPEND_RECONCILE_TTL_SECONDS`, default 900s) so it periodically
+expires and re-seeds from Postgres — that TTL is the reconcile loop.
+
+**Redis-down degradation policy (documented decision):**
+- **Rate limit** (`v1RateLimiter`): fails **OPEN** with a throttled warning — API
+  availability beats rate enforcement.
+- **Spend gate** (`costGovernance`): **never fails open** — falls back to the
+  authoritative Postgres consumption sum; if Postgres also fails the request is
+  rejected (5xx).
+- **Idempotency** (`v1Idempotency`): fails **OPEN** — writes proceed without replay
+  protection (a retry may duplicate), with a throttled warning. Blocking all writes
+  on a cache outage would be worse than a rare duplicate.
+
+**Configuration:** `REDIS_URL` (or `REDIS_HOST`/`REDIS_PORT`). Local dev: a
+`redis:7-alpine` service exists in both `docker-compose.yml` and
+`docker-compose.local.yml`. Kubernetes gains Redis in M3 when the pre-gate
+relocates to the APISIX gateway; until then the cluster runs in the degraded
+(documented) mode unless `REDIS_URL` is set.
+
+**Key namespaces:** `v1:rl:<keyId>:<window>` (rate windows),
+`v1:spend:<keyId>:<YYYYMM>` (period spend counters),
+`v1:idem:<keyId>:<sha256>` (idempotency store, 24h TTL).
+
 ## GCP Billing Queries
 
 BigQuery billing export is configured for programmatic cost access.
