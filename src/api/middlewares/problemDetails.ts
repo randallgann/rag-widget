@@ -108,17 +108,18 @@ export const problemErrorHandler = (
   res: Response,
   _next: NextFunction // Required for Express to recognize as error handler
 ) => {
+  const rid = res.locals.requestId ? ` [${res.locals.requestId}]` : '';
   if (err instanceof ProblemError) {
     if (err.status >= 500) {
-      logger.error(`${req.method} ${req.path} - ${err.message}\n${err.stack}`);
+      logger.error(`${req.method} ${req.path}${rid} - ${err.message}\n${err.stack}`);
     } else {
-      logger.warn(`${req.method} ${req.path} - ${err.status} ${err.message}`);
+      logger.warn(`${req.method} ${req.path}${rid} - ${err.status} ${err.message}`);
     }
     sendProblem(res, err);
     return;
   }
 
-  logger.error(`${req.method} ${req.path} - ${err.message}\n${err.stack}`);
+  logger.error(`${req.method} ${req.path}${rid} - ${err.message}\n${err.stack}`);
   sendProblem(res, new ProblemError({
     status: 500,
     title: 'Internal server error',

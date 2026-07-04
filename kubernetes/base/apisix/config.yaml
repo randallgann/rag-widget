@@ -40,3 +40,13 @@ plugin_attr:
     export_addr:
       ip: 0.0.0.0
       port: 9091
+
+nginx_config:
+  http:
+    enable_access_log: true
+    access_log: logs/access.log        # symlinked to stdout in the docker image
+    # Includes the correlation id the request-id plugin issues (also honored
+    # by api-service's requestId middleware and used as the problem
+    # `instance`), plus upstream address/latency for edge debugging
+    access_log_format: '$remote_addr - [$time_local] "$request" $status $body_bytes_sent $request_time "$upstream_addr" $upstream_response_time "$sent_http_x_request_id"'
+    access_log_format_escape: default

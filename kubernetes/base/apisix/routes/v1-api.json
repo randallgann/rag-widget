@@ -1,6 +1,6 @@
 {
   "name": "v1-programmatic-api",
-  "desc": "The /v1 programmatic API (contract: openapi/openapi-v1.yaml). Edge enforcement per B2/B4/B5: forward-auth calls the app's /internal/v1/authenticate, which authenticates the key, checks the action scope, applies the per-key Redis rate window, and spend-gates spending routes — rejections (401/402/403/429, problem+json) are relayed to the client; on success the X-LLM-* principal headers are forwarded upstream and the app skips re-auth (V1_TRUST_GATEWAY_AUTH). The gateway secret is substituted from the apisix-secret Secret by apply-config.sh — never committed.",
+  "desc": "/v1 programmatic API (openapi-v1.yaml). Edge enforcement per B2/B4/B5: forward-auth -> /internal/v1/authenticate (401/402/403/429 relayed); X-LLM-* principal headers forwarded upstream. Managed by apply-config.sh from git — do not hand-edit.",
   "uris": ["/v1", "/v1/*"],
   "methods": ["GET", "POST", "OPTIONS"],
   "plugins": {
