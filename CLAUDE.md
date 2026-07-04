@@ -157,13 +157,61 @@ expires and re-seeds from Postgres — that TTL is the reconcile loop.
 
 **Configuration:** `REDIS_URL` (or `REDIS_HOST`/`REDIS_PORT`). Local dev: a
 `redis:7-alpine` service exists in both `docker-compose.yml` and
-`docker-compose.local.yml`. Kubernetes gains Redis in M3 when the pre-gate
-relocates to the APISIX gateway; until then the cluster runs in the degraded
-(documented) mode unless `REDIS_URL` is set.
+`docker-compose.local.yml`; the cluster runs Redis from `kubernetes/base/redis.yml`.
 
 **Key namespaces:** `v1:rl:<keyId>:<window>` (rate windows),
 `v1:spend:<keyId>:<YYYYMM>` (period spend counters),
 `v1:idem:<keyId>:<sha256>` (idempotency store, 24h TTL).
+
+## /v1 Programmatic API — APISIX Gateway (M3, B2)
+
+Since M3 the coarse edge concerns live in a self-hosted **APISIX** gateway in
+front of the API service: NGINX ingress routes `/v1` (and `/mcp`, reserved for
+the M4 shim) to `apisix-gateway-svc:9080`; session `/api` traffic still goes
+straight to api-service. APISIX authenticates every `/v1` request via
+**forward-auth** against `GET /internal/v1/authenticate` — an internal-only
+endpoint that reuses the M1/M2 stack (deterministic key lookup, action-scope
+check, per-key Redis rate window, B5 spend pre-gate on spending routes) and
+returns 204 + `X-LLM-*` principal headers, or a problem+json 401/402/403/429
+that APISIX relays to the client. The app stays the single source of truth
+for auth; APISIX consumers/key-auth are deliberately NOT used (keys are
+dynamic, in Postgres, channel-scoped).
+
+**Trust mode:** `V1_TRUST_GATEWAY_AUTH=true` makes `/v1` trust the
+gateway-injected principal headers and skip re-auth/rate/spend, keeping only
+fine-grained channel authorization (`authorizeChannelAccess`) in controllers.
+Off (dev default) = the M1/M2 in-process middleware, unchanged. The dispatch
+happens per request in `src/api/middlewares/v1GatewayTrust.ts` — reversible
+by config alone.
+
+**Trust boundary (two layers):** (1) principal headers are honored only with
+the `X-Gateway-Secret` shared secret (`V1_GATEWAY_SHARED_SECRET`, constant-time
+compare; APISIX injects it via proxy-rewrite, which also strips spoofed
+`X-LLM-*` headers from client requests); (2) NetworkPolicies
+(`kubernetes/base/network-policies.yml`) restrict api-service ingress to
+{ingress-nginx, apisix-gateway, chat-copilot-webapi}, etcd to the gateway, and
+the APISIX Admin API to the configure Job. A direct-to-app `/v1` request with
+forged headers is rejected 401.
+
+**Declarative gateway config:** `kubernetes/base/apisix/` is the single
+source of truth (static `config.yaml` + `routes/*.json`) shared verbatim by
+the cluster (ConfigMap via kustomize `configMapGenerator`) and docker-compose
+(bind mount). The `apisix-configure` Job / compose one-shot converges etcd
+from git through the Admin API — **never hand-edit etcd**. Jobs are
+immutable: after editing routes run
+`kubectl -n rag-widget delete job apisix-configure --ignore-not-found` then
+re-apply. Secrets live in the `apisix-secret` Secret (`admin-key`,
+`gateway-secret` — see `kubernetes/apisix-secret.example.yml`); the route
+JSON's `__GATEWAY_SECRET__` placeholder is substituted at apply time. Note:
+APISIX caps route `desc` at 256 chars.
+
+**Local stack:** `docker compose up` brings up
+edge(:8080, ingress stand-in) → apisix(:9080) → api-service, plus
+apisix-etcd and the configure one-shot; trust mode defaults ON in compose
+(`V1_TRUST_GATEWAY_AUTH=false docker compose up -d api-service` to exercise
+the no-gateway path). Gateway Prometheus metrics: `:9091/apisix/prometheus/metrics`;
+the gateway's `X-Request-Id` flows through to app logs and the problem
+`instance` field.
 
 ## GCP Billing Queries
 
