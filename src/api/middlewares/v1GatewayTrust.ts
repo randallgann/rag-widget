@@ -125,6 +125,12 @@ const v1GatewayPrincipal = (req: Request, res: Response, next: NextFunction) => 
     return next(problems.unauthorized('Missing or malformed gateway principal headers.'));
   }
   req.principal = principal;
+  // The edge owns the rate limit in trust mode; keep the contract's success
+  // header by echoing the value forward-auth computed (APISIX forwards it)
+  const remaining = req.header('x-ratelimit-remaining');
+  if (remaining && /^\d+$/.test(remaining)) {
+    res.setHeader('X-RateLimit-Remaining', remaining);
+  }
   next();
 };
 

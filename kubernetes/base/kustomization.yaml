@@ -9,3 +9,21 @@ resources:
   - chat-copilot-webapi.yml
   - youtube-video-transcriptor.yml
   - redis.yml
+  - apisix-etcd.yml
+  - apisix.yml
+  - network-policies.yml
+
+# The APISIX static config + declarative route definitions (M3, B2).
+# kubernetes/base/apisix/ is the single source of truth — docker-compose
+# bind-mounts the same files. The stable name (no hash suffix) keeps the
+# immutable apisix-configure Job spec unchanged across route edits;
+# re-running it after a change is documented in apisix.yml.
+configMapGenerator:
+  - name: apisix-config
+    files:
+      - apisix/config.yaml
+      - apisix/apply-config.sh
+      - apisix/routes/v1-api.json
+
+generatorOptions:
+  disableNameSuffixHash: true

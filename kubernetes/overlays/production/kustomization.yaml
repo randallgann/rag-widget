@@ -257,6 +257,23 @@ patches:
                 key: UPLOAD_PROCESSING_SUBSCRIPTION
           - name: QDRANT_URL
             value: "http://qdrant:6333"
+          # Model id used to price /v1 query token consumption (must match a
+          # model_pricing row so the multiplier applies; openai-gpt4o = 5x).
+          # This patch replaces base's env array wholesale, so it must be
+          # repeated here or the base value is lost in the rendered output.
+          - name: V1_QUERY_MODEL_ID
+            value: "openai-gpt4o"
+          # M3: APISIX fronts /v1 in production — trust the gateway-injected
+          # principal headers (verified against the shared secret) and skip
+          # in-process re-auth. Flip to "false" to fall back to the M1/M2
+          # middleware without a rebuild.
+          - name: V1_TRUST_GATEWAY_AUTH
+            value: "true"
+          - name: V1_GATEWAY_SHARED_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: apisix-secret
+                key: gateway-secret
 
   # Update init container image pull policy
   - target:

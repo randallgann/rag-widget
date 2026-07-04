@@ -1,0 +1,42 @@
+# Static configuration for the APISIX data plane (M3, blocker B2).
+#
+# Single source of truth for BOTH deployment targets:
+#   - Kubernetes: mounted via the apisix-config ConfigMap (see
+#     kubernetes/base/kustomization.yaml configMapGenerator)
+#   - docker-compose: bind-mounted into the apisix service
+# The etcd/Redis/api-service hostnames resolve identically in both (the
+# compose services are named to match the cluster Services).
+#
+# Dynamic configuration (routes/plugins) is NOT here — it lives in
+# routes/*.json in this directory and is applied to etcd through the Admin
+# API by apply-config.sh. etcd is never hand-edited.
+
+apisix:
+  node_listen: 9080
+  enable_ipv6: false
+
+deployment:
+  role: traditional
+  role_traditional:
+    config_provider: etcd
+  etcd:
+    host:
+      - "http://apisix-etcd:2379"
+    prefix: /apisix
+    timeout: 30
+  admin:
+    # Admin API on :9180. Reachability is restricted to the apisix-configure
+    # job by NetworkPolicy (k8s) / non-published port (compose); the key is
+    # injected from the apisix-secret Secret, never committed.
+    admin_key:
+      - name: admin
+        key: ${{APISIX_ADMIN_KEY}}
+        role: admin
+    allow_admin:
+      - 0.0.0.0/0
+
+plugin_attr:
+  prometheus:
+    export_addr:
+      ip: 0.0.0.0
+      port: 9091

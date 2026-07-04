@@ -1,0 +1,82 @@
+{
+  "name": "v1-programmatic-api",
+  "desc": "The /v1 programmatic API (contract: openapi/openapi-v1.yaml). Edge enforcement per B2/B4/B5: forward-auth calls the app's /internal/v1/authenticate, which authenticates the key, checks the action scope, applies the per-key Redis rate window, and spend-gates spending routes — rejections (401/402/403/429, problem+json) are relayed to the client; on success the X-LLM-* principal headers are forwarded upstream and the app skips re-auth (V1_TRUST_GATEWAY_AUTH). The gateway secret is substituted from the apisix-secret Secret by apply-config.sh — never committed.",
+  "uris": ["/v1", "/v1/*"],
+  "methods": ["GET", "POST", "OPTIONS"],
+  "plugins": {
+    "proxy-rewrite": {
+      "headers": {
+        "set": {
+          "X-Gateway-Secret": "__GATEWAY_SECRET__"
+        },
+        "remove": [
+          "X-LLM-Key-Id",
+          "X-LLM-Public-Key-Id",
+          "X-LLM-Owner",
+          "X-LLM-Scopes",
+          "X-LLM-Channels",
+          "X-LLM-Rate-Limit",
+          "X-LLM-Budget",
+          "X-RateLimit-Remaining"
+        ]
+      }
+    },
+    "forward-auth": {
+      "uri": "http://api-service:3001/internal/v1/authenticate",
+      "request_headers": ["X-API-Key", "X-Gateway-Secret", "X-Request-Id"],
+      "upstream_headers": [
+        "X-LLM-Key-Id",
+        "X-LLM-Public-Key-Id",
+        "X-LLM-Owner",
+        "X-LLM-Scopes",
+        "X-LLM-Channels",
+        "X-LLM-Rate-Limit",
+        "X-LLM-Budget",
+        "X-RateLimit-Remaining"
+      ],
+      "client_headers": ["Content-Type", "Retry-After", "X-RateLimit-Remaining"],
+      "timeout": 5000
+    },
+    "limit-count": {
+      "count": 600,
+      "time_window": 60,
+      "key_type": "var",
+      "key": "http_x_api_key",
+      "rejected_code": 429,
+      "rejected_msg": "{\"type\":\"https://api.llmexpert.io/errors/rate-limited\",\"title\":\"Too many requests\",\"status\":429,\"detail\":\"Gateway rate-limit backstop of 600 requests per minute exceeded.\"}",
+      "policy": "redis",
+      "redis_host": "redis",
+      "redis_port": 6379,
+      "redis_timeout": 1000,
+      "allow_degradation": true,
+      "show_limit_quota_header": false
+    },
+    "cors": {
+      "allow_origins": "*",
+      "allow_methods": "GET,POST,OPTIONS",
+      "allow_headers": "X-API-Key,Content-Type,Idempotency-Key,X-Request-Id",
+      "expose_headers": "X-RateLimit-Remaining,Retry-After,X-Request-Id,X-Idempotency-Replayed",
+      "max_age": 3600
+    },
+    "request-id": {
+      "header_name": "X-Request-Id",
+      "include_in_response": true,
+      "algorithm": "uuid"
+    },
+    "prometheus": {
+      "prefer_name": true
+    }
+  },
+  "upstream": {
+    "type": "roundrobin",
+    "scheme": "http",
+    "nodes": {
+      "api-service:3001": 1
+    },
+    "timeout": {
+      "connect": 5,
+      "send": 60,
+      "read": 60
+    }
+  }
+}

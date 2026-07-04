@@ -1,0 +1,171 @@
+# apisix.yml
+# APISIX gateway data plane (M3, blocker B2) — the programmatic edge for
+# /v1 (and /mcp once the M4 shim lands). NGINX ingress routes /v1 here; the
+# route config (kubernetes/base/apisix/routes/) makes APISIX authenticate
+# the key via forward-auth against api-service, enforce action scope, rate
+# limit and the B5 spend pre-gate at the edge, then proxy to api-service
+# with trusted X-LLM-* principal headers.
+#
+# Static config comes from the apisix-config ConfigMap (generated from
+# kubernetes/base/apisix/config.yaml); dynamic config is applied to etcd by
+# the apisix-configure Job below (generated from the same directory).
+# NOTE: Jobs are immutable — after changing routes, re-apply with:
+#   kubectl -n rag-widget delete job apisix-configure --ignore-not-found
+#   kubectl apply -k kubernetes/overlays/production
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: apisix-gateway
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: apisix-gateway
+  template:
+    metadata:
+      labels:
+        app: apisix-gateway
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9091"
+        prometheus.io/path: /apisix/prometheus/metrics
+    spec:
+      containers:
+      - name: apisix
+        image: apache/apisix:3.13.0-debian
+        imagePullPolicy: IfNotPresent
+        env:
+        - name: APISIX_ADMIN_KEY
+          valueFrom:
+            secretKeyRef:
+              name: apisix-secret
+              key: admin-key
+        ports:
+        - containerPort: 9080
+          name: gateway
+        - containerPort: 9180
+          name: admin
+        - containerPort: 9091
+          name: metrics
+        resources:
+          requests:
+            cpu: 250m
+            memory: 256Mi
+          limits:
+            cpu: 1000m
+            memory: 512Mi
+        readinessProbe:
+          tcpSocket:
+            port: 9080
+          initialDelaySeconds: 10
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          tcpSocket:
+            port: 9080
+          initialDelaySeconds: 20
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 6
+        volumeMounts:
+        - name: apisix-config
+          mountPath: /usr/local/apisix/conf/config.yaml
+          subPath: config.yaml
+          readOnly: true
+      volumes:
+      - name: apisix-config
+        configMap:
+          name: apisix-config
+---
+# Gateway entrypoint — the NGINX ingress routes /v1 and /mcp here
+apiVersion: v1
+kind: Service
+metadata:
+  name: apisix-gateway-svc
+spec:
+  type: ClusterIP
+  selector:
+    app: apisix-gateway
+  ports:
+  - port: 9080
+    targetPort: 9080
+    name: gateway
+---
+# Admin API — used ONLY by the apisix-configure Job (NetworkPolicy-enforced)
+apiVersion: v1
+kind: Service
+metadata:
+  name: apisix-admin
+spec:
+  type: ClusterIP
+  selector:
+    app: apisix-gateway
+  ports:
+  - port: 9180
+    targetPort: 9180
+    name: admin
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: apisix-gateway-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: apisix-gateway
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80
+---
+# One-shot: converge etcd to the version-controlled route definitions
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: apisix-configure
+spec:
+  backoffLimit: 6
+  template:
+    metadata:
+      labels:
+        app: apisix-configure
+    spec:
+      restartPolicy: OnFailure
+      containers:
+      - name: configure
+        image: curlimages/curl:8.9.1
+        command: ["sh", "/apisix-config/apply-config.sh"]
+        env:
+        - name: APISIX_ADMIN_URL
+          value: http://apisix-admin:9180
+        - name: APISIX_ADMIN_KEY
+          valueFrom:
+            secretKeyRef:
+              name: apisix-secret
+              key: admin-key
+        - name: V1_GATEWAY_SHARED_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: apisix-secret
+              key: gateway-secret
+        volumeMounts:
+        - name: apisix-config
+          mountPath: /apisix-config
+          readOnly: true
+      volumes:
+      - name: apisix-config
+        configMap:
+          name: apisix-config

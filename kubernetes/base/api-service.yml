@@ -89,6 +89,17 @@ spec:
         # model_pricing row so the multiplier applies; openai-gpt4o = 5x)
         - name: V1_QUERY_MODEL_ID
           value: "openai-gpt4o"
+        # M3 gateway trust mode: "true" once APISIX fronts /v1 — the app then
+        # trusts X-LLM-* principal headers (with the shared secret) and skips
+        # re-auth; "false" runs the M1/M2 in-process middleware (reversible)
+        - name: V1_TRUST_GATEWAY_AUTH
+          value: "false"
+        - name: V1_GATEWAY_SHARED_SECRET
+          valueFrom:
+            secretKeyRef:
+              name: apisix-secret
+              key: gateway-secret
+              optional: true
         - name: AUTH0_DOMAIN
           valueFrom:
             secretKeyRef:

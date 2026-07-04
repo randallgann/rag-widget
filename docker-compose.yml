@@ -49,6 +49,11 @@ services:
       - STRIPE_WEBHOOK_SECRET=${STRIPE_WEBHOOK_SECRET}
       # /v1 pre-gate (B5): rate-limit windows, spend counters, idempotency store
       - REDIS_URL=redis://redis:6379
+      # M3 gateway trust: the compose stack fronts /v1 with APISIX (edge ->
+      # apisix -> api-service), so trust mode defaults ON here. Set
+      # V1_TRUST_GATEWAY_AUTH=false to exercise the M1/M2 no-gateway path.
+      - V1_TRUST_GATEWAY_AUTH=${V1_TRUST_GATEWAY_AUTH:-true}
+      - V1_GATEWAY_SHARED_SECRET=${V1_GATEWAY_SHARED_SECRET:-dev-gateway-secret-change-me}
     depends_on:
       postgres:
         condition: service_healthy
@@ -141,7 +146,62 @@ services:
     volumes:
       - redis_data:/data
 
+  # --- M3 programmatic edge (B2): edge (ingress stand-in) -> apisix -> api-service ---
+  # Service names match the Kubernetes Services so kubernetes/base/apisix/
+  # (config + routes) is shared verbatim between compose and the cluster.
+
+  # etcd — APISIX's config store (gateway config only, never hand-edited)
+  apisix-etcd:
+    image: quay.io/coreos/etcd:v3.5.21
+    command:
+      - etcd
+      - --name=apisix-etcd
+      - --data-dir=/etcd-data
+      - --listen-client-urls=http://0.0.0.0:2379
+      - --advertise-client-urls=http://apisix-etcd:2379
+    volumes:
+      - apisix_etcd_data:/etcd-data
+
+  # APISIX data plane — the programmatic edge for /v1 (and /mcp in M4)
+  apisix:
+    image: apache/apisix:3.13.0-debian
+    environment:
+      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:-dev-admin-key-change-me}
+    volumes:
+      - ./kubernetes/base/apisix/config.yaml:/usr/local/apisix/conf/config.yaml:ro
+    ports:
+      - "9080:9080"   # gateway (direct access for debugging; use edge:8080 normally)
+      - "9091:9091"   # prometheus metrics
+    depends_on:
+      - apisix-etcd
+
+  # One-shot: converge etcd to the version-controlled route definitions
+  apisix-configure:
+    image: curlimages/curl:8.9.1
+    command: ["sh", "/apisix-config/apply-config.sh"]
+    environment:
+      - APISIX_ADMIN_URL=http://apisix:9180
+      - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:-dev-admin-key-change-me}
+      - V1_GATEWAY_SHARED_SECRET=${V1_GATEWAY_SHARED_SECRET:-dev-gateway-secret-change-me}
+    volumes:
+      - ./kubernetes/base/apisix:/apisix-config:ro
+    depends_on:
+      - apisix
+    restart: "no"
+
+  # NGINX ingress stand-in: /v1 + /mcp -> apisix, everything else -> api-service
+  edge:
+    image: nginx:1.27-alpine
+    volumes:
+      - ./docker/edge/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    ports:
+      - "8080:80"
+    depends_on:
+      - apisix
+      - api-service
+
 volumes:
   postgres_data:
   qdrant_data:
   redis_data:
+  apisix_etcd_data:

@@ -89,15 +89,26 @@ spec:
                 port:
                   number: 3001
 
-          # Programmatic /v1 API (openapi/openapi-v1.yaml) — X-API-Key auth,
-          # must route to api-service (the / catch-all goes to the landing page)
+          # Programmatic edge (M3, B2): /v1 goes through the APISIX gateway,
+          # which authenticates/scope-checks/rate-limits/spend-gates at the
+          # edge (forward-auth against api-service) before proxying upstream
           - path: /v1
             pathType: Prefix
             backend:
               service:
-                name: api-service
+                name: apisix-gateway-svc
                 port:
-                  number: 3001
+                  number: 9080
+
+          # Reserved for the MCP shim (M4) — routed to the gateway now so
+          # the edge topology doesn't change when the shim lands
+          - path: /mcp
+            pathType: Prefix
+            backend:
+              service:
+                name: apisix-gateway-svc
+                port:
+                  number: 9080
 
           # Dashboard and app routes
           - path: /dashboard

@@ -1,0 +1,104 @@
+# network-policies.yml
+# Trust boundary for the M3 gateway relocation (B2). Layer 2 of 2: the app
+# only honors X-LLM-* principal headers when the request carries the
+# X-Gateway-Secret shared secret (layer 1, app-enforced); these policies
+# additionally restrict, at the network level, who can reach the pods at
+# all — so a direct-to-app /v1 call with forged headers can only originate
+# from an already-trusted workload, and even then is rejected by the secret
+# check.
+#
+# NOTE: the ingress-nginx rules match the controller namespace by the
+# automatic kubernetes.io/metadata.name label. Verify the namespace name
+# before applying in a new cluster:
+#   kubectl get pods -A -l app.kubernetes.io/name=ingress-nginx
+# Kubelet liveness/readiness probes originate from the node and are not
+# blocked by NetworkPolicy under Calico (Vultr VKE's CNI).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: api-service-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: api-service
+  policyTypes:
+    - Ingress
+  ingress:
+    # Session/dashboard /api traffic — unchanged, straight from the ingress
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 3001
+    # The APISIX gateway: /v1 proxying and /internal/v1/authenticate
+    - from:
+        - podSelector:
+            matchLabels:
+              app: apisix-gateway
+      ports:
+        - protocol: TCP
+          port: 3001
+    # chat-copilot's internal calls (X-Internal-Service, /api/internal)
+    - from:
+        - podSelector:
+            matchLabels:
+              app: chat-copilot-webapi
+      ports:
+        - protocol: TCP
+          port: 3001
+---
+# APISIX's etcd holds gateway config only the data plane may read/write
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apisix-etcd-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: apisix-etcd
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: apisix-gateway
+      ports:
+        - protocol: TCP
+          port: 2379
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: apisix-gateway-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: apisix-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    # Gateway traffic (/v1, /mcp) from the NGINX ingress
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: ingress-nginx
+      ports:
+        - protocol: TCP
+          port: 9080
+    # Admin API: ONLY the declarative apisix-configure Job
+    - from:
+        - podSelector:
+            matchLabels:
+              app: apisix-configure
+      ports:
+        - protocol: TCP
+          port: 9180
+    # Prometheus metrics from in-namespace scrapers
+    - from:
+        - podSelector: {}
+      ports:
+        - protocol: TCP
+          port: 9091
