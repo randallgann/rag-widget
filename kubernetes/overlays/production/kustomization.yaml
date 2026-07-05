@@ -29,6 +29,9 @@ images:
   - name: rag-widget-frontend
     newName: ord.vultrcr.com/ragwidgetprod/frontend
     newTag: latest
+  - name: rag-widget-mcp-shim
+    newName: ord.vultrcr.com/ragwidgetprod/mcp-shim
+    newTag: latest
   - name: rag-widget-postgres
     newName: postgres
     newTag: "13-alpine"
@@ -282,6 +285,18 @@ patches:
     patch: |-
       - op: replace
         path: /spec/template/spec/initContainers/1/imagePullPolicy
+        value: Always
+
+  # ============== MCP SHIM PATCHES ==============
+  # Base uses a local image with imagePullPolicy: Never; production pulls the
+  # built image from the Vultr registry (pull secret added by the generic
+  # Deployment patch above).
+  - target:
+      kind: Deployment
+      name: mcp-shim
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
         value: Always
 
   # ============== FRONTEND PATCHES ==============
