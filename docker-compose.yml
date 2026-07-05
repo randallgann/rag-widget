@@ -189,6 +189,24 @@ services:
       - apisix
     restart: "no"
 
+  # MCP shim (M4, B6): thin, stateless JSON-RPC->REST bridge over /v1. APISIX
+  # routes /mcp here; the shim re-calls /v1 back through the gateway
+  # (V1_BASE_URL=http://apisix:9080/v1) so M1-M3 enforcement runs on that hop.
+  # The service name matches the Kubernetes Service (mcp-shim-svc) so the APISIX
+  # route JSON (kubernetes/base/apisix/routes/mcp-shim.json) is shared verbatim.
+  mcp-shim-svc:
+    build:
+      context: ./mcp-shim
+      dockerfile: Dockerfile
+    environment:
+      - PORT=8090
+      - V1_BASE_URL=http://apisix:9080/v1
+      - V1_TIMEOUT_MS=60000
+    ports:
+      - "8090:8090"   # direct access for debugging; normally reached via edge:8080/mcp
+    depends_on:
+      - apisix
+
   # NGINX ingress stand-in: /v1 + /mcp -> apisix, everything else -> api-service
   edge:
     image: nginx:1.27-alpine
@@ -199,6 +217,7 @@ services:
     depends_on:
       - apisix
       - api-service
+      - mcp-shim-svc
 
 volumes:
   postgres_data:

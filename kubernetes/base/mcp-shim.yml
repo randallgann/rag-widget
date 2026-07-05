@@ -1,0 +1,104 @@
+# mcp-shim.yml
+# MCP shim (M4, blocker B6) — a thin, stateless JSON-RPC→REST bridge that
+# exposes the /v1 API to MCP agents. NGINX ingress routes /mcp to the APISIX
+# gateway, which routes to mcp-shim-svc here; the shim then re-calls /v1 back
+# THROUGH the gateway (V1_BASE_URL=http://apisix-gateway-svc:9080/v1) so all
+# M1–M3 enforcement (key-auth, scope, rate-limit, spend, channel-authz) runs on
+# that downstream hop exactly once. The shim holds no auth, DB, or Redis — it is
+# a plain stateless Deployment: no session affinity, HPA-friendly.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mcp-shim
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: mcp-shim
+  template:
+    metadata:
+      labels:
+        app: mcp-shim
+      annotations:
+        prometheus.io/scrape: "false"
+    spec:
+      containers:
+      - name: mcp-shim
+        image: rag-widget-mcp-shim:latest  # Local image
+        imagePullPolicy: Never
+        ports:
+        - containerPort: 8090
+          name: http
+        env:
+        - name: PORT
+          value: "8090"
+        # /v1 base URL THROUGH the gateway (not api-service directly), so the
+        # gateway's forward-auth/scope/rate-limit/spend enforcement applies.
+        - name: V1_BASE_URL
+          value: "http://apisix-gateway-svc:9080/v1"
+        - name: V1_TIMEOUT_MS
+          value: "60000"
+        resources:
+          requests:
+            cpu: 50m
+            memory: 96Mi
+          limits:
+            cpu: 300m
+            memory: 256Mi
+        readinessProbe:
+          httpGet:
+            path: /healthz
+            port: 8090
+          initialDelaySeconds: 5
+          periodSeconds: 10
+          timeoutSeconds: 3
+          failureThreshold: 3
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8090
+          initialDelaySeconds: 10
+          periodSeconds: 15
+          timeoutSeconds: 5
+          failureThreshold: 3
+---
+# Gateway entrypoint — APISIX routes /mcp here (name matches the compose
+# service and the APISIX route upstream node, so the route JSON is verbatim in
+# both targets).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mcp-shim-svc
+spec:
+  type: ClusterIP
+  selector:
+    app: mcp-shim
+  ports:
+  - port: 8090
+    targetPort: 8090
+    name: http
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: mcp-shim-hpa
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: mcp-shim
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+  - type: Resource
+    resource:
+      name: cpu
+      target:
+        type: Utilization
+        averageUtilization: 70
+  - type: Resource
+    resource:
+      name: memory
+      target:
+        type: Utilization
+        averageUtilization: 80

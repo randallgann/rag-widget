@@ -88,6 +88,15 @@ spec:
       ports:
         - protocol: TCP
           port: 9080
+    # The MCP shim re-calls /v1 back through the gateway (M4/B6): the shim is
+    # just another /v1 client, so its enforcement runs on this downstream hop.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: mcp-shim
+      ports:
+        - protocol: TCP
+          port: 9080
     # Admin API: ONLY the declarative apisix-configure Job
     - from:
         - podSelector:
@@ -102,3 +111,26 @@ spec:
       ports:
         - protocol: TCP
           port: 9091
+---
+# The MCP shim (M4/B6) is reachable ONLY from the APISIX gateway: the ingress
+# routes /mcp to apisix-gateway-svc, which proxies to mcp-shim here. Nothing
+# else needs to reach the shim, and the shim reaches out only to the gateway
+# (egress is not restricted by these policies).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: mcp-shim-ingress
+spec:
+  podSelector:
+    matchLabels:
+      app: mcp-shim
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: apisix-gateway
+      ports:
+        - protocol: TCP
+          port: 8090
