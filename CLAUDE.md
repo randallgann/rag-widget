@@ -213,6 +213,39 @@ the no-gateway path). Gateway Prometheus metrics: `:9091/apisix/prometheus/metri
 the gateway's `X-Request-Id` flows through to app logs and the problem
 `instance` field.
 
+## /v1 Programmatic API — MCP Shim (M4, B6)
+
+`mcp-shim/` is a **thin, stateless** MCP server that exposes `/v1` to AI agents.
+It maps six MCP tools 1:1 onto `/v1` endpoints (`query_channel`→`POST /v1/query`,
+`list_channels`, `list_sources`, `get_source`, `add_source`, `get_usage`) with
+input schemas derived from `openapi/openapi-v1.yaml`. It is **just another `/v1`
+client** — it holds no auth, DB, Redis, or business logic; all enforcement runs
+downstream in the `/v1` path.
+
+**Transport:** stateless Streamable HTTP (official `@modelcontextprotocol/sdk`) —
+`sessionIdGenerator: undefined`, `enableJsonResponse: true`, a fresh `McpServer`
+per request, no SSE, no session store. So it's a plain HPA-friendly Deployment
+with no affinity. `GET`/`DELETE /mcp` → `405`. Tools only (no resources/prompts/
+sampling).
+
+**Auth pass-through:** the MCP client presents its key as
+`Authorization: Bearer <key>`; the shim re-sends it to `/v1` as `X-API-Key` and
+routes **through the gateway** (`V1_BASE_URL=http://apisix-gateway-svc:9080/v1`,
+compose: `http://apisix:9080/v1`), so key-auth/scope/rate-limit/spend/channel
+authz run once on that hop. The shim never inspects the key. `/v1` problem+json
+(401/402/403/404/429/501) surfaces as MCP tool errors with status/detail intact.
+
+**Routing:** NGINX ingress `/mcp` → APISIX (`routes/mcp-shim.json`: routing +
+`request-id` + a coarse per-IP `limit-count` backstop, **no** forward-auth and
+**no** per-key rate-limit/spend — that would double-count the downstream `/v1`
+call) → `mcp-shim-svc:8090`. NetworkPolicy: the shim is reachable only from the
+gateway, and the gateway accepts the shim's `/v1` callback; api-service ingress
+is unchanged (the shim never hits the app directly).
+
+**Config/build:** `PORT` (8090), `V1_BASE_URL`, `V1_TIMEOUT_MS`. Own
+package/tsconfig/jest under `mcp-shim/`: `npm run build` / `lint` / `test`. Local:
+`docker compose up` adds `mcp-shim-svc` (reachable via `edge:8080/mcp`).
+
 ## GCP Billing Queries
 
 BigQuery billing export is configured for programmatic cost access.
