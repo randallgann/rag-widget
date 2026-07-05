@@ -1,0 +1,49 @@
+{
+  "name": "mcp-shim",
+  "desc": "/mcp MCP shim (M4/B6). Routing + correlation id + coarse per-IP backstop ONLY. No forward-auth and no per-key rate-limit/spend here: the shim re-calls /v1 through this same gateway, where key-auth/scope/rate-limit/spend run once. Managed by apply-config.sh from git.",
+  "uris": ["/mcp", "/mcp/*"],
+  "methods": ["GET", "POST", "DELETE", "OPTIONS"],
+  "plugins": {
+    "limit-count": {
+      "count": 1200,
+      "time_window": 60,
+      "key_type": "var",
+      "key": "remote_addr",
+      "rejected_code": 429,
+      "rejected_msg": "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Too many requests to the MCP shim from this address.\"},\"id\":null}",
+      "policy": "redis",
+      "redis_host": "redis",
+      "redis_port": 6379,
+      "redis_timeout": 1000,
+      "allow_degradation": true,
+      "show_limit_quota_header": false
+    },
+    "cors": {
+      "allow_origins": "*",
+      "allow_methods": "GET,POST,DELETE,OPTIONS",
+      "allow_headers": "Authorization,Content-Type,Accept,Mcp-Session-Id,MCP-Protocol-Version,X-Request-Id",
+      "expose_headers": "X-Request-Id,Mcp-Session-Id",
+      "max_age": 3600
+    },
+    "request-id": {
+      "header_name": "X-Request-Id",
+      "include_in_response": true,
+      "algorithm": "uuid"
+    },
+    "prometheus": {
+      "prefer_name": true
+    }
+  },
+  "upstream": {
+    "type": "roundrobin",
+    "scheme": "http",
+    "nodes": {
+      "mcp-shim-svc:8090": 1
+    },
+    "timeout": {
+      "connect": 5,
+      "send": 65,
+      "read": 65
+    }
+  }
+}

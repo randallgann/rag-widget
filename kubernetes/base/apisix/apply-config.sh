@@ -65,5 +65,6 @@ apply() {
 }
 
 apply "routes/v1-api" "$(route_file v1-api.json)"
+apply "routes/mcp-shim" "$(route_file mcp-shim.json)"
 
 echo "APISIX configuration applied."

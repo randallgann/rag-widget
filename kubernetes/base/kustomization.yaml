@@ -11,6 +11,7 @@ resources:
   - redis.yml
   - apisix-etcd.yml
   - apisix.yml
+  - mcp-shim.yml
   - network-policies.yml
 
 # The APISIX static config + declarative route definitions (M3, B2).
@@ -24,6 +25,7 @@ configMapGenerator:
       - apisix/config.yaml
       - apisix/apply-config.sh
       - apisix/routes/v1-api.json
+      - apisix/routes/mcp-shim.json
 
 generatorOptions:
   disableNameSuffixHash: true
