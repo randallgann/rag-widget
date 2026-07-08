@@ -114,9 +114,16 @@ spec:
         - name: TMPDIR
           value: "/tmp/transcription"
         
-        # yt-dlp configuration to avoid bot detection
-        - name: YT_DLP_CONFIG
-          value: "--cookies /var/secrets/youtube/cookies.txt --user-agent 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36' --sleep-interval 1 --max-sleep-interval 5"
+        # Residential proxy — the durable anti-bot mechanism replacing cookies.
+        # Full proxy URL (http://user:pass@host:port) lives in the youtube-proxy
+        # secret. optional:true so the pod still starts before the secret exists;
+        # when unset, the downloader falls back to the legacy cookie path.
+        - name: YTDLP_PROXY
+          valueFrom:
+            secretKeyRef:
+              name: youtube-proxy
+              key: proxy-url
+              optional: true
         
         # Database Configuration
         - name: DB_HOST
