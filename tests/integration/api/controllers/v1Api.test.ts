@@ -501,6 +501,93 @@ describe('/v1 programmatic API', () => {
   });
 
   // -------------------------------------------------------------------------
+  // Chat (streaming-only SSE, ADR-0023)
+  // -------------------------------------------------------------------------
+
+  describe('POST /v1/chat', () => {
+    const goodBody = { channel_id: 'chan-a', message: 'How should lithium batteries be stored?', stream: true };
+
+    /** Parse an SSE body into its decoded `data:` event objects. */
+    const parseSse = (text: string): Array<Record<string, unknown>> =>
+      text
+        .split('\n')
+        .filter(line => line.startsWith('data:'))
+        .map(line => JSON.parse(line.slice('data:'.length).trim()));
+
+    it('streams chunk+done SSE in the client contract shape', async () => {
+      // Drive the fake-chunk path: emit the answer as a single delta.
+      (widgetService.executeQuery as jest.Mock).mockImplementationOnce((opts: unknown) => {
+        const o = opts as { onChunk?: (c: string) => void };
+        o.onChunk?.('Lithium batteries should be stored at 50% charge.');
+        return Promise.resolve({
+          answer: 'Lithium batteries should be stored at 50% charge.',
+          sources: [],
+          usage: { promptTokens: 100, completionTokens: 50 }
+        });
+      });
+
+      const res = await request(app).post('/v1/chat').set(asKey('valid-key')).send(goodBody);
+
+      expect(res.status).toBe(200);
+      expect(res.headers['content-type']).toContain('text/event-stream');
+
+      const events = parseSse(res.text);
+      const chunks = events.filter(e => e.type === 'chunk');
+      const done = events.find(e => e.type === 'done');
+
+      expect(chunks.length).toBeGreaterThanOrEqual(1);
+      // Field is `delta`, not `content` (the client contract).
+      expect(chunks.map(c => c.delta).join('')).toBe('Lithium batteries should be stored at 50% charge.');
+      expect(done).toBeDefined();
+      expect(done).toMatchObject({
+        type: 'done',
+        session_id: 'sess-1',
+        usage: { input_tokens: 100, output_tokens: 50 }
+      });
+      // The terminal done event carries no cost_usd — that stays server-side.
+      expect((done!.usage as Record<string, unknown>).cost_usd).toBeUndefined();
+    });
+
+    it('meters through the token engine on the streaming path', async () => {
+      await request(app).post('/v1/chat').set(asKey('valid-key')).send(goodBody);
+      expect(tokenTrackingService.consumeTokensWithMultiplier).toHaveBeenCalledWith(
+        OWNER, 150, expect.any(String), 'sess-1', expect.any(String), 'key-a'
+      );
+    });
+
+    it('403s a read-only key as problem+json BEFORE any stream byte', async () => {
+      const res = await request(app).post('/v1/chat').set(asKey('read-only-key')).send(goodBody);
+      expect(res.status).toBe(403);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(res.headers['content-type']).not.toContain('text/event-stream');
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('402s an over-budget key before opening the stream', async () => {
+      const res = await request(app).post('/v1/chat').set(asKey('over-budget-key')).send(goodBody);
+      expect(res.status).toBe(402);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it("404s another user's channel as problem+json", async () => {
+      const res = await request(app).post('/v1/chat').set(asKey('valid-key'))
+        .send({ channel_id: 'chan-foreign', message: 'anything' });
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+      expect(widgetService.executeQuery).not.toHaveBeenCalled();
+    });
+
+    it('400s a missing message with a field-level error', async () => {
+      const res = await request(app).post('/v1/chat').set(asKey('valid-key'))
+        .send({ channel_id: 'chan-a' });
+      expect(res.status).toBe(400);
+      const fields = res.body.errors.map((e: { field: string }) => e.field);
+      expect(fields).toContain('message');
+    });
+  });
+
+  // -------------------------------------------------------------------------
   // Rate limiting
   // -------------------------------------------------------------------------
 

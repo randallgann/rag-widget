@@ -35,6 +35,15 @@ export interface V1QueryParams {
   channel: Channel;
   question: string;
   sessionId?: string;
+  /**
+   * When true, the answer is streamed to `onChunk` as it is produced and the
+   * same metering/shaping runs afterward. The returned V1QueryResult is
+   * identical either way — streaming only changes delivery, not the contract.
+   * Fake-chunk today (chat-copilot returns the whole answer as one chunk); the
+   * shape is forward-compatible with real token streaming (ADR-0023).
+   */
+  streaming?: boolean;
+  onChunk?: (chunk: string) => void;
 }
 
 /**
@@ -75,7 +84,8 @@ class V1QueryService {
       channel,
       question,
       sessionId: session.id,
-      streaming: false
+      streaming: params.streaming ?? false,
+      onChunk: params.onChunk
     });
 
     const inputTokens = result.usage?.promptTokens || 0;
