@@ -58,7 +58,7 @@ class V1QueryService {
 
     // Reuse the caller's session for multi-turn continuity when it is still
     // alive AND belongs to this channel; otherwise create a fresh one.
-    let session = params.sessionId ? widgetService.getCachedSession(params.sessionId) : undefined;
+    let session = params.sessionId ? await widgetService.getCachedSession(params.sessionId) : undefined;
     if (session && session.widgetId !== `v1:${channel.id}`) {
       session = undefined;
     }

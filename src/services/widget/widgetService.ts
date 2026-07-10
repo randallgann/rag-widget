@@ -576,18 +576,73 @@ class WidgetService {
   }
 
   /**
-   * Look up a cached session if present and unexpired (no DB fallback).
+   * Look up a session by id, falling back to the database when the in-memory
+   * cache misses.
+   *
+   * The in-memory `sessionStore` is process-local and lost on any api-service
+   * restart. For the /v1 programmatic surface that means resuming an older
+   * `session_id` after a restart would silently miss the cache, create a fresh
+   * chat-copilot session, and drop all model context — a coherent-looking but
+   * contextless reply rather than a loud failure (ADR-0023). The write path
+   * already persists the mapping in a `ChatSession` row (`externalSessionId`
+   * = chat-copilot `chatId`), so this read path rehydrates from it.
+   *
+   * Only `sessionOrigin: 'api'` rows are eligible here — widget/embed sessions
+   * resume through `validateSession`, which carries the real `widgetId`. For a
+   * /v1 row the persisted `widgetId` is null, so the `v1:${channelId}` sentinel
+   * the caller matches against is reconstructed from the row's `channelId`.
    */
-  getCachedSession(sessionId: string): WidgetSession | undefined {
-    const session = sessionStore.get(sessionId);
-    if (!session) {
+  async getCachedSession(sessionId: string): Promise<WidgetSession | undefined> {
+    const cached = sessionStore.get(sessionId);
+    if (cached) {
+      if (new Date() > cached.expiresAt) {
+        sessionStore.delete(sessionId);
+        return undefined;
+      }
+      return cached;
+    }
+
+    // Cache miss — rehydrate a durable /v1 session from Postgres.
+    try {
+      const dbSession = await ChatSession.findOne({
+        where: {
+          id: sessionId,
+          sessionOrigin: 'api',
+          isActive: true
+        }
+      });
+
+      // No row, or a row with no chat-copilot mapping to resume against.
+      if (!dbSession || !dbSession.externalSessionId) {
+        return undefined;
+      }
+
+      const createdAt = new Date(dbSession.createdAt);
+      if (Date.now() - createdAt.getTime() > SESSION_TIMEOUT) {
+        await dbSession.update({ isActive: false });
+        return undefined;
+      }
+
+      const session: WidgetSession = {
+        id: sessionId,
+        // Reconstruct the channel sentinel the /v1 query path verifies against;
+        // /v1 rows persist widgetId as null.
+        widgetId: `v1:${dbSession.channelId}`,
+        apiKeyId: 'restored', // Not persisted; unused on the /v1 query path.
+        chatId: dbSession.externalSessionId,
+        contextId: dbSession.contextId || '',
+        expiresAt: new Date(createdAt.getTime() + SESSION_TIMEOUT),
+        createdAt,
+        sessionOrigin: dbSession.sessionOrigin
+      };
+
+      // Re-warm the cache so subsequent turns in this process skip the DB.
+      sessionStore.set(sessionId, session);
+      return session;
+    } catch (error) {
+      logger.warn(`Failed to rehydrate /v1 session from database: ${error}`);
       return undefined;
     }
-    if (new Date() > session.expiresAt) {
-      sessionStore.delete(sessionId);
-      return undefined;
-    }
-    return session;
   }
 
   /**
