@@ -232,6 +232,20 @@ describe('M3 gateway relocation', () => {
       expect(res.status).toBe(204);
     });
 
+    it("treats POST /v1/chat as a 'query'-scoped route, not a write", async () => {
+      // A read-only key is refused for the query scope (not the write scope) —
+      // proving /v1/chat is classified as generative-read at the edge.
+      const res = await forwardAuth(asGateway('read-only-key', 'POST', '/v1/chat'));
+      expect(res.status).toBe(403);
+      expect(res.body.detail).toContain("does not have the 'query' scope");
+    });
+
+    it('spend-gates POST /v1/chat (it burns tokens)', async () => {
+      const res = await forwardAuth(asGateway('broke-key', 'POST', '/v1/chat'));
+      expect(res.status).toBe(402);
+      expect(res.body).toMatchObject({ status: 402, title: 'Spend cap exceeded' });
+    });
+
     it('spend-gates write routes, query-string intact', async () => {
       const res = await forwardAuth(asGateway('broke-key', 'POST', '/v1/channels/chan-a/sources?x=1'));
       expect(res.status).toBe(402);
