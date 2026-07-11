@@ -327,6 +327,14 @@ class WidgetService {
             }
           }
 
+          // Same fallback as the non-streaming path: ChatCopilotAgent omits
+          // tokenUsage from the immediate response and records it only on the
+          // persisted assistant message. Without this fetch, streamed turns
+          // (e.g. /v1/chat) report zero usage and never debit the wallet.
+          if (tokenUsage.promptTokens === 0 && tokenUsage.completionTokens === 0) {
+            tokenUsage = await this.fetchLatestMessageUsage(chatId, headers);
+          }
+
           return {
             answer,
             sources: data.sources || [],
