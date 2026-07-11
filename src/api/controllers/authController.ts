@@ -598,10 +598,22 @@ export const getUserProfile = async (req: Request, res: Response, next: NextFunc
     const userProfile = await auth0Service.getUserProfile(userId);
 
     if (!userProfile) {
-      logger.warn('User profile not found:', { userId: userId.substring(0, 6) + '...' });
-      return res.status(404).json({
+      // The Auth0 login succeeded but there is no local user record for this
+      // identity. This is a recoverable, user-actionable state (sign out and
+      // sign back in with a provisioned account), NOT a server fault — surface
+      // a distinct 403 + code so the frontend can prompt a re-login instead of
+      // silently failing every downstream request.
+      logger.warn('Authenticated identity has no local user (not provisioned):', {
+        userId: userId.substring(0, 8) + '...'
+      });
+      return res.status(403).json({
         status: 'error',
-        error: { message: 'User profile not found' }
+        code: 'USER_NOT_PROVISIONED',
+        error: {
+          message:
+            'Your login succeeded, but this account is not set up here. ' +
+            'Please sign out and sign in again with a provisioned account.'
+        }
       });
     }
 
