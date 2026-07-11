@@ -35,7 +35,8 @@ import { ProgrammaticApiKeyScope } from '../../../db/models/ProgrammaticApiKey';
 
 /** Coarse action scope demanded at the edge (B4 enforcement split). */
 function requiredScopeFor(method: string, path: string): ProgrammaticApiKeyScope {
-  if (method === 'POST' && path === '/v1/query') {
+  // /query and /chat are both generative READ operations (scope: query), not writes.
+  if (method === 'POST' && (path === '/v1/query' || path === '/v1/chat')) {
     return 'query';
   }
   if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
@@ -48,6 +49,7 @@ function requiredScopeFor(method: string, path: string): ProgrammaticApiKeyScope
 function isSpendingRoute(method: string, path: string): boolean {
   return method === 'POST' && (
     path === '/v1/query' ||
+    path === '/v1/chat' ||
     path === '/v1/channels' ||
     /^\/v1\/channels\/[^/]+\/sources$/.test(path)
   );
