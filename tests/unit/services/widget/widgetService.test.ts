@@ -61,6 +61,15 @@ jest.mock('../../../../src/services/kernel/kernelService', () => ({
   },
 }));
 
+jest.mock('../../../../src/db/models/ChatSession', () => ({
+  __esModule: true,
+  default: {
+    findOne: jest.fn(),
+    create: jest.fn(),
+    update: jest.fn(),
+  },
+}));
+
 // Mock global fetch
 const mockFetch = jest.fn() as jest.Mock<typeof fetch>;
 global.fetch = mockFetch;
@@ -68,6 +77,7 @@ global.fetch = mockFetch;
 // Now import after mocks
 import { widgetService } from '../../../../src/services/widget/widgetService';
 import Folder from '../../../../src/db/models/Folder';
+import ChatSession from '../../../../src/db/models/ChatSession';
 import { tokenService } from '../../../../src/services/auth/tokenService';
 
 type MockFn = jest.Mock<any>;
@@ -440,6 +450,92 @@ describe('WidgetService', () => {
 
       const isValid = await widgetService.validateSession(session.id, 'wrong-widget-id');
       expect(isValid).toBe(false);
+    });
+  });
+
+  // Durable /v1 session resume (ADR-0023): on a cold cache the mapping is
+  // rehydrated from the persisted `ChatSession` row so a resumed session_id
+  // keeps its chat-copilot context across an api-service restart instead of
+  // silently spawning a fresh, contextless session.
+  describe('getCachedSession (durable /v1 resume)', () => {
+    const findOne = ChatSession.findOne as MockFn;
+
+    it('rehydrates an api-origin session from the database on a cache miss', async () => {
+      findOne.mockResolvedValueOnce({
+        id: 'sess-restart-1',
+        channelId: 'channel-456',
+        externalSessionId: 'chat-copilot-abc',
+        contextId: 'test-folder-slug',
+        sessionOrigin: 'api',
+        createdAt: new Date(),
+        update: jest.fn(),
+      });
+
+      const session = await widgetService.getCachedSession('sess-restart-1');
+
+      expect(findOne).toHaveBeenCalledWith({
+        where: { id: 'sess-restart-1', sessionOrigin: 'api', isActive: true },
+      });
+      expect(session).toBeDefined();
+      expect(session!.chatId).toBe('chat-copilot-abc');
+      expect(session!.contextId).toBe('test-folder-slug');
+      // The channel sentinel is reconstructed from the row (v1 rows store widgetId=null).
+      expect(session!.widgetId).toBe('v1:channel-456');
+    });
+
+    it('serves a re-warmed session from cache without a second DB hit', async () => {
+      findOne.mockResolvedValueOnce({
+        id: 'sess-restart-2',
+        channelId: 'channel-456',
+        externalSessionId: 'chat-copilot-def',
+        contextId: 'test-folder-slug',
+        sessionOrigin: 'api',
+        createdAt: new Date(),
+        update: jest.fn(),
+      });
+
+      await widgetService.getCachedSession('sess-restart-2');
+      await widgetService.getCachedSession('sess-restart-2');
+
+      expect(findOne).toHaveBeenCalledTimes(1);
+    });
+
+    it('returns undefined when the persisted row has no chat-copilot mapping', async () => {
+      findOne.mockResolvedValueOnce({
+        id: 'sess-no-chat',
+        channelId: 'channel-456',
+        externalSessionId: null,
+        contextId: 'test-folder-slug',
+        sessionOrigin: 'api',
+        createdAt: new Date(),
+        update: jest.fn(),
+      });
+
+      const session = await widgetService.getCachedSession('sess-no-chat');
+      expect(session).toBeUndefined();
+    });
+
+    it('deactivates and rejects a row older than the session timeout', async () => {
+      const update = jest.fn();
+      findOne.mockResolvedValueOnce({
+        id: 'sess-stale',
+        channelId: 'channel-456',
+        externalSessionId: 'chat-copilot-old',
+        contextId: 'test-folder-slug',
+        sessionOrigin: 'api',
+        createdAt: new Date(Date.now() - 2 * 60 * 60 * 1000), // 2h ago > 1h TTL
+        update,
+      });
+
+      const session = await widgetService.getCachedSession('sess-stale');
+      expect(session).toBeUndefined();
+      expect(update).toHaveBeenCalledWith({ isActive: false });
+    });
+
+    it('returns undefined for an unknown session id', async () => {
+      findOne.mockResolvedValueOnce(null);
+      const session = await widgetService.getCachedSession('nope');
+      expect(session).toBeUndefined();
     });
   });
 });

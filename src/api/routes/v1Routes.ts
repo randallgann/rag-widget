@@ -3,6 +3,7 @@ import { requestId, problemErrorHandler, sendProblem, problems } from '../middle
 import { v1EdgeAuth, v1EdgeRateLimiter, v1EdgeSpendPreGate } from '../middlewares/v1GatewayTrust';
 import { v1Idempotency } from '../middlewares/v1Idempotency';
 import { postQuery } from '../controllers/v1/v1QueryController';
+import { postChat } from '../controllers/v1/v1ChatController';
 import {
   listChannels,
   getChannel,
@@ -36,6 +37,12 @@ router.use(v1EdgeRateLimiter);
 
 // Query
 router.post('/query', v1Idempotency, v1EdgeSpendPreGate, postQuery);
+
+// Chat (streaming-only SSE; ADR-0023). Same spend pre-gate as /query. No
+// idempotency middleware: the client sends no Idempotency-Key and a streamed
+// response is not cleanly replayable, so a stored-response replay would be a
+// no-op at best.
+router.post('/chat', v1EdgeSpendPreGate, postChat);
 
 // Channels
 router.get('/channels', listChannels);
