@@ -396,6 +396,59 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
 };
 
 /**
+ * Resolve the chat-copilot persona targeting key for a channel.
+ *
+ * Returns the (userId, contextId) pair that the /v1 (and widget) query path
+ * actually resolves persona against — contextId is the channel's folder slug
+ * or its id, identical to widgetService's session resolution. The dashboard
+ * uses this to edit the channel's persona (UserKernelConfig) under the correct
+ * key; writing against any other contextId silently fails to apply to answers.
+ *
+ * @route GET /api/channels/:channelId/persona-context
+ */
+export const getChannelPersonaContext = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+
+    const { channelId } = req.params;
+    if (!channelId) {
+      throw new AppError('Channel ID is required', 400);
+    }
+
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+
+    const channel = await Channel.findOne({
+      where: { id: channelId, userId: user.id }, // ownership-scoped
+      attributes: ['id', 'userId', 'folderId']
+    });
+    if (!channel) {
+      throw new AppError('Channel not found', 404);
+    }
+
+    // Lazy import (matches this file's userService/ChannelService pattern) so the
+    // widgetService model graph isn't pulled into every channelController consumer.
+    const { widgetService } = await import('../../services/widget/widgetService');
+    const contextId = await widgetService.resolveChannelContextId(channel);
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        contextId,
+        userId: channel.userId
+      }
+    });
+  } catch (error) {
+    logger.error('Get channel persona context error:', error);
+    next(error);
+  }
+};
+
+/**
  * Update a channel
  * @route PUT /api/channels/:id
  */

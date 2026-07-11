@@ -18,11 +18,14 @@ import { GuardrailSettings } from './components/GuardrailSettings';
 import { GuardrailAnalytics } from './components/GuardrailAnalytics';
 import { EvalTab } from './components/EvalTab';
 import WidgetApiKeys from './components/WidgetApiKeys';
+import ProgrammaticApiKeys from './components/ProgrammaticApiKeys';
+import ChannelPersonaSettings from './components/ChannelPersonaSettings';
 import {
   ArrowLeftIcon,
   BeakerIcon,
   Cog6ToothIcon as CogIcon,
   CodeBracketIcon,
+  CommandLineIcon,
   DocumentDuplicateIcon,
   ClipboardDocumentIcon,
   CheckIcon,
@@ -76,7 +79,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
-  const [activeTab, setActiveTab] = useState<'content' | 'chat' | 'history' | 'guardrails' | 'eval' | 'apiKeys' | 'settings' | 'embed'>('content');
+  const [activeTab, setActiveTab] = useState<'content' | 'chat' | 'history' | 'guardrails' | 'eval' | 'apiKeys' | 'programmatic' | 'settings' | 'embed'>('content');
   const [copiedField, setCopiedField] = useState<string | null>(null);
   const [embedCode, setEmbedCode] = useState<any>(null);
 
@@ -305,6 +308,17 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               API Keys
             </button>
             <button
+              onClick={() => setActiveTab('programmatic')}
+              className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
+                activeTab === 'programmatic'
+                  ? 'border-blue-600 text-blue-600'
+                  : 'border-transparent text-gray-500 dark:text-gray-400 hover:text-gray-700 dark:hover:text-zinc-300 hover:border-gray-300'
+              }`}
+            >
+              <CommandLineIcon className="h-4 w-4" />
+              Programmatic API
+            </button>
+            <button
               onClick={() => setActiveTab('settings')}
               className={`py-3 px-1 border-b-2 font-medium text-sm flex items-center gap-2 ${
                 activeTab === 'settings'
@@ -380,6 +394,34 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
               widgetId={widgetId!}
               authenticatedFetch={authenticatedFetch}
             />
+          )}
+
+          {activeTab === 'programmatic' && widget && (
+            <div className="space-y-6">
+              <ProgrammaticApiKeys
+                channelId={widget.channel?.id || widget.channelId}
+                channelName={widget.channel?.name}
+                authenticatedFetch={authenticatedFetch}
+              />
+
+              {/* Persona for /v1 answers. Unlike the Settings tab (which keys on
+                  the widget slug), this targets the channel's REAL /v1 key
+                  (channel.userId, resolved contextId) so edits actually govern
+                  /v1/chat answers. */}
+              {(widget.channel?.id || widget.channelId) && (
+                <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 p-6">
+                  <Heading level={3} className="mb-2">Assistant Persona</Heading>
+                  <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
+                    Defines how the assistant answers over the /v1 API for this channel.
+                  </Text>
+                  <ChannelPersonaSettings
+                    channelId={(widget.channel?.id || widget.channelId)!}
+                    authenticatedFetch={authenticatedFetch}
+                    userName={user?.email}
+                  />
+                </div>
+              )}
+            </div>
           )}
 
           {activeTab === 'settings' && (

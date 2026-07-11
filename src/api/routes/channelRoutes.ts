@@ -11,7 +11,8 @@ import {
   retryKernelCreation,
   refreshChannelVideos,
   getChannelVideos,
-  getChannelStats
+  getChannelStats,
+  getChannelPersonaContext
 } from '../controllers/channelController';
 import { processChannelVideos } from '../controllers/videoController';
 
@@ -108,5 +109,13 @@ router.get('/:channelId/videos', validateAuth0Token, requireAuth, getChannelVide
  * @access  Private
  */
 router.get('/:channelId/stats', validateAuth0Token, requireAuth, getChannelStats);
+
+/**
+ * @route   GET /api/channels/:channelId/persona-context
+ * @desc    Resolve the (userId, contextId) key the /v1 path uses so the
+ *          dashboard can edit persona under the key answers resolve against
+ * @access  Private
+ */
+router.get('/:channelId/persona-context', validateAuth0Token, requireAuth, getChannelPersonaContext);
 
 export default router;
