@@ -120,6 +120,18 @@ class WidgetService {
   }
 
   /**
+   * Public accessor for a channel's resolved chat-copilot contextId — the SAME
+   * value the /v1 (and widget) query path uses when creating a session. The
+   * dashboard needs this to target the persona (UserKernelConfig) under the key
+   * that answers are actually resolved against: (channel.userId, contextId).
+   * Editing persona against any other contextId (e.g. a widget slug) silently
+   * fails to apply, so this is the single source of truth for that key.
+   */
+  async resolveChannelContextId(channel: Channel): Promise<string> {
+    return this.getContextId(channel);
+  }
+
+  /**
    * Get authentication token for chat-copilot API
    */
   private async getAuthToken(): Promise<string> {

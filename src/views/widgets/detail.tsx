@@ -19,6 +19,7 @@ import { GuardrailAnalytics } from './components/GuardrailAnalytics';
 import { EvalTab } from './components/EvalTab';
 import WidgetApiKeys from './components/WidgetApiKeys';
 import ProgrammaticApiKeys from './components/ProgrammaticApiKeys';
+import ChannelPersonaSettings from './components/ChannelPersonaSettings';
 import {
   ArrowLeftIcon,
   BeakerIcon,
@@ -403,21 +404,23 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 authenticatedFetch={authenticatedFetch}
               />
 
-              {/* Persona for /v1 answers — same underlying store as the Settings
-                  tab's System Description, co-located here for /v1 integration. */}
-              <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 p-6">
-                <Heading level={3} className="mb-2">Assistant Persona</Heading>
-                <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
-                  Defines how the assistant answers over the /v1 API for this channel.
-                  This is the same system description as the Settings tab.
-                </Text>
-                <SystemDescriptionSettings
-                  contextId={widget.slug || widgetId!}
-                  authenticatedFetch={authenticatedFetch}
-                  userId={user?.id}
-                  userName={user?.email}
-                />
-              </div>
+              {/* Persona for /v1 answers. Unlike the Settings tab (which keys on
+                  the widget slug), this targets the channel's REAL /v1 key
+                  (channel.userId, resolved contextId) so edits actually govern
+                  /v1/chat answers. */}
+              {(widget.channel?.id || widget.channelId) && (
+                <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700 p-6">
+                  <Heading level={3} className="mb-2">Assistant Persona</Heading>
+                  <Text className="text-gray-500 dark:text-gray-400 text-sm mb-4">
+                    Defines how the assistant answers over the /v1 API for this channel.
+                  </Text>
+                  <ChannelPersonaSettings
+                    channelId={(widget.channel?.id || widget.channelId)!}
+                    authenticatedFetch={authenticatedFetch}
+                    userName={user?.email}
+                  />
+                </div>
+              )}
             </div>
           )}
 

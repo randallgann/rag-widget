@@ -442,4 +442,20 @@ describe('WidgetService', () => {
       expect(isValid).toBe(false);
     });
   });
+
+  // The persona-alignment fix: the dashboard resolves persona against this
+  // exact contextId so edits land under the key /v1/chat reads.
+  describe('resolveChannelContextId', () => {
+    it('returns the folder slug when the channel has a folder', async () => {
+      (Folder.findByPk as MockFn).mockResolvedValue(mockFolder);
+      const contextId = await widgetService.resolveChannelContextId(mockChannel as any);
+      expect(contextId).toBe('test-folder-slug');
+    });
+
+    it('falls back to the channel id when there is no folder', async () => {
+      (Folder.findByPk as MockFn).mockResolvedValue(null);
+      const contextId = await widgetService.resolveChannelContextId({ ...mockChannel, folderId: null } as any);
+      expect(contextId).toBe('channel-456');
+    });
+  });
 });
