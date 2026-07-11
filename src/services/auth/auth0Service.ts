@@ -49,7 +49,12 @@ class Auth0Service {
       // Fetch the user from the local database instead of Auth0
       const user = await userService.findUserById(userId);
       if (!user) {
-        throw new Error(`User not found: ${userId}`);
+        // Authenticated Auth0 identity with no local DB user (e.g. a session
+        // for an account that was never provisioned in this environment).
+        // Return null so the controller can surface a distinct, actionable
+        // "not provisioned" signal instead of an ambiguous 500.
+        logger.warn(`No local user for authenticated identity: ${userId}`);
+        return null;
       }
       return user;
     } catch (error) {

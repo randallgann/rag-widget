@@ -52,11 +52,14 @@ const mockExtractIdToken = jest.fn().mockResolvedValue({
 });
 const mockVerifyAccessToken = jest.fn().mockResolvedValue({ sub: 'auth0|test-user-id' });
 
+const mockGetUserProfile = jest.fn();
+
 jest.mock('../../../../src/services/auth/auth0Service', () => ({
   auth0Service: {
     exchangeCodeWithPKCE: mockExchangeCodeWithPKCE,
     extractIdToken: mockExtractIdToken,
     verifyAccessToken: mockVerifyAccessToken,
+    getUserProfile: mockGetUserProfile,
   },
 }));
 
@@ -143,7 +146,15 @@ function buildMockResponse(): Partial<Response> {
 
 // ── import controller under test ──────────────────────────────────────────────
 
-import { initiateLogin, handleCallback } from '../../../../src/api/controllers/authController';
+import { initiateLogin, handleCallback, getUserProfile } from '../../../../src/api/controllers/authController';
+
+/** Response double that captures status() + json() for assertions. */
+function buildJsonResponse(): { res: Response; status: jest.Mock; json: jest.Mock } {
+  const json = jest.fn();
+  const status = jest.fn().mockReturnValue({ json });
+  const res = { status, json } as unknown as Response;
+  return { res, status, json };
+}
 
 // ── test suite ────────────────────────────────────────────────────────────────
 
@@ -329,6 +340,42 @@ describe('authController — demoIntent session passthrough', () => {
       expect(redirectArg).toBeDefined();
       expect(redirectArg).toContain('state_token=');
       expect(redirectArg).not.toContain('demo_widget_id');
+    });
+  });
+
+  // ── getUserProfile — not-provisioned signal ──────────────────────────────────
+  describe('getUserProfile', () => {
+    const reqFor = (userId: string) =>
+      buildMockRequest({ user: { userId } } as Partial<Request>) as Request;
+    const next = jest.fn();
+
+    it('returns 403 + USER_NOT_PROVISIONED when the identity has no local user', async () => {
+      mockGetUserProfile.mockResolvedValueOnce(null);
+      const { res, status, json } = buildJsonResponse();
+
+      await getUserProfile(reqFor('auth0|69bc4e2991d6b0166732c3a9'), res, next);
+
+      expect(status).toHaveBeenCalledWith(403);
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({ status: 'error', code: 'USER_NOT_PROVISIONED' })
+      );
+      expect(next).not.toHaveBeenCalled();
+    });
+
+    it('returns 200 with the user when a local record exists', async () => {
+      mockGetUserProfile.mockResolvedValueOnce({
+        id: 'u1', auth0Id: 'google-oauth2|123', email: 'admin@example.com', role: 'admin'
+      });
+      const { res, json } = buildJsonResponse();
+
+      await getUserProfile(reqFor('google-oauth2|123'), res, next);
+
+      expect(json).toHaveBeenCalledWith(
+        expect.objectContaining({
+          status: 'success',
+          data: expect.objectContaining({ user: expect.objectContaining({ email: 'admin@example.com' }) })
+        })
+      );
     });
   });
 });

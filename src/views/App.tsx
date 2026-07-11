@@ -30,6 +30,10 @@ interface AuthState {
   user: UserProfileResponse['user'] | null;
   accessToken: string | null;
   tokenExpiresAt: number | null;
+  // Auth0 login succeeded but no local user record exists for this identity
+  // (backend returns 403 + code USER_NOT_PROVISIONED). We surface a dedicated
+  // "sign out and sign in again" gate rather than a silently-broken dashboard.
+  notProvisioned?: boolean;
 }
 
 // Function to decode JWT and extract expiration time
@@ -544,9 +548,22 @@ const App: React.FC = () => {
               }));
             } else {
               logger.error('Profile fetch returned non-OK status:', profileResponse.status);
+              // Distinguish "authenticated but no local account" (403 +
+              // USER_NOT_PROVISIONED) from a transient error, so we can gate to
+              // a re-login prompt instead of a broken dashboard.
+              let notProvisioned = false;
+              if (profileResponse.status === 403) {
+                try {
+                  const body = await profileResponse.clone().json();
+                  notProvisioned = body?.code === 'USER_NOT_PROVISIONED';
+                } catch {
+                  // ignore non-JSON body
+                }
+              }
               setAuthState(prevState => ({
                 ...prevState,
-                isLoading: false,  // Clear loading — user will see degraded state
+                isLoading: false,
+                notProvisioned,
               }));
             }
           } catch (error) {
@@ -626,13 +643,27 @@ const App: React.FC = () => {
           if (newToken) {
             logger.debug('Retrying request with new token');
             (fetchOptions.headers as Record<string, string>)['Authorization'] = `Bearer ${newToken}`;
-            
+
             // Retry the request with the new token
             return fetch(url, fetchOptions);
           }
         }
       }
-      
+
+      // Global detection: a 403 USER_NOT_PROVISIONED on ANY authenticated call
+      // means the logged-in Auth0 identity has no local account. Flip the gate
+      // so the whole app prompts a clean re-login instead of failing silently.
+      if (response.status === 403) {
+        try {
+          const peek = await response.clone().json();
+          if (peek?.code === 'USER_NOT_PROVISIONED') {
+            setAuthState(prev => (prev.notProvisioned ? prev : { ...prev, notProvisioned: true, isLoading: false }));
+          }
+        } catch {
+          // Non-JSON 403 body — not our signal; ignore.
+        }
+      }
+
       return response;
     } catch (error) {
       logger.error(`Fetch error for ${url}:`, error);
@@ -726,6 +757,24 @@ const App: React.FC = () => {
     }
   };
 
+  // Full sign-out that ALSO clears the Auth0 SSO session (redirect to the
+  // returned Auth0 /v2/logout URL). Without this, a re-login would silently
+  // re-authenticate the same identity — so a not-provisioned account could
+  // never escape the loop. Used by the not-provisioned gate.
+  const handleReauthLogout = async (): Promise<void> => {
+    clearTokenRefreshTimer();
+    latestAccessToken.current = null;
+    try {
+      const res = await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      const data = await res.json().catch(() => null);
+      const logoutUrl = data?.logoutUrl || data?.data?.logoutUrl;
+      window.location.href = logoutUrl || `${window.location.origin}/api/auth/login`;
+    } catch (err) {
+      logger.error('Re-auth logout failed:', err);
+      window.location.href = `${window.location.origin}/api/auth/login`;
+    }
+  };
+
   // Home page component
   const HomePage: React.FC = () => {
     const handleLogin = () => {
@@ -752,6 +801,34 @@ const App: React.FC = () => {
     );
   };
   
+  // Gate: the Auth0 login succeeded but there's no local account for this
+  // identity. Rather than a dashboard full of failing requests, show a clear,
+  // actionable prompt to sign out (clearing the Auth0 session) and sign back in.
+  if (authState.notProvisioned) {
+    return (
+      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950 px-4">
+        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg text-center">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/30">
+            <svg className="h-6 w-6 text-amber-600 dark:text-amber-400" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
+              <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.008M10.34 3.94l-8.4 14.55A1.5 1.5 0 003.24 21h17.52a1.5 1.5 0 001.3-2.51L13.66 3.94a1.5 1.5 0 00-2.6 0z" />
+            </svg>
+          </div>
+          <h1 className="text-xl font-semibold mb-2">Account not set up</h1>
+          <p className="text-gray-600 dark:text-zinc-400 mb-6">
+            You&rsquo;re signed in, but this account isn&rsquo;t provisioned here yet.
+            Sign out and sign back in with a set-up account (or contact your administrator).
+          </p>
+          <button
+            onClick={handleReauthLogout}
+            className="btn btn-primary w-full px-6 py-3"
+          >
+            Sign out &amp; sign in again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <Router>
       {/* Debug bar in development mode */}
