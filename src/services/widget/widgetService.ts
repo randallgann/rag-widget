@@ -841,15 +841,18 @@ class WidgetService {
 
     logger.info(`Deleting widget-centric widget: ${widgetId}`);
 
-    // 1. Delete all vectors from Qdrant (if collection exists)
-    if (widget.qdrantCollectionStatus === 'created' && widget.qdrantCollectionName) {
-      try {
-        await this.deleteWidgetVectors(widget);
-        logger.info(`Deleted vectors for widget ${widgetId}`);
-      } catch (error: any) {
-        logger.warn(`Failed to delete vectors for widget ${widgetId}:`, error.message);
-        // Continue with deletion even if vector cleanup fails
-      }
+    // 1. Delete all vectors from Qdrant.
+    //    KC-10: this is NO LONGER gated on `qdrantCollectionStatus === 'created' &&
+    //    qdrantCollectionName`. Both were skip-gates that made vector cleanup DEAD for any widget
+    //    with a null stored name — the points were simply orphaned forever. The stored column is a
+    //    CACHE, not a precondition: the resolver can always compute where the points live. Best
+    //    effort — a cleanup failure must never block the widget row delete.
+    try {
+      await this.deleteWidgetVectors(widget);
+      logger.info(`Deleted vectors for widget ${widgetId}`);
+    } catch (error: any) {
+      logger.warn(`Failed to delete vectors for widget ${widgetId}:`, error.message);
+      // Continue with deletion even if vector cleanup fails
     }
 
     // 2. Release kernel (if created)
@@ -873,24 +876,74 @@ class WidgetService {
   }
 
   /**
-   * Delete all vectors for a widget from Qdrant
+   * Delete all vectors for a widget from Qdrant.
+   *
+   * KC-10 — TWO defects are fixed here, and the second one is the interesting one.
+   *
+   * 1. THE SKIP. This method used to `return` early when `widget.qdrantCollectionName` was null,
+   *    so the resolver was never consulted and the widget's points were orphaned forever. The
+   *    stored column is a CACHE, not a precondition — the resolver always knows where the points
+   *    live, so we resolve instead of skipping.
+   *
+   * 2. THE FILTER KEY (verified read-only against a LIVE Qdrant point payload, 2026-07-11).
+   *    `kernelService.deleteVectorsByWidgetId` filters on the payload key `widget_id`. That key
+   *    DOES NOT EXIST. The payload chat-copilot writes has top-level keys ['id','payload','tags'],
+   *    where `tags` is an array of "key:value" strings:
+   *      user_id:…, channel_id:…, content_id:…, content_title:…, import_id:…, __document_id:…
+   *    There is no `widget_id` anywhere — not top-level, not in tags (0 occurrences across a
+   *    20-point scroll). So the widget_id filter matches ZERO points: it is a SILENT NO-OP, and
+   *    has been since it was written. Un-skipping (1) while keeping that filter would just have
+   *    produced a delete that runs, logs success, passes its unit test, and removes nothing.
+   *
+   *    So we delete by the key the import PROVABLY writes: `tags = content_id:{contentSource.id}`,
+   *    enumerating this widget's own ContentSource rows and reusing the proven
+   *    `deleteVectorsByContentSourceId` primitive (the same filter the content-source delete path
+   *    has always used successfully).
+   *
+   * D-07: the delete stays FILTERED and bounded to rows this widget owns, so resolving to a shared
+   * CHANNEL collection can only ever remove this widget's own points — never the channel's.
    */
   private async deleteWidgetVectors(widget: Widget): Promise<void> {
-    // NOTE (KC-10 / Phase 23): this early-return means resolver routing is DEAD for widgets
-    // with a null qdrantCollectionName — we return before the resolver is ever consulted.
-    // Deliberately NOT changed in this phase.
+    // Resolver precedence contract: channel-bound -> the CHANNEL's collection (KC-04/F-02);
+    // standalone / adopted-demo -> its STORED collection (D-07).
+    const target = await collectionNameForWidget(widget, 'default');
+
     if (!widget.qdrantCollectionName) {
+      logger.info('[knowledge-context] widget collection resolved for delete (no stored name)', {
+        widgetId: widget.id,
+        target,
+      });
+    }
+
+    const contentSources = await ContentSource.findAll({
+      where: { widgetId: widget.id },
+      attributes: ['id'],
+    });
+
+    if (contentSources.length === 0) {
+      logger.info(`No content sources for widget ${widget.id}; no vectors to delete from ${target}`);
       return;
     }
 
-    // Route the target through the resolver's precedence contract: a channel-bound widget's
-    // points live in the CHANNEL's collection (KC-04/F-02), while a standalone/adopted-demo
-    // widget keeps hitting its STORED collection (D-07). Deletion is filtered by widget_id,
-    // so pointing at a channel collection can only remove this widget's own points.
-    const target = await collectionNameForWidget(widget, 'default');
+    // Per-source best effort: one failing source must not strand the others' points.
+    const failed: string[] = [];
+    for (const contentSource of contentSources) {
+      try {
+        await kernelService.deleteVectorsByContentSourceId(target, contentSource.id);
+      } catch (error: any) {
+        failed.push(contentSource.id);
+        logger.warn(
+          `Failed to delete vectors for content source ${contentSource.id} from ${target}:`,
+          error?.message,
+        );
+      }
+    }
 
-    // Use kernel service to delete vectors filtered by widget_id
-    await kernelService.deleteVectorsByWidgetId(target, widget.id);
+    if (failed.length > 0) {
+      throw new Error(
+        `Failed to delete vectors for ${failed.length} content source(s) from ${target}: ${failed.join(', ')}`,
+      );
+    }
   }
 
   /**
