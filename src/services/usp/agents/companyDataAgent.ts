@@ -46,7 +46,7 @@ export class CompanyDataAgent {
       if (!collectionName) {
         // Try to generate collection name from widget context
         try {
-          collectionName = kernelService.getWidgetCollectionName(widget);
+          collectionName = await kernelService.getWidgetCollectionName(widget);
         } catch (error: any) {
           logger.warn(`Could not generate collection name for widget ${widget.id}: ${error.message}`);
           return {

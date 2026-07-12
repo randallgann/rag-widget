@@ -1,8 +1,13 @@
 import { config } from '../../config/environment';
 import Channel from '../../db/models/Channel';
-import Folder from '../../db/models/Folder';
 import Widget from '../../db/models/Widget';
 import { tokenService } from '../auth/tokenService';
+import {
+  resolveForChannel,
+  resolveForWidget,
+  collectionNamePrefix,
+  collectionNameForWidget,
+} from '../context/knowledgeContextResolver';
 import { createLogger } from '../../utils/logger';
 
 const logger = createLogger('KERNEL');
@@ -144,22 +149,15 @@ class KernelService {
       kernelLastUpdated: new Date()
     });
 
-    // Determine the contextId - use folder slug if available, otherwise channel ID
-    // This ensures the Qdrant collection name matches: cc-{userId}-{contextId}-default
-    let contextId = channel.id;
-    if (channel.folderId) {
-      const folder = await Folder.findByPk(channel.folderId);
-      if (folder && folder.slug) {
-        contextId = folder.slug;
-        logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channel.id}`);
-      }
-    }
+    // Resolve the knowledge context (folder slug when foldered, else channel id) — D-03.
+    const ref = await resolveForChannel(channel);
+    const contextId = ref.contextId;
 
     // Prepare request payload
     const payload: KernelCreateRequest = {
       contextId: contextId,
       contextName: channel.name, // Include the channel name for the system description
-      userId: channel.userId, // Include the channel's userId
+      userId: ref.userId, // Include the channel's userId
       completionOptions: {
         modelId: config.kernelApi?.defaultModel || 'gpt-4',
         temperature: 0.7,
@@ -167,8 +165,8 @@ class KernelService {
       enabledPlugins: ['YouTubePlugin']
     };
 
-    logger.debug(`Creating kernel with userId ${channel.userId}, contextId ${contextId}, contextName: ${channel.name}`);
-    
+    logger.debug(`Creating kernel with userId ${ref.userId}, contextId ${contextId}, contextName: ${channel.name}`);
+
     try {
       // Get auth token if not provided
       const token = authToken || await this.getAuthToken();
@@ -178,18 +176,18 @@ class KernelService {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         // Add custom headers for user identification when using pass-through authentication
-        'X-User-Id': channel.userId, // Use the channel's userId
+        'X-User-Id': ref.userId, // Use the channel's userId
         'X-User-Name': 'Channel User' // Default name
       };
-      
+
       // Only add Authorization header if token is not empty
       if (token !== '') {
         headers['Authorization'] = `Bearer ${token}`;
       } else {
         logger.debug('Making request without Authorization header - empty token');
-        logger.debug(`Using X-User-Id header: ${channel.userId}`);
+        logger.debug(`Using X-User-Id header: ${ref.userId}`);
       }
-      
+
       const response = await fetch(url, {
         method: 'POST',
         headers,
@@ -242,16 +240,9 @@ class KernelService {
         return null;
       }
 
-      // Determine the contextId - use folder slug if available, otherwise channel ID
-      // This ensures the Qdrant collection name matches: cc-{userId}-{contextId}-default
-      let contextId = channelId;
-      if (channel.folderId) {
-        const folder = await Folder.findByPk(channel.folderId);
-        if (folder && folder.slug) {
-          contextId = folder.slug;
-          logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channelId}`);
-        }
-      }
+      // Resolve the knowledge context (folder slug when foldered, else channel id) — D-03.
+      const ref = await resolveForChannel(channel);
+      const contextId = ref.contextId;
 
       const channelName = channel.name ? encodeURIComponent(channel.name) : '';
       const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${contextId}${channelName ? `&contextName=${channelName}` : ''}`;
@@ -264,23 +255,23 @@ class KernelService {
       const headers: Record<string, string> = {
         'Accept': 'application/json',
         // Add custom headers for user identification when using pass-through authentication
-        'X-User-Id': channel.userId, // Use the actual channel's userId
+        'X-User-Id': ref.userId, // Use the actual channel's userId
         'X-User-Name': 'Channel User'
       };
-      
+
       // Only add Authorization header if token is not empty
       if (token !== '') {
         headers['Authorization'] = `Bearer ${token}`;
       } else {
         logger.debug('Making request without Authorization header - empty token');
-        logger.debug(`Using X-User-Id header: ${channel.userId}`);
+        logger.debug(`Using X-User-Id header: ${ref.userId}`);
       }
-      
+
       const response = await fetch(url, {
         method: 'GET',
         headers
       });
-      
+
       if (response.status === 404) {
         logger.debug(`No kernel found for channel ${channelId}`);
         return null;
@@ -313,15 +304,9 @@ class KernelService {
         return false;
       }
 
-      // Determine the contextId - use folder slug if available, otherwise channel ID
-      let contextId = channelId;
-      if (channel.folderId) {
-        const folder = await Folder.findByPk(channel.folderId);
-        if (folder && folder.slug) {
-          contextId = folder.slug;
-          logger.debug(`Using folder slug "${folder.slug}" as contextId for releasing channel ${channelId}`);
-        }
-      }
+      // Resolve the knowledge context (folder slug when foldered, else channel id) — D-03.
+      const ref = await resolveForChannel(channel);
+      const contextId = ref.contextId;
 
       const url = `${this.apiBaseUrl}/api/kernel/release?contextId=${contextId}`;
       logger.debug(`Releasing kernel for channel ${channelId} at: ${url}`);
@@ -333,18 +318,18 @@ class KernelService {
       const headers: Record<string, string> = {
         'Accept': 'application/json',
         // Add custom headers for user identification when using pass-through authentication
-        'X-User-Id': channel.userId, // Use the actual channel's userId
+        'X-User-Id': ref.userId, // Use the actual channel's userId
         'X-User-Name': 'Channel User'
       };
-      
+
       // Only add Authorization header if token is not empty
       if (token !== '') {
         headers['Authorization'] = `Bearer ${token}`;
       } else {
         logger.debug('Making request without Authorization header - empty token');
-        logger.debug(`Using X-User-Id header: ${channel.userId}`);
+        logger.debug(`Using X-User-Id header: ${ref.userId}`);
       }
-      
+
       const response = await fetch(url, {
         method: 'DELETE',
         headers
@@ -375,18 +360,7 @@ class KernelService {
    * @returns The collection name prefix (without -default or -memory suffix)
    */
   async getCollectionNamePrefix(channel: Channel): Promise<string> {
-    // If channel has a folder/collection, use its slug for the collection name
-    if (channel.folderId) {
-      const folder = await Folder.findByPk(channel.folderId);
-      if (folder && folder.slug) {
-        logger.debug(`Using folder slug "${folder.slug}" for channel ${channel.id} collection name`);
-        return `cc-${channel.userId}-${folder.slug}`;
-      }
-    }
-
-    // Fallback to channel ID for backwards compatibility
-    logger.debug(`No folder slug found, using channel ID for collection name: ${channel.id}`);
-    return `cc-${channel.userId}-${channel.id}`;
+    return collectionNamePrefix(await resolveForChannel(channel));
   }
 
   /**
@@ -476,38 +450,35 @@ class KernelService {
   // ============================================================================
 
   /**
-   * Get the context ID for a widget (used in Qdrant collection naming)
-   * New pattern: Use widget.slug if available, otherwise widget.id
+   * Get the context ID for a widget (used in Qdrant collection naming).
+   * Resolver-owned (D-03): a CHANNEL-BOUND widget yields its CHANNEL's contextId
+   * (the F-05 fix); a standalone widget yields its slug, else its id.
    * @param widget The widget
    * @returns The context ID string
    */
-  getWidgetContextId(widget: Widget): string {
-    return widget.slug || widget.id;
+  async getWidgetContextId(widget: Widget): Promise<string> {
+    return (await resolveForWidget(widget)).contextId;
   }
 
   /**
    * Get the Qdrant collection name prefix for a widget
-   * Uses widget.slug if available, otherwise widget.id
    * @param widget The widget
    * @returns The collection name prefix (without -default or -memory suffix)
    */
-  getWidgetCollectionNamePrefix(widget: Widget): string {
-    const userId = widget.userId;
-    if (!userId) {
-      throw new Error(`Widget ${widget.id} does not have a userId set`);
-    }
-    const contextId = this.getWidgetContextId(widget);
-    logger.debug(`Using widget context "${contextId}" for widget ${widget.id} collection name`);
-    return `cc-${userId}-${contextId}`;
+  async getWidgetCollectionNamePrefix(widget: Widget): Promise<string> {
+    return collectionNamePrefix(await resolveForWidget(widget));
   }
 
   /**
-   * Get the full Qdrant collection name for a widget
+   * Get the full Qdrant collection name for a widget.
+   * READ/DELETE-facing: the stored column wins for standalone widgets (the
+   * adopted-demo shield, D-07); channel-bound widgets get the CHANNEL's
+   * collection (F-02/F-05). See the resolver's precedence contract.
    * @param widget The widget
    * @returns The full collection name (with -default suffix)
    */
-  getWidgetCollectionName(widget: Widget): string {
-    return `${this.getWidgetCollectionNamePrefix(widget)}-default`;
+  async getWidgetCollectionName(widget: Widget): Promise<string> {
+    return collectionNameForWidget(widget, 'default');
   }
 
   /**
@@ -530,14 +501,17 @@ class KernelService {
       kernelLastUpdated: new Date()
     });
 
-    // Get the context ID from widget directly (slug or id)
-    const contextId = this.getWidgetContextId(widget);
+    // Resolve the widget's knowledge context ONCE (D-03). A channel-bound widget resolves
+    // through its CHANNEL — carrying the channel's userId AND contextId, which keeps the
+    // (userId, contextId) pair chat-copilot rebuilds the collection name from coherent.
+    const ref = await resolveForWidget(widget);
+    const contextId = ref.contextId;
 
     // Prepare request payload
     const payload: KernelCreateRequest = {
       contextId: contextId,
       contextName: widget.name, // Include the widget name for the system description
-      userId: widget.userId,
+      userId: ref.userId,
       completionOptions: {
         modelId: config.kernelApi?.defaultModel || 'gpt-4',
         temperature: 0.7,
@@ -545,7 +519,7 @@ class KernelService {
       enabledPlugins: ['YouTubePlugin']
     };
 
-    logger.debug(`Creating kernel with userId ${widget.userId}, contextId ${contextId}, contextName: ${widget.name}`);
+    logger.debug(`Creating kernel with userId ${ref.userId}, contextId ${contextId}, contextName: ${widget.name}`);
 
     try {
       // Get auth token if not provided
@@ -556,7 +530,7 @@ class KernelService {
         'Content-Type': 'application/json',
         'Accept': 'application/json',
         // Add custom headers for user identification when using pass-through authentication
-        'X-User-Id': widget.userId,
+        'X-User-Id': ref.userId,
         'X-User-Name': 'Widget User'
       };
 
@@ -565,7 +539,7 @@ class KernelService {
         headers['Authorization'] = `Bearer ${token}`;
       } else {
         logger.debug('Making request without Authorization header - empty token');
-        logger.debug(`Using X-User-Id header: ${widget.userId}`);
+        logger.debug(`Using X-User-Id header: ${ref.userId}`);
       }
 
       const response = await fetch(url, {
@@ -581,14 +555,18 @@ class KernelService {
 
       const data: KernelResponse = await response.json();
 
-      // Update widget with success status and collection name
-      const collectionName = this.getWidgetCollectionName(widget);
+      // Update widget with success status and collection name.
+      // PERSIST WHAT THE CONSUMING SITES WILL USE (collectionNameForWidget), not a bare
+      // recompute: for an ADOPTED DEMO widget a recompute would overwrite the stored
+      // cc-{DEMO_ACCOUNT_ID}-… name and orphan its vectors (D-07); stored-first makes the
+      // write a no-op. For a CHANNEL-BOUND widget it writes the CHANNEL's name — F-05.
+      const resolvedCollectionName = await collectionNameForWidget(widget, 'default');
       await widget.update({
         kernelStatus: 'created',
         kernelCreatedAt: new Date(),
         kernelLastUpdated: new Date(),
         kernelError: null,
-        qdrantCollectionName: collectionName
+        qdrantCollectionName: resolvedCollectionName
       });
 
       logger.debug(`Successfully created kernel for widget ${widget.id}`);
@@ -620,7 +598,7 @@ class KernelService {
         return null;
       }
 
-      const contextId = this.getWidgetContextId(widget);
+      const contextId = await this.getWidgetContextId(widget);
       const widgetName = widget.name ? encodeURIComponent(widget.name) : '';
       const url = `${this.apiBaseUrl}/api/kernel/info?contextId=${contextId}${widgetName ? `&contextName=${widgetName}` : ''}`;
       logger.debug(`Fetching kernel info for widget ${widget.id} (${widget.name}) at: ${url}`);
@@ -678,7 +656,7 @@ class KernelService {
         return false;
       }
 
-      const contextId = this.getWidgetContextId(widget);
+      const contextId = await this.getWidgetContextId(widget);
       const url = `${this.apiBaseUrl}/api/kernel/release?contextId=${contextId}`;
       logger.debug(`Releasing kernel for widget ${widget.id} at: ${url}`);
 
@@ -896,14 +874,16 @@ class KernelService {
         return;
       }
 
-      // Get the collection name using widget context
-      const collectionName = this.getWidgetCollectionName(widget);
+      // Get the collection name via the resolver's precedence contract — the SAME string
+      // the read/delete sites will use, so the checked collection and the persisted value
+      // can never disagree (stored-first for standalone, channel's name for channel-bound).
+      const resolvedCollectionName = await this.getWidgetCollectionName(widget);
 
-      logger.debug(`Checking for Qdrant collection: ${collectionName}`);
+      logger.debug(`Checking for Qdrant collection: ${resolvedCollectionName}`);
 
       // Check if collection exists in Qdrant
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
-      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`);
+      const response = await fetch(`${qdrantUrl}/collections/${resolvedCollectionName}`);
 
       if (response.ok) {
         // Collection exists, update status if not already marked as created
@@ -913,13 +893,13 @@ class KernelService {
             qdrantCollectionCreatedAt: new Date(),
             qdrantCollectionLastUpdated: new Date(),
             qdrantCollectionError: null,
-            qdrantCollectionName: collectionName
+            qdrantCollectionName: resolvedCollectionName
           });
           logger.info(`Updated widget ${widget.id} - Qdrant collection found and status set to created`);
         }
       } else if (response.status === 404) {
         // Collection doesn't exist yet
-        logger.debug(`Qdrant collection not yet created for widget ${widget.id}: ${collectionName}`);
+        logger.debug(`Qdrant collection not yet created for widget ${widget.id}: ${resolvedCollectionName}`);
       } else {
         // Some other error
         logger.warn(`Error checking Qdrant collection for widget ${widget.id}: ${response.status} ${response.statusText}`);
