@@ -292,6 +292,19 @@ describe('TranscriptMemoryService — META-02 enrichment fields', () => {
     expect(() => new Date(body.uploadDate)).not.toThrow();
     // channelName must not be a UUID
     expect(body.channelName).not.toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
+
+    // AMENDMENT 1 (KC1_USERID_DECISION.md, Option C / rider 1): the standalone ingest branch
+    // is keyed on widget.userId, NOT the Pub/Sub message's user_id. validateWidgetAccess forces
+    // the two equal for every API-reachable ingest; this fixture diverges them deliberately
+    // (widget.userId = 'aaaaaaaa-…' vs message user_id = 'user-uuid-9999') to PIN the rule.
+    // If this assertion ever flips back to 'user-uuid-9999', the T-22-15 namespace-injection
+    // surface has been re-opened — fix the service, not this test.
+    expect(body.userId).toBe(mockWidgetData.userId);
+    expect(body.userId).not.toBe('user-uuid-9999');
+
+    // …and the contextId is still the widget slug, so the collection remains
+    // cc-{widget.userId}-my-widget-default.
+    expect(body.channelId).toBe('my-widget');
   });
 
   // ── Test 4: processDocument — channelName='Uploads', uploadDate=createdAt ──
