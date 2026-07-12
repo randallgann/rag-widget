@@ -79,6 +79,7 @@ import EvalRunResult from './db/models/EvalRunResult';
 import ProgrammaticApiKey from './db/models/ProgrammaticApiKey';
 import ApiKeyChannel from './db/models/ApiKeyChannel';
 import ProgrammaticApiKeyAudit from './db/models/ProgrammaticApiKeyAudit';
+import KnowledgeContext from './db/models/KnowledgeContext';
 import { evalRunnerService } from './services/eval/evalRunnerService';
 
 // Import routes
@@ -399,7 +400,10 @@ app.use(errorHandler);
 
 // Initialize model associations
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-const models: Record<string, any> = { User, Channel, Video, Widget, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult, ProgrammaticApiKey, ApiKeyChannel, ProgrammaticApiKeyAudit };
+// KC-16: KnowledgeContext MUST be in this record — a model absent from it never gets
+// associate() called, so its belongsTo/hasMany edges (and Channel's/Widget's
+// `knowledgeContext` association) would silently never load.
+const models: Record<string, any> = { User, Channel, Video, Widget, KnowledgeContext, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult, ProgrammaticApiKey, ApiKeyChannel, ProgrammaticApiKeyAudit };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);

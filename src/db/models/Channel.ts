@@ -19,6 +19,16 @@ export interface ChannelAttributes {
   contextId: string | null;
   /** Materialized `cc-{userId}-{contextId}-default`, derived from the stored contextId. */
   qdrantCollectionName: string | null;
+  /**
+   * FK to this channel's knowledge_contexts row (KC-16, migration 014) — the registry entry
+   * for the (userId, contextId) pair above. The resolver reads this FIRST (KC-17): it is the
+   * fast path that resolves a channel's context with ZERO folder queries.
+   *
+   * Nullable during rollout — the resolver keeps its fallback chain (FK -> stored contextId ->
+   * computation) and heals the row forward. ON DELETE SET NULL: losing the registry row must
+   * never delete the channel.
+   */
+  knowledgeContextId: string | null;
   channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
@@ -40,7 +50,7 @@ export interface ChannelAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
-  'contextId' | 'qdrantCollectionName' |
+  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -54,6 +64,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public folderId!: string | null;
   public contextId!: string | null;
   public qdrantCollectionName!: string | null;
+  public knowledgeContextId!: string | null;
   public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
@@ -92,6 +103,11 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
     Channel.hasMany(models.ChatSession, {
       foreignKey: 'channelId',
       as: 'chatSessions'
+    });
+    // KC-16: the channel's knowledge-namespace registry row.
+    Channel.belongsTo(models.KnowledgeContext, {
+      foreignKey: 'knowledgeContextId',
+      as: 'knowledgeContext'
     });
   }
 }
@@ -140,6 +156,16 @@ Channel.init(
       type: DataTypes.STRING,
       allowNull: true,
       field: 'qdrant_collection_name'
+    },
+    // KC-16 / migration 014. The resolver's FK fast path (KC-17).
+    knowledgeContextId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'knowledge_contexts',
+        key: 'id'
+      },
+      field: 'knowledge_context_id'
     },
     channelType: {
       type: DataTypes.ENUM('public', 'owned'),

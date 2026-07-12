@@ -21,6 +21,19 @@ export interface WidgetAttributes {
   name: string;
   userId: string | null;              // New: Widget can be owned directly by user
   channelId: string | null;           // Now optional - widgets can exist independently
+  /**
+   * FK to this widget's knowledge_contexts row (KC-16, migration 014).
+   *
+   * A CHANNEL-BOUND widget points at its CHANNEL's row, never one of its own (KC-15) — which
+   * is what demotes `channelId` from context RESOLUTION (KC-18): the resolver reads this FK
+   * first and never needs to ask "do I have a channel?" to know WHICH context it is in.
+   *
+   * `channelId` is NOT dead, and KC-18 does not remove it: it still keys the NAME-AUTHORITY
+   * partition in `collectionNameForWidget` (channel-bound => the channel's computed name wins;
+   * standalone => the STORED name wins — the adopted-demo shield). Those are different
+   * questions. Nullable during rollout; ON DELETE SET NULL.
+   */
+  knowledgeContextId: string | null;
   slug: string | null;                // New: URL-safe identifier for Qdrant collection naming
   description: string | null;         // New: Widget description
   config: WidgetConfig;
@@ -64,7 +77,7 @@ export interface WidgetAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'config' | 'branding' | 'showPoweredBy' |
-  'channelId' | 'userId' | 'slug' | 'description' |
+  'channelId' | 'userId' | 'slug' | 'description' | 'knowledgeContextId' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
@@ -77,6 +90,7 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   public name!: string;
   public userId!: string | null;
   public channelId!: string | null;
+  public knowledgeContextId!: string | null;
   public slug!: string | null;
   public description!: string | null;
   public config!: WidgetConfig;
@@ -158,6 +172,13 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
       foreignKey: 'widgetId',
       as: 'guardrailEvents'
     });
+
+    // KC-16: the widget's knowledge-namespace registry row. For a channel-bound widget this
+    // is the CHANNEL's row (KC-15) — it is shared, not private.
+    Widget.belongsTo(models.KnowledgeContext, {
+      foreignKey: 'knowledgeContextId',
+      as: 'knowledgeContext'
+    });
   }
 }
 
@@ -189,6 +210,16 @@ Widget.init(
         key: 'id'
       },
       field: 'channel_id'
+    },
+    // KC-16 / migration 014. The resolver's FK fast path (KC-17).
+    knowledgeContextId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'knowledge_contexts',
+        key: 'id'
+      },
+      field: 'knowledge_context_id'
     },
     slug: {
       type: DataTypes.STRING(100),
