@@ -7,6 +7,18 @@ export interface ChannelAttributes {
   description: string;
   userId: string;
   folderId: string | null;
+  /**
+   * The MATERIALIZED knowledge-context identity (D-05). Authoritative once written:
+   * the resolver reads this before recomputing from (folder.slug || channel.id), so a
+   * later folder change cannot silently re-point the channel at a different collection.
+   *
+   * Holds the RAW slug — NOT a normalized one. The cross-service wire contract carries
+   * the raw contextId (chat-copilot rebuilds the collection name itself), so normalizing
+   * this value would desynchronize it from every payload the TS path sends.
+   */
+  contextId: string | null;
+  /** Materialized `cc-{userId}-{contextId}-default`, derived from the stored contextId. */
+  qdrantCollectionName: string | null;
   channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
@@ -28,6 +40,7 @@ export interface ChannelAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
+  'contextId' | 'qdrantCollectionName' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -39,6 +52,8 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public description!: string;
   public userId!: string;
   public folderId!: string | null;
+  public contextId!: string | null;
+  public qdrantCollectionName!: string | null;
   public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
@@ -113,6 +128,18 @@ Channel.init(
         key: 'id'
       },
       field: 'folder_id'
+    },
+    // Materialized knowledge-context identity (migration 013 / D-05).
+    // RAW slug — never normalized here; only collection-NAME segments get normalized.
+    contextId: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      field: 'context_id'
+    },
+    qdrantCollectionName: {
+      type: DataTypes.STRING,
+      allowNull: true,
+      field: 'qdrant_collection_name'
     },
     channelType: {
       type: DataTypes.ENUM('public', 'owned'),
