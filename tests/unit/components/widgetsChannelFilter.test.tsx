@@ -53,7 +53,7 @@ const LEGACY_WIDGETS = [
   { ...base, id: 'w2', name: 'News Widget', channelId: 'ch2', channel: { id: 'ch2', name: 'AI News Daily' } },
 ];
 const CENTRIC_WIDGETS = [
-  { ...base, id: 'w3', name: 'Standalone Widget', channelId: null },
+  { ...base, id: 'w3', name: 'Solo Docs Widget', channelId: null },
 ];
 
 const OVERVIEW = {
@@ -65,7 +65,7 @@ const OVERVIEW = {
       { knowledgeContextId: 'kc2', contextId: 'ai-news', displayName: 'AI News Daily',
         channel: { id: 'ch2', name: 'AI News Daily', videoCount: 2, status: 'active' }, widgets: [LEGACY_WIDGETS[1]] },
     ],
-    standaloneWidgets: [{ id: 'w3', name: 'Standalone Widget', slug: null, contentSourceCount: 1 }],
+    standaloneWidgets: [{ id: 'w3', name: 'Solo Docs Widget', slug: null, contentSourceCount: 1 }],
     counts: { channels: 2, widgets: 3, standaloneWidgets: 1, videos: 5 },
   },
 };
@@ -98,7 +98,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
 
     await waitFor(() => expect(screen.getByText('Berkeley Widget')).toBeInTheDocument());
     expect(screen.getByText('News Widget')).toBeInTheDocument();
-    expect(screen.getByText('Standalone Widget')).toBeInTheDocument();
+    expect(screen.getByText('Solo Docs Widget')).toBeInTheDocument();
     expect(screen.queryByTestId('channel-filter-banner')).not.toBeInTheDocument();
   });
 
@@ -107,7 +107,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
 
     await waitFor(() => expect(screen.getByText('Berkeley Widget')).toBeInTheDocument());
     expect(screen.queryByText('News Widget')).not.toBeInTheDocument();
-    expect(screen.queryByText('Standalone Widget')).not.toBeInTheDocument();
+    expect(screen.queryByText('Solo Docs Widget')).not.toBeInTheDocument();
   });
 
   it('?channel=ch2: ONLY the ch2 widget renders (the filter follows the param, not a fixed row)', async () => {
@@ -115,7 +115,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
 
     await waitFor(() => expect(screen.getByText('News Widget')).toBeInTheDocument());
     expect(screen.queryByText('Berkeley Widget')).not.toBeInTheDocument();
-    expect(screen.queryByText('Standalone Widget')).not.toBeInTheDocument();
+    expect(screen.queryByText('Solo Docs Widget')).not.toBeInTheDocument();
   });
 
   it('?channel=ch1: shows a filter affordance naming the channel, and clearing it restores all three rows', async () => {
@@ -128,7 +128,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
 
     await waitFor(() => expect(screen.getByText('News Widget')).toBeInTheDocument());
     expect(screen.getByText('Berkeley Widget')).toBeInTheDocument();
-    expect(screen.getByText('Standalone Widget')).toBeInTheDocument();
+    expect(screen.getByText('Solo Docs Widget')).toBeInTheDocument();
     expect(screen.queryByTestId('channel-filter-banner')).not.toBeInTheDocument();
   });
 
@@ -139,7 +139,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
 
     expect(screen.queryByText('Berkeley Widget')).not.toBeInTheDocument();
     expect(screen.queryByText('News Widget')).not.toBeInTheDocument();
-    expect(screen.queryByText('Standalone Widget')).not.toBeInTheDocument();
+    expect(screen.queryByText('Solo Docs Widget')).not.toBeInTheDocument();
     // ...and it is NOT the KC-21 empty state: the two must be distinguishable.
     expect(screen.queryByTestId('channel-aware-empty-state')).not.toBeInTheDocument();
     expect(screen.queryByTestId('standalone-empty-state')).not.toBeInTheDocument();
@@ -161,7 +161,7 @@ describe('KC-22 — /widgets?create=true&channel= pre-select (ADMIN ONLY)', () =
     // create WINS: the list behind the modal is not also filtered.
     expect(screen.getByText('Berkeley Widget')).toBeInTheDocument();
     expect(screen.getByText('News Widget')).toBeInTheDocument();
-    expect(screen.getByText('Standalone Widget')).toBeInTheDocument();
+    expect(screen.getByText('Solo Docs Widget')).toBeInTheDocument();
     expect(screen.queryByTestId('channel-filter-banner')).not.toBeInTheDocument();
   });
 

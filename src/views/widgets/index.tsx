@@ -113,14 +113,29 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   // `null` = unknown (the fetch failed) — the empty state OMITS the clause rather than printing "0".
   const [indexedVideoCount, setIndexedVideoCount] = useState<number | null>(null);
 
-  // Auto-open create modal when navigated with ?create=true
+  // KC-22: the channel this list is filtered to. `null` = unfiltered.
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+
+  // The URL contract: ?create=true opens the modal; ?channel=<id> filters the list;
+  // ?create=true&channel=<id> pre-selects channel-based creation FOR ADMINS ONLY —
+  // `create` wins, and the list is NOT also filtered.
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('create') === 'true') {
-      resetForm();
+    const createParam = params.get('create') === 'true';
+    const channelParam = params.get('channel');
+
+    if (createParam) {
+      resetForm();                       // clobbers createMode + formChannelId — must run FIRST
+      if (channelParam && isAdmin) {     // THE GATE: a non-admin never enters channel-based mode
+        setCreateMode('channel-based');
+        setFormChannelId(channelParam);
+      }
       setShowCreateModal(true);
+      setChannelFilter(null);            // create wins; do not also filter the list
+    } else {
+      setChannelFilter(channelParam);    // null when the param is absent
     }
-  }, [location.search]);
+  }, [location.search, isAdmin]);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -410,6 +425,17 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       logger.error('Failed to copy', err);
     }
   };
+
+  // Filter on `channelId`, NOT on the included `channel` object (which is null for standalone rows).
+  // There is deliberately NO fallback to the unfiltered list when this comes back empty — a filter
+  // that silently shows everything is the bug, not the fix. See the "no widgets for this channel" notice.
+  const visibleWidgets = channelFilter
+    ? widgets.filter(w => w.channelId === channelFilter)
+    : widgets;
+
+  const filteredChannelName = channelFilter
+    ? channels.find(c => c.id === channelFilter)?.name || channelFilter
+    : null;
 
   if (loading) {
     return (
@@ -842,6 +868,32 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
           </div>
         )}
 
+        {/* KC-22: the ?channel= filter affordance. React escapes the name/id as a text node. */}
+        {channelFilter && (
+          <div
+            data-testid="channel-filter-banner"
+            className="mb-4 flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg"
+          >
+            <Text className="text-blue-800 dark:text-blue-300">
+              Filtered by channel: <Strong>{filteredChannelName}</Strong>
+            </Text>
+            <button
+              type="button"
+              data-testid="clear-channel-filter"
+              onClick={() => {
+                setChannelFilter(null);
+                // Keep the URL honest without a page reload.
+                if (typeof window !== 'undefined' && window.history?.replaceState) {
+                  window.history.replaceState({}, '', '/widgets');
+                }
+              }}
+              className="text-sm text-blue-700 dark:text-blue-300 hover:underline"
+            >
+              Clear filter
+            </button>
+          </div>
+        )}
+
         {/* Widgets Table */}
         <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700">
           {widgets.length === 0 && channels.length > 0 && isAdmin ? (
@@ -902,6 +954,15 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 Create Widget
               </Button>
             </div>
+          ) : visibleWidgets.length === 0 ? (
+            /* The filter matched nothing. Say so explicitly — do NOT fall back to the full list,
+               and keep this copy distinct from the KC-21 empty state above. */
+            <div className="p-8 text-center" data-testid="filter-empty-notice">
+              <Heading level={3}>No widgets for this channel</Heading>
+              <Text className="mt-2">
+                None of your widgets are connected to {filteredChannelName}. Clear the filter to see all of your widgets.
+              </Text>
+            </div>
           ) : (
             <Table>
               <TableHead>
@@ -914,7 +975,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </TableRow>
               </TableHead>
               <TableBody>
-                {widgets.map(widget => (
+                {visibleWidgets.map(widget => (
                   <TableRow key={widget.id}>
                     <TableCell>
                       <Strong>{widget.name}</Strong>
