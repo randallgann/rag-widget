@@ -12,7 +12,9 @@ import {
   resolveForWidget,
   collectionName,
   collectionNameForWidget,
+  ensureKnowledgeContext,
 } from '../context/knowledgeContextResolver';
+import sequelize from '../../config/db';
 import crypto from 'crypto';
 
 /**
@@ -779,19 +781,41 @@ class WidgetService {
       'default',
     );
 
-    const widget = await Widget.create({
-      userId,
-      name: dto.name,
-      slug,
-      description: dto.description || null,
-      config: dto.config || {},
-      branding: dto.branding || { primaryColor: '#3B82F6', position: 'bottom-right' },
-      showPoweredBy: dto.showPoweredBy !== false,
-      status: 'active',
-      kernelStatus: 'pending',
-      qdrantCollectionStatus: 'pending',
-      qdrantCollectionName: resolvedCollectionName,
-      retryCount: 0
+    // KC-17: the widget row, its knowledge_contexts registry row and the FK commit together.
+    //
+    // 🔴 If `slug` collides with an existing context of this user, `ensureKnowledgeContext`
+    // attaches to the EXISTING row — which may have `origin='channel'`. That is CORRECT: the same
+    // `(userId, contextId)` pair names the same Qdrant collection, so it is the same namespace and
+    // there can only be one row for it. The widget stays STANDALONE (channelId is null), so
+    // `collectionNameForWidget` still honors its STORED name — the shared row changes NOTHING
+    // about which collection it reads. This is precisely why name authority is keyed on
+    // `widget.channelId` and never on the row's `origin`.
+    //
+    // `qdrantCollectionName` is written from `resolvedCollectionName` above, unchanged and
+    // byte-identical to the pre-KC-3 value (D-07: no rename).
+    const widget = await sequelize.transaction(async (t) => {
+      const created = await Widget.create({
+        userId,
+        name: dto.name,
+        slug,
+        description: dto.description || null,
+        config: dto.config || {},
+        branding: dto.branding || { primaryColor: '#3B82F6', position: 'bottom-right' },
+        showPoweredBy: dto.showPoweredBy !== false,
+        status: 'active',
+        kernelStatus: 'pending',
+        qdrantCollectionStatus: 'pending',
+        qdrantCollectionName: resolvedCollectionName,
+        retryCount: 0
+      }, { transaction: t });
+
+      const kc = await ensureKnowledgeContext(
+        { userId, contextId: slug, origin: 'widget', displayName: dto.name },
+        t,
+      );
+      await created.update({ knowledgeContextId: kc.id }, { transaction: t });
+
+      return created;
     });
 
     logger.info(`Created widget-centric widget: ${widget.id} (slug: ${slug}) for user ${userId}`);

@@ -7,6 +7,12 @@ import { v1IngestionService } from '../../../services/v1/v1IngestionService';
 import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
 import { mapChannel, mapVideoSource, SOURCE_TYPES } from './mappers';
 import { logger } from '../../../config/logger';
+import {
+  computeChannelRefForCreation,
+  ensureKnowledgeContext,
+  collectionName,
+} from '../../../services/context/knowledgeContextResolver';
+import sequelize from '../../../config/db';
 
 const MAX_TITLE_LENGTH = 255;
 
@@ -77,16 +83,47 @@ export const createChannel = async (req: Request, res: Response, next: NextFunct
     requireScope(principal, 'write');
     const { title } = validateCreateChannelBody(req.body);
 
-    const channel = await Channel.create({
-      name: title,
-      userId: principal.ownerUserId,
-      status: 'active',
-      channelType: 'public',
-      config: { createdVia: 'v1', totalProcessed: 0, processingStatus: 'idle' }
+    // KC-17: the channel row, its knowledge_contexts registry row, the FK, and the key's
+    // allowlist entry all commit together — or none of them do. A /v1-created channel with a
+    // NULL FK would fail the KC-19 invariant, and an allowlist entry for a rolled-back channel
+    // would grant a key access to a row that does not exist.
+    //
+    // A /v1 channel is always folderless (no folderId), so computeChannelRefForCreation yields
+    // `contextId = channel.id` (D-04 / F-03) with ZERO folder queries. No /v1 contract change:
+    // the response body is still mapChannel(channel, 0).
+    const channel = await sequelize.transaction(async (t) => {
+      const created = await Channel.create({
+        name: title,
+        userId: principal.ownerUserId,
+        status: 'active',
+        channelType: 'public',
+        config: { createdVia: 'v1', totalProcessed: 0, processingStatus: 'idle' }
+      }, { transaction: t });
+
+      const ref = await computeChannelRefForCreation(created, t);
+      const kc = await ensureKnowledgeContext(
+        { userId: ref.userId, contextId: ref.contextId, origin: 'channel', displayName: created.name },
+        t,
+      );
+
+      await created.update({
+        contextId: ref.contextId,
+        qdrantCollectionName: collectionName(ref, 'default'),
+        knowledgeContextId: kc.id,
+      }, { transaction: t });
+
+      if (!principal.allChannels) {
+        await ApiKeyChannel.create(
+          { apiKeyId: principal.keyId, channelId: created.id },
+          { transaction: t },
+        );
+      }
+
+      return created;
     });
 
     if (!principal.allChannels) {
-      await ApiKeyChannel.create({ apiKeyId: principal.keyId, channelId: channel.id });
+      // Only after the commit — never mutate in-memory principal state a rollback could orphan.
       principal.allowedChannelIds.push(channel.id);
     }
 

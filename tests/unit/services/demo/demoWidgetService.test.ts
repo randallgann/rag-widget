@@ -34,6 +34,34 @@ jest.mock('../../../../src/db/models/Widget', () => ({
   },
 }));
 
+// ---- KC-17: the transaction + the knowledge_contexts registry ----
+// Sentinel transaction so the assertions can prove which writes joined it — and, crucially,
+// that the chat-copilot fetch and triggerTranscription did NOT (T-24-12).
+//
+// The default export must be a REAL Sequelize instance (it never connects — `new Sequelize()`
+// only builds config): the resolver's require graph pulls in Channel/Folder, whose `Model.init`
+// calls need a genuine Sequelize. Only `transaction` is stubbed.
+const MOCK_TX = { id: 'mock-tx' };
+const mockTransaction = jest.fn(async (cb: any) => cb({ id: 'mock-tx' })) as jest.Mock<any>;
+jest.mock('../../../../src/config/db', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { Sequelize } = require('sequelize');
+  const instance = new Sequelize('postgres://u:p@localhost:5432/testdb', { logging: false });
+  instance.transaction = (cb: any) => mockTransaction(cb);
+  return { __esModule: true, default: instance };
+});
+
+const mockKcBulkCreate = jest.fn() as jest.Mock<any>;
+const mockKcFindOne = jest.fn() as jest.Mock<any>;
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    bulkCreate: mockKcBulkCreate,
+    findOne: mockKcFindOne,
+    findByPk: jest.fn(),
+  },
+}));
+
 // ---- Mock ContentSource model ----
 const mockContentSourceCreate = jest.fn() as jest.Mock<any>;
 const mockContentSourceUpdate = jest.fn() as jest.Mock<any>;
@@ -139,6 +167,16 @@ describe('demoWidgetService', () => {
     jest.clearAllMocks();
     process.env.DEMO_ACCOUNT_ID = DEMO_ACCOUNT_ID;
 
+    // KC-17 defaults: the transaction runs its callback; the registry upsert resolves.
+    mockTransaction.mockImplementation(async (cb: any) => cb(MOCK_TX));
+    mockKcBulkCreate.mockResolvedValue([]);
+    mockKcFindOne.mockResolvedValue({
+      id: 'kc-demo',
+      userId: DEMO_ACCOUNT_ID,
+      contextId: WIDGET_ID,
+      origin: 'demo',
+    });
+
     // Default: chunker returns one chunk
     mockChunkText.mockReturnValue([
       { text: CAPTION_TEXT, index: 0, startPosition: 0, endPosition: CAPTION_TEXT.length, estimatedTokens: 10 },
@@ -181,7 +219,8 @@ describe('demoWidgetService', () => {
           userId: DEMO_ACCOUNT_ID,
           isDemo: true,
           status: 'active',
-        })
+        }),
+        { transaction: MOCK_TX }   // KC-17: the widget row commits with its registry linkage
       );
     });
 
@@ -210,12 +249,56 @@ describe('demoWidgetService', () => {
 
       await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
 
-      // update() is called on the widget instance to set qdrantCollectionName
+      // update() is called on the widget instance to set qdrantCollectionName.
+      // D-07: byte-identical to the pre-KC-3 name — the FK is written alongside it, not instead.
       expect(mockWidget.update).toHaveBeenCalledWith(
         expect.objectContaining({
           qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`,
-        })
+          knowledgeContextId: 'kc-demo',
+        }),
+        { transaction: MOCK_TX }
       );
+    });
+
+    it('KC-17: registers an origin=demo context row for (DEMO_ACCOUNT_ID, widget.id) inside the transaction', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      expect(mockKcBulkCreate).toHaveBeenCalledWith(
+        [expect.objectContaining({
+          userId: DEMO_ACCOUNT_ID,
+          contextId: WIDGET_ID,   // no channelId, no slug -> contextId = widget.id
+          origin: 'demo',
+        })],
+        expect.objectContaining({ ignoreDuplicates: true, transaction: MOCK_TX })
+      );
+    });
+
+    it('🔴 T-24-12: the chat-copilot import fetch happens AFTER the transaction commits, never inside it', async () => {
+      const mockWidget = makeMockWidget();
+      mockWidgetCreate.mockResolvedValue(mockWidget);
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+
+      const order: string[] = [];
+      mockTransaction.mockImplementation(async (cb: any) => {
+        const result = await cb(MOCK_TX);
+        order.push('tx-committed');
+        return result;
+      });
+      mockFetch.mockImplementation(async () => {
+        order.push('fetch');
+        return {
+          ok: true,
+          json: async () => ({ collectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`, segmentsImported: 1 }),
+        };
+      });
+
+      await createDemoWidget(YOUTUBE_URL, CAPTION_TEXT);
+
+      expect(order).toEqual(['tx-committed', 'fetch']);
     });
 
     it('NEVER calls triggerTranscription (cost-ceiling invariant T-17-Cost)', async () => {
@@ -337,6 +420,89 @@ describe('demoWidgetService', () => {
       expect(mockTriggerTranscription).toHaveBeenCalledWith(
         YOUTUBE_URL,
         expect.objectContaining({ modelType: 'openai' })
+      );
+    });
+
+    // ---- KC-17 / T-24-23: the FK re-point ----
+
+    it('🔴 T-24-23: re-points the knowledge-context FK to (newUserId, widgetId) with origin=widget', async () => {
+      // If adoption left the FK at (DEMO_ACCOUNT_ID, widgetId), post-KC-17 resolveForWidget —
+      // which reads the FK FIRST — would return DEMO_ACCOUNT_ID as the owner where PRE-PHASE it
+      // returned the ADOPTING user. (userId, contextId) is the D-01 cross-service wire unit and
+      // triggerTranscription fires immediately, so the wrong pair would be consumed on the very
+      // next ingest. This is also the exact pair migration 014 backfills.
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+      mockKcFindOne.mockResolvedValue({
+        id: 'kc-adopted',
+        userId: NEW_USER_ID,
+        contextId: WIDGET_ID,
+        origin: 'widget',
+      });
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      // origin is 'widget', NOT 'demo' — the widget is no longer a demo. Matches 014's
+      // `CASE WHEN bool_or(w.is_demo) THEN 'demo' ELSE 'widget' END` for the same row.
+      expect(mockKcBulkCreate).toHaveBeenCalledWith(
+        [expect.objectContaining({
+          userId: NEW_USER_ID,
+          contextId: WIDGET_ID,
+          origin: 'widget',
+        })],
+        expect.objectContaining({ ignoreDuplicates: true, transaction: MOCK_TX })
+      );
+      expect(mockWidgetUpdate).toHaveBeenCalledWith(
+        { knowledgeContextId: 'kc-adopted' },
+        expect.objectContaining({ where: { id: WIDGET_ID }, transaction: MOCK_TX })
+      );
+    });
+
+    it('☢️ THE SHIELD: adoption NEVER writes qdrantCollectionName — the registry moves, the data does not', async () => {
+      // The vectors stay in cc-{DEMO_ACCOUNT_ID}-{id}-default. The stored column is the ONLY
+      // record of that, and collectionNameForWidget still returns it because the widget is
+      // STANDALONE. Rewriting it here would point every read at an empty collection (D-07).
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      expect(mockWidgetUpdate).toHaveBeenCalled();
+      for (const call of mockWidgetUpdate.mock.calls) {
+        expect(Object.prototype.hasOwnProperty.call(call[0], 'qdrantCollectionName')).toBe(false);
+      }
+    });
+
+    it('T-24-12: the re-key + FK writes are transactional, and triggerTranscription runs AFTER the commit', async () => {
+      mockContentSourceFindOne.mockResolvedValue(
+        makeMockContentSource({ metadata: { youtubeVideoId: 'abc123', youtubeUrl: YOUTUBE_URL } })
+      );
+
+      const order: string[] = [];
+      mockTransaction.mockImplementation(async (cb: any) => {
+        const result = await cb(MOCK_TX);
+        order.push('tx-committed');
+        return result;
+      });
+      mockTriggerTranscription.mockImplementation(async () => {
+        order.push('triggerTranscription');
+      });
+
+      await adoptDemoContent(WIDGET_ID, NEW_USER_ID);
+
+      // Holding a Postgres transaction open across an HTTP call is how connection pools die.
+      expect(order).toEqual(['tx-committed', 'triggerTranscription']);
+
+      // Both re-keys joined the transaction.
+      expect(mockWidgetUpdate).toHaveBeenCalledWith(
+        expect.objectContaining({ userId: NEW_USER_ID, isDemo: false, expiresAt: null }),
+        expect.objectContaining({ where: { id: WIDGET_ID }, transaction: MOCK_TX })
+      );
+      expect(mockContentSourceUpdate).toHaveBeenCalledWith(
+        { userId: NEW_USER_ID },
+        expect.objectContaining({ where: { widgetId: WIDGET_ID }, transaction: MOCK_TX })
       );
     });
 

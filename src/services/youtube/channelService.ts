@@ -15,7 +15,13 @@ import {
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
 import { kernelService } from '../kernel/kernelService';
-import { resolveForChannel, collectionName } from '../context/knowledgeContextResolver';
+import {
+  resolveForChannel,
+  collectionName,
+  computeChannelRefForCreation,
+  ensureKnowledgeContext,
+} from '../context/knowledgeContextResolver';
+import sequelize from '../../config/db';
 import { config } from '../../config/environment';
 // Op operator not currently used
 import { AppError } from '../../api/middlewares/errorHandler';
@@ -63,55 +69,64 @@ export class ChannelService {
       logger.info(`[DEBUG] Folder/Collection ID: ${folderId || 'none'}`);
       logger.info(`[DEBUG] Channel Type: ${channelType}`);
 
-      // Create the channel in the database
-      const channel = await Channel.create({
-        name: channelDetails.name,
-        description: channelDetails.description,
-        userId: userId,
-        folderId: folderId || null,
-        channelType: channelType,
-        config: {
-          youtubeChannelId: channelDetails.id,
-          thumbnailUrl: channelDetails.thumbnailUrl,
-          subscriberCount: channelDetails.subscriberCount,
-          viewCount: channelDetails.viewCount,
-          videoCount: channelDetails.videoCount,
-          totalProcessed: 0,
-          processingStatus: 'idle'
-        },
-        status: 'active',
-      });
-
-      logger.info(`[DEBUG] Channel record created with DB ID: ${channel.id}`);
-
-      // KC-08: MATERIALIZE the knowledge-context identity at insert (D-05).
+      // KC-08 + KC-17: MATERIALIZE the knowledge-context identity AT INSERT, in ONE transaction.
       //
       // The folder row (and its slug) already exists at this point — folder auto-creation
       // precedes this call (channelController generates the unique slug before invoking
       // createChannelWithMetadata) — so the contextId is resolvable right here.
       //
-      // We deliberately do NOT write the columns ourselves: `Channel.create` returns a FULL
-      // instance (every attribute present in dataValues, contextId = null), so the resolver's
-      // loaded-and-null branch computes the D-04 answer and persists BOTH columns itself. One
-      // owner of the naming rules (D-03), one write path.
-      //   Dependency note: if `Channel.create` ever returned a PROJECTED instance, the resolver's
-      //   presence gate would (correctly) skip the write and the lazy persist-back would heal the
-      //   row on its first resolve. Never bypass the gate to "fix" that.
-      try {
-        const ref = await resolveForChannel(channel);
+      // 🔴 WHY THIS IS NO LONGER THE LAZY PERSIST-BACK: KC-08 used to create the channel and let
+      // `resolveForChannel`'s loaded-and-null branch write both identity columns itself. That
+      // trick CANNOT SURVIVE A TRANSACTION — the resolver's `update()` would run outside it, so a
+      // rollback would leave a channel with no context row (or a context row with no channel).
+      // The registry row, the FK and the identity columns must commit together with the channel
+      // or not at all. The resolver's lazy persist-back is now purely the HEAL path (for rows
+      // 014 could not reach), never the creation path.
+      //
+      // 🔴 NETWORK I/O STAYS OUT. The YouTube API calls below run AFTER this commits — holding a
+      // Postgres transaction open across an HTTP call is how connection pools die.
+      const channel = await sequelize.transaction(async (t) => {
+        const created = await Channel.create({
+          name: channelDetails.name,
+          description: channelDetails.description,
+          userId: userId,
+          folderId: folderId || null,
+          channelType: channelType,
+          config: {
+            youtubeChannelId: channelDetails.id,
+            thumbnailUrl: channelDetails.thumbnailUrl,
+            subscriberCount: channelDetails.subscriberCount,
+            viewCount: channelDetails.viewCount,
+            videoCount: channelDetails.videoCount,
+            totalProcessed: 0,
+            processingStatus: 'idle'
+          },
+          status: 'active',
+        }, { transaction: t });
+
+        const ref = await computeChannelRefForCreation(created, t); // folder slug || channel.id (D-04)
+        const kc = await ensureKnowledgeContext(
+          { userId: ref.userId, contextId: ref.contextId, origin: 'channel', displayName: created.name },
+          t,
+        );
+
+        await created.update({
+          contextId: ref.contextId,
+          qdrantCollectionName: collectionName(ref, 'default'),
+          knowledgeContextId: kc.id,
+        }, { transaction: t });
+
         logger.info('[knowledge-context] channel identity materialized at creation', {
-          channelId: channel.id,
+          channelId: created.id,
           contextId: ref.contextId,
           source: ref.source,
+          knowledgeContextId: kc.id,
         });
-      } catch (error) {
-        // Non-fatal: a channel with a NULL context_id is not corrupt — the resolver's lazy
-        // persist-back heals it on the first read. Never fail channel creation for this.
-        logger.warn('[knowledge-context] failed to write channel identity at creation', {
-          channelId: channel.id,
-          error,
-        });
-      }
+
+        return created;
+      });
+
+      logger.info(`[DEBUG] Channel record created with DB ID: ${channel.id}`);
 
       // Fetch all videos for the channel
       logger.info(`[DEBUG] Calling fetchAllVideoIdsForChannel for YouTube channel: ${channelDetails.id}`);
