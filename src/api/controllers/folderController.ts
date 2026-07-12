@@ -7,6 +7,7 @@ import Upload from '../../db/models/Upload';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { validateCollectionName, generateUniqueSlug } from '../../utils/slugify';
+import { refForFolder, collectionName } from '../../services/context/knowledgeContextResolver';
 import sequelize from '../../config/db';
 
 /**
@@ -300,27 +301,28 @@ export const updateFolder = async (req: Request, res: Response, next: NextFuncti
 async function cleanupQdrantCollectionForFolder(userId: string, folderSlug: string): Promise<void> {
   const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
 
-  // Collection name pattern: cc-{userId}-{folderSlug}-{type}
+  // KC-02: the resolver owns the naming rules (D-03). A folder's context is its slug.
+  const ref = refForFolder(userId, folderSlug);
   const collections = [
-    `cc-${userId}-${folderSlug}-default`,  // Transcript/document embeddings
-    `cc-${userId}-${folderSlug}-memory`    // Chat message memory
+    collectionName(ref, 'default'),  // Transcript/document embeddings
+    collectionName(ref, 'memory')    // Chat message memory
   ];
 
-  for (const collectionName of collections) {
+  for (const name of collections) {
     try {
-      const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
+      const response = await fetch(`${qdrantUrl}/collections/${name}`, {
         method: 'DELETE',
       });
 
       if (response.ok) {
-        logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
+        logger.info(`Successfully deleted Qdrant collection: ${name}`);
       } else if (response.status === 404) {
-        logger.debug(`Qdrant collection not found (already deleted or never created): ${collectionName}`);
+        logger.debug(`Qdrant collection not found (already deleted or never created): ${name}`);
       } else {
-        logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
+        logger.warn(`Failed to delete Qdrant collection ${name}: ${response.status} ${response.statusText}`);
       }
     } catch (collectionError) {
-      logger.error(`Error deleting Qdrant collection ${collectionName}`, collectionError);
+      logger.error(`Error deleting Qdrant collection ${name}`, collectionError);
       // Continue with next collection even if one fails
     }
   }

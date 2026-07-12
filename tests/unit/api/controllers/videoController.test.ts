@@ -102,6 +102,12 @@ describe('videoController - resetVideoProcessing', () => {
     folderId: null
   };
 
+  // KC-02: videoController now resolves the collection through knowledgeContextResolver
+  // instead of kernelService.getCollectionNamePrefix. The models are mocked and the REAL
+  // resolver runs, so this pins the actual D-04 rule: a folder-less channel (folderId: null)
+  // falls back to the raw channel id as its contextId (the F-03 legacy branch).
+  const EXPECTED_COLLECTION = `cc-${USER_ID}-${CHANNEL_ID}-default`;
+
   const makeVideo = (processingStatus: string) => ({
     id: VIDEO_ID,
     channelId: CHANNEL_ID,
@@ -133,9 +139,6 @@ describe('videoController - resetVideoProcessing', () => {
     // Default: user found
     mockGetUserByAuth0Id.mockResolvedValue({ id: USER_ID });
 
-    // Default: collection prefix for the channel
-    mockGetCollectionNamePrefix.mockResolvedValue('cc-user-db-id-9999-my-slug');
-
     // Default: deleteVectorsByVideoId succeeds
     mockDeleteVectorsByVideoId.mockResolvedValue(undefined);
 
@@ -153,12 +156,12 @@ describe('videoController - resetVideoProcessing', () => {
       // Should have looked up the channel for collection name resolution
       expect(mockChannelFindByPk).toHaveBeenCalledWith(CHANNEL_ID);
 
-      // Should have computed the collection name prefix
-      expect(mockGetCollectionNamePrefix).toHaveBeenCalledWith(mockChannel);
+      // KC-02: the collection name now comes from the resolver, not from kernelService
+      expect(mockGetCollectionNamePrefix).not.toHaveBeenCalled();
 
       // Should have called deleteVectorsByVideoId with the correct collection + video id
       expect(mockDeleteVectorsByVideoId).toHaveBeenCalledWith(
-        'cc-user-db-id-9999-my-slug-default',
+        EXPECTED_COLLECTION,
         VIDEO_ID
       );
 
@@ -180,7 +183,7 @@ describe('videoController - resetVideoProcessing', () => {
 
       // deleteVectorsByVideoId was still invoked
       expect(mockDeleteVectorsByVideoId).toHaveBeenCalledWith(
-        'cc-user-db-id-9999-my-slug-default',
+        EXPECTED_COLLECTION,
         VIDEO_ID
       );
 

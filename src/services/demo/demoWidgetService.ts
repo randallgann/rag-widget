@@ -15,6 +15,7 @@ import ContentSource from '../../db/models/ContentSource';
 import { chunkText } from '../processing/chunker';
 import { embeddingService } from '../guardrails/embeddingService';
 import { transcriptionTriggerService } from '../transcription/transcriptionTrigger';
+import { resolveForWidget, collectionName } from '../context/knowledgeContextResolver';
 import { AppError } from '../../api/middlewares/errorHandler';
 import { logger } from '../../config/logger';
 
@@ -51,8 +52,14 @@ export async function createDemoWidget(
     qdrantCollectionStatus: 'pending',
   });
 
+  // KC-02: the resolver owns the naming rules (D-03). This is a CREATION site — the widget
+  // has no stored name yet — so the computed ref is correct here (not collectionNameForWidget).
+  // The row above sets no channelId and no slug, so contextId = widget.id and the result is
+  // byte-identical to the previous literal: cc-{DEMO_ACCOUNT_ID}-{widget.id}-default.
+  const ref = await resolveForWidget(widget);
+
   // Set the Qdrant collection name immediately so adoption needs no rename
-  const qdrantCollectionName = `cc-${DEMO_ACCOUNT_ID}-${widget.id}-default`;
+  const qdrantCollectionName = collectionName(ref, 'default');
   await widget.update({ qdrantCollectionName });
 
   // Create a ContentSource row so adoptDemoContent can re-key it
@@ -91,8 +98,8 @@ export async function createDemoWidget(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        userId: DEMO_ACCOUNT_ID,
-        channelId: widget.id, // contextId → collection: cc-{userId}-{widgetId}-default
+        userId: ref.userId,
+        channelId: ref.contextId, // RAW contextId (= widget.id) — chat-copilot names the collection
         contentId: contentSource.id,
         contentTitle: widget.name,
         contentUrl: youtubeUrl,
