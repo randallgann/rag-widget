@@ -144,9 +144,65 @@ The migration that lands this table **records truth; it never moves data.**
   vectors readable (spec Amendment 1); the `knowledge_contexts` row is a *registry* entry, and the
   stored name remains the *read authority*.
 
+## Implementation notes (2026-07-12)
+
+What actually shipped, so this ADR is a *record* and not a plan.
+
+**Migration `014` and its backfill order.** One migration creates `knowledge_contexts`
+(`UNIQUE (user_id, context_id)`, `origin` as `VARCHAR(20)` + CHECK — not a Postgres enum) and adds
+the nullable `knowledge_context_id` FK to `channels` and `widgets` (`ON DELETE SET NULL`). The
+backfill runs in a fixed order and is idempotent: **channels first** (seeded FROM the stored
+`context_id`, falling back to the folder-slug/channel-id rule), **then channel-bound widgets**
+(linked to their CHANNEL's row — KC-15, never one of their own), **then standalone/demo widgets**.
+A widget slug that collides with one of the same user's channel `context_id`s **attaches to the
+existing row** — same pair, same namespace, one row. Validated on a throwaway Docker Postgres
+across all three orders plus a mutation self-test.
+
+**The FK-first fallback chain.** `resolveForChannel` / `resolveForWidget` read
+FK → KC-2 stored column → computation, and each fallback **persists forward** so the next read
+takes the fast path. The FK hit issues **zero `folders` queries**. The persist-back sits behind a
+**per-column, per-derivation gate**: never write a column that was not SELECTed (Gate A), and never
+write a value *derived from* a column that was not SELECTed (Gate B). A gate on one column does not
+protect the other — a `Channel` loaded WITH `knowledge_context_id` but WITHOUT `context_id` writes
+**nothing at all**, not even the FK, because an FK minted from data we never read encodes a decision
+made behind the stored column's back.
+
+**Name authority is keyed on `widget.channel_id` — explicitly NOT on `knowledge_contexts.origin`.**
+`collectionNameForWidget` uses the widget's channel-boundness to pick the winner (channel-bound →
+the channel's computed name; standalone → the STORED name). `origin` is a property of the *shared
+row*; channel-boundness is a property of the *entity*, and one row can be shared by entities of
+different kinds (the slug-collision class above). Keying authority on `origin` would hand a
+standalone widget the channel's name, discard its stored one, and orphan its vectors. KC-18 demotes
+`channel_id` from **context resolution** only; it is not dead, and it is not removed.
+
+**The adopted-demo divergence.** An adopted demo widget's context row is `(adopting user,
+widget.id)` — set by `014` for pre-existing rows and by `adoptDemoContent` for rows minted after
+this phase, so the pair **does not depend on creation era** — while its vectors stay physically in
+`cc-{DEMO_ACCOUNT_ID}-…`. The stored `qdrant_collection_name` remains the **read authority**: the
+registry records what a context is *called*, never where the data *is*. The now-unreferenced
+`(DEMO_ACCOUNT_ID, widget.id)` row is left in place, not deleted.
+
+**The accepted channel-drift asymmetry.** A channel resolves **stored-wins**; its widgets resolve
+**fk-wins**. If a channel's stored `context_id` ever disagreed with its registry row, the channel
+and its widgets would read *different* collections. This cannot arise from this phase (`014` seeds
+the registry FROM the stored column, so they agree by construction) and closing it would cost a
+`Channel.findByPk` on every widget resolution, killing the FK fast path. It is **detected, not
+ignored**: `CHANNEL_DRIFT` in the invariant checker.
+
+**The ongoing gate.** `scripts/check-knowledge-contexts.ts` (KC-19) is the post-deploy invariant
+check — **read-only by construction**, exit 1 on violations. Its `FK_USER_MISMATCH` class polices
+the stale-adoption shape (an entity whose context row belongs to another user); its
+`ADOPTED_DEMO_DIVERGENCE` class keeps the shield above *visible but benign* (INFO, never
+"repaired"). D-07 is pinned by
+`tests/unit/services/context/collectionNameRegression.test.ts` — frozen literal collection names,
+asserted in both the FK-present and FK-absent states.
+
 ## References
 
 - `../../KNOWLEDGE_CONTEXT_ROADMAP.md` §2 (D-06), §6 (Phase KC-3)
+- `src/services/context/knowledgeContextInvariants.ts` + `scripts/check-knowledge-contexts.ts` —
+  the KC-19 invariant gate (reports, never mutates)
+- `tests/unit/services/context/collectionNameRegression.test.ts` — the frozen D-07 fixture
 - `src/services/context/knowledgeContextResolver.ts` — the resolver whose rule the backfill mirrors
 - `database/migrations/014_knowledge_contexts.sql` — the migration this ADR authorizes
 - `.planning/phases/24-first-class-knowledgecontext-entity/24-PROD-DRYRUN.md` — read-only production
