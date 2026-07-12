@@ -35,7 +35,7 @@ const LAYOUT = path.join(ROOT, 'src/components/DashboardLayout.tsx');
 
 /**
  * Blank out comment lines, preserving line count so line indices still map to the real file.
- * Handles `//`, `#`, `<!-- -->`, `/* ... *​/` and JSX `{/* ... *​/}`.
+ * Handles line comments, YAML hashes, HTML comments, block comments and JSX block comments.
  * A comment mentioning `/knowledge` must never be able to satisfy a leg.
  */
 function stripComments(src: string): string {
