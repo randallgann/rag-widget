@@ -1090,3 +1090,63 @@ COMMENT ON COLUMN channels.context_id IS
     'Materialized knowledge-context identity (D-05). Stores the RAW folder slug (or the raw channel id for a folderless channel) — NOT a normalized value, because the cross-service wire contract carries the raw contextId and chat-copilot normalizes it itself. Authoritative once written: the resolver reads it before recomputing.';
 COMMENT ON COLUMN channels.qdrant_collection_name IS
     'Materialized Qdrant collection name for this channel: cc-{normalized user_id}-{normalized context_id}-default. Derived from the STORED context_id (stored-wins, D-05) so it always names the collection for the identity the row actually holds.';
+
+-- ============================================================================
+-- knowledge_contexts — the (user_id, context_id) pair as an entity (migration 014, KC-3)
+-- ============================================================================
+--
+-- One row per knowledge namespace = one Qdrant collection = one chat-copilot persona key.
+-- Decision record: docs/adr/ADR-0001-knowledge-context-entity.md (D-06).
+--
+-- These are the SAME idempotent statements as section (1) of
+-- database/migrations/014_knowledge_contexts.sql — keep the two in sync.
+--
+-- The migration's BACKFILL (its section (2)) is DELIBERATELY NOT COPIED HERE, and that
+-- is not an omission to "fix": a fresh database has no channel or widget rows to backfill.
+-- New rows get their context row created-or-attached at insert time, inside the same
+-- transaction as the entity insert (the resolver's creation paths, Plan 02).
+--
+-- The FK columns are added via ALTER because `channels` and `widgets` are created earlier
+-- in this file, and knowledge_contexts must exist before they can reference it.
+
+CREATE TABLE IF NOT EXISTS knowledge_contexts (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    context_id VARCHAR(255) NOT NULL,
+    display_name VARCHAR(255),
+    origin VARCHAR(20) NOT NULL DEFAULT 'channel'
+        CHECK (origin IN ('channel', 'widget', 'demo', 'document')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    -- UNIQUE ON THE PAIR: context_id is unique only WITHIN a user (two users can each
+    -- own a folder slugged 'claude' — they do, in production). A UNIQUE(context_id)
+    -- would be wrong and would fail on real data.
+    CONSTRAINT knowledge_contexts_user_context_unique UNIQUE (user_id, context_id)
+);
+
+-- ON DELETE SET NULL, never CASCADE: removing a registry row must not delete a channel
+-- or a widget. The resolver's fallback chain re-derives and re-attaches (KC-17).
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS knowledge_context_id UUID
+    REFERENCES knowledge_contexts(id) ON DELETE SET NULL;
+ALTER TABLE widgets  ADD COLUMN IF NOT EXISTS knowledge_context_id UUID
+    REFERENCES knowledge_contexts(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_knowledge_contexts_user_id
+    ON knowledge_contexts(user_id);
+CREATE INDEX IF NOT EXISTS idx_channels_knowledge_context_id
+    ON channels(knowledge_context_id);
+CREATE INDEX IF NOT EXISTS idx_widgets_knowledge_context_id
+    ON widgets(knowledge_context_id);
+
+COMMENT ON TABLE knowledge_contexts IS
+    'One row per knowledge namespace: the (user_id, context_id) pair that names a Qdrant collection (cc-{normalized user_id}-{normalized context_id}-{type}) and keys the chat-copilot persona. The D-01 cross-service wire unit, given an owner (D-06, ADR-0001).';
+COMMENT ON COLUMN knowledge_contexts.context_id IS
+    'The RAW context identifier — folder slug, channel id, or widget slug/id — NOT normalized. Same value as channels.context_id (KC-2): the wire contract carries the raw id and chat-copilot normalizes it itself. Unique per user, never globally.';
+COMMENT ON COLUMN knowledge_contexts.display_name IS
+    'Human label for UI surfaces (KC-4). Cosmetic only — never an input to routing or naming.';
+COMMENT ON COLUMN knowledge_contexts.origin IS
+    'PROVENANCE ONLY — how this row came to exist. NEVER a routing input and never branched on outside logging/drift detection. A standalone widget may legitimately attach to an origin=''channel'' row when its slug collides with a channel context_id of the same user; keying authority on origin would orphan that widget''s vectors. Routing authority is the (user_id, context_id) pair, and nothing else.';
+COMMENT ON COLUMN channels.knowledge_context_id IS
+    'FK to this channel''s knowledge namespace. Nullable during rollout (the resolver keeps a fallback chain, KC-17). ON DELETE SET NULL — losing the registry row must never delete the channel.';
+COMMENT ON COLUMN widgets.knowledge_context_id IS
+    'FK to this widget''s knowledge namespace. A CHANNEL-BOUND widget points at its CHANNEL''s row, never one of its own (KC-15) — which is what demotes widget.channel_id from resolution (KC-18). Nullable during rollout. ON DELETE SET NULL.';
