@@ -92,8 +92,14 @@ describe('The /knowledge routing triple (KC-23)', () => {
 
     it('passes authenticatedFetch and user to the page (the CLAUDE.md lazy-loaded auth pattern)', () => {
       const src = readStripped(APP_TSX);
-      const route = src.slice(src.indexOf('path="/knowledge"'));
-      const block = route.slice(0, route.indexOf('/>') + 2);
+      const start = src.indexOf('path="/knowledge"');
+      expect(start).toBeGreaterThan(-1);
+
+      // Slice to the NEXT <Route, so the window is exactly this Route's element and the
+      // assertion cannot be satisfied by a neighbouring route's props.
+      const nextRoute = src.indexOf('<Route', start);
+      const block = nextRoute > -1 ? src.slice(start, nextRoute) : src.slice(start);
+
       expect(block).toContain('authenticatedFetch={authenticatedFetch}');
       expect(block).toContain('user={authState.user}');
     });

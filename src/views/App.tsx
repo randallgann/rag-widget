@@ -1072,6 +1072,22 @@ const App: React.FC = () => {
                       );
                     }} />
 
+                    {/* Knowledge Overview — the ownership tree (KC-23) */}
+                    <Route exact path="/knowledge" render={(props) => {
+                      const KnowledgePage = React.lazy(() => import('./knowledge'));
+                      return (
+                        <ErrorBoundary fallbackMessage="Failed to load knowledge overview">
+                          <React.Suspense fallback={<PageLoader message="Loading knowledge overview..." />}>
+                            <KnowledgePage
+                              {...props}
+                              authenticatedFetch={authenticatedFetch}
+                              user={authState.user}
+                            />
+                          </React.Suspense>
+                        </ErrorBoundary>
+                      );
+                    }} />
+
                     {/* Widgets Management */}
                     <Route exact path="/widgets" render={(props) => {
                       const WidgetsPage = React.lazy(() => import('./widgets'));

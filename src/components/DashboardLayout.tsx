@@ -21,6 +21,7 @@ import {
   CodeBracketIcon,
   Cog6ToothIcon,
   TicketIcon,
+  RectangleStackIcon,
 } from '@heroicons/react/20/solid';
 import {
   VideoCameraIcon,
@@ -39,8 +40,12 @@ import {
 // authenticated users and surfaces. Channel management + the video-selection
 // dashboard are decoupled from widgets; the backend already allows any user.
 // Upload (/upload) and Library (/library) are Studio-only (surface: 'studio')
+// Knowledge (/knowledge) is the orientation page — the ownership tree (channels + their
+// widgets + standalone widgets). Visible to ALL users and surfaces: everyone has a knowledge
+// estate, so it is deliberately NOT adminOnly.
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
+  { href: '/knowledge', label: 'Knowledge', icon: RectangleStackIcon },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
