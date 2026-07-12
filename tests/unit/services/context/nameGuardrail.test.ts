@@ -28,9 +28,6 @@ const TEMPLATE = /cc-\$\{/;
  * not a suppression: assertion 3 below forces it to shrink.
  */
 const PENDING_CONVERSION: string[] = [
-  'services/widget/widgetService.ts',                   // -> 22-02
-  'services/kernel/kernelService.ts',                   // -> 22-02
-  'services/guardrails/intentClassifier.ts',            // -> 22-02
   'services/transcription/transcriptMemoryService.ts',  // -> 22-03
   'services/youtube/channelService.ts',                 // -> 22-03
   'api/controllers/folderController.ts',                // -> 22-03

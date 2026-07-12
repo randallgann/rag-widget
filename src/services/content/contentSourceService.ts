@@ -4,6 +4,7 @@ import Channel from '../../db/models/Channel';
 import ContentSource from '../../db/models/ContentSource';
 import { kernelService } from '../kernel/kernelService';
 import { widgetService } from '../widget/widgetService';
+import { collectionNameForWidget } from '../context/knowledgeContextResolver';
 import {
   ContentSourceType,
   ContentProcessingStatus,
@@ -282,7 +283,10 @@ class ContentSourceService {
       include: [{
         model: Widget,
         as: 'widget',
-        attributes: ['id', 'qdrantCollectionName', 'userId']
+        // `channelId` and `slug` are REQUIRED by the resolver: without them it reads a null
+        // channelId, misclassifies a channel-bound widget as standalone, and deletes from the
+        // stale widget-slug collection — i.e. F-02 all over again.
+        attributes: ['id', 'qdrantCollectionName', 'userId', 'channelId', 'slug']
       }]
     });
 
@@ -290,6 +294,8 @@ class ContentSourceService {
       throw new Error('Content source not found');
     }
 
+    // Ownership check stays AHEAD of any resolution (T-22-05): the resolver only chooses
+    // WHICH collection, never WHETHER the caller may delete.
     if (content.userId !== userId) {
       throw new Error('Content source not found or access denied');
     }
@@ -298,18 +304,18 @@ class ContentSourceService {
 
     logger.info(`Deleting content source ${contentSourceId}`);
 
-    // 1. Delete vectors from Qdrant
-    if (widget.qdrantCollectionName) {
-      try {
-        await kernelService.deleteVectorsByContentSourceId(
-          widget.qdrantCollectionName,
-          contentSourceId
-        );
-        logger.info(`Deleted vectors for content source ${contentSourceId}`);
-      } catch (error: any) {
-        logger.warn(`Failed to delete vectors for content source ${contentSourceId}:`, error.message);
-        // Continue with deletion even if vector cleanup fails
-      }
+    // 1. Delete vectors from Qdrant — the resolver's precedence contract owns the target:
+    //    channel-bound widget -> the CHANNEL's collection, even when the stored column holds
+    //    the stale widget-slug name F-05 wrote (F-02 fix); standalone / adopted-demo widget
+    //    -> its STORED collection (D-07). Best-effort: a resolver or Qdrant failure must not
+    //    block the DB delete. (collectionNameForWidget emits the context-drift warn itself.)
+    try {
+      const target = await collectionNameForWidget(widget, 'default');
+      await kernelService.deleteVectorsByContentSourceId(target, contentSourceId);
+      logger.info(`Deleted vectors for content source ${contentSourceId} from ${target}`);
+    } catch (error: any) {
+      logger.warn(`Failed to delete vectors for content source ${contentSourceId}:`, error.message);
+      // Continue with deletion even if vector cleanup fails
     }
 
     // 2. Delete GCS file if upload type
