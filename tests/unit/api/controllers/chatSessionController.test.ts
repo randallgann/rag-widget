@@ -56,6 +56,9 @@ import { createChatSession, getOrCreateChatSession } from '@/api/controllers/cha
 import ChatSession from '@/db/models/ChatSession';
 import Channel from '@/db/models/Channel';
 import Folder from '@/db/models/Folder';
+// The REAL resolver — imported to pin the controller's stored value to the resolver's own output,
+// so the two can never drift apart (D-03: the resolver is the single owner of context resolution).
+import { resolveForChannel } from '@/services/context/knowledgeContextResolver';
 
 type MockFn = jest.Mock<any>;
 
@@ -165,6 +168,20 @@ describe('Chat Session Controller — contextId resolution (F-01 / KC-03)', () =
       expect(mockSessionCreate).toHaveBeenCalledWith(
         expect.objectContaining({ contextId: CHANNEL_ID })
       );
+    });
+
+    it('stores exactly what resolveForChannel returns — controller and resolver cannot drift (D-03)', async () => {
+      const channel = foldereredChannel();
+      mockChannelFindOne.mockResolvedValue(channel);
+      mockFolderFindByPk.mockResolvedValue({ id: 'f1', slug: FOLDER_SLUG });
+
+      await createChatSession(req, res, next);
+
+      const created = mockSessionCreate.mock.calls[0][0] as any;
+      const expected = await resolveForChannel(channel as any);
+
+      expect(created.contextId).toBe(expected.contextId);
+      expect(expected.source).toBe('folder-slug');
     });
 
     it('404s and never creates a session when the channel is not owned by the caller (T-22-11)', async () => {
