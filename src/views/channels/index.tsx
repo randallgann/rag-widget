@@ -53,10 +53,64 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
   const [refreshingChannelId, setRefreshingChannelId] = useState<string | null>(null);
   const [successMessage, setSuccessMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  // KC-22. `null` means "we could not fetch this" — the initial value AND the failure value.
+  // It is NEVER initialized to `{}`: an empty map says "every channel has zero widgets", which is
+  // a different (and, on a failed fetch, false) claim.
+  const [widgetCounts, setWidgetCounts] = useState<Record<string, number> | null>(null);
 
   useEffect(() => {
-    fetchChannels();
+    // The count fetch is isolated: if it fails, the channels list must still render.
+    Promise.all([fetchChannels(), fetchWidgetCounts()]);
   }, []);
+
+  // Per-channel widget counts come from Plan 01's GET /api/overview (contexts[i].widgets.length).
+  // Phase 25 adds no endpoint and no column: this is a read of an existing surface.
+  const fetchWidgetCounts = async () => {
+    try {
+      const response = await authenticatedFetch('/api/overview');
+
+      if (!response.ok) {
+        logger.warn(`overview fetch failed (${response.status}) — rendering widget counts as unknown`);
+        setWidgetCounts(null);
+        return;
+      }
+
+      const body = await response.json();
+      const contexts = body?.data?.contexts;
+
+      if (!Array.isArray(contexts)) {
+        logger.warn('overview payload missing contexts — rendering widget counts as unknown');
+        setWidgetCounts(null);
+        return;
+      }
+
+      setWidgetCounts(
+        Object.fromEntries(
+          contexts.map((c: any) => [c.channel.id, Array.isArray(c.widgets) ? c.widgets.length : 0])
+        )
+      );
+    } catch (error) {
+      logger.error('Error fetching widget counts', error);
+      setWidgetCounts(null);
+    }
+  };
+
+  // The zero-vs-unknown rule, in one place so it is greppable and cannot drift between cells.
+  const renderWidgetCount = (channelId: string) => {
+    // `null` = we could not fetch. NEVER collapse that into 0 (`?? 0` / `|| 0`): a false zero is
+    // indistinguishable from "this channel has no widgets" and is this milestone's signature defect.
+    if (widgetCounts === null) {
+      return <span className="text-zinc-400" title="Widget count unavailable">—</span>;
+    }
+    const n = widgetCounts[channelId];
+    if (n === undefined) {
+      return <span className="text-zinc-400" title="Widget count unavailable">—</span>;
+    }
+    if (n === 0) {
+      return <span className="text-zinc-400">0</span>;
+    }
+    return <a href={`/widgets?channel=${channelId}`} className="text-blue-600 hover:text-blue-800 underline">{n}</a>;
+  };
 
   const fetchChannels = async () => {
     try {
@@ -229,7 +283,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
 
       <div className="mb-6">
         <Heading level={2} className="mb-2">Your YouTube Channels</Heading>
-        <Text color="subtle">
+        <Text>
           Manage your YouTube channels and videos for your RAG widgets.
         </Text>
       </div>
@@ -268,6 +322,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                 <TableHeader>Channel</TableHeader>
                 <TableHeader>Status</TableHeader>
                 <TableHeader>Videos</TableHeader>
+                <TableHeader>Widgets</TableHeader>
                 <TableHeader>Created</TableHeader>
                 <TableHeader>Actions</TableHeader>
               </TableRow>
@@ -286,7 +341,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                       )}
                       <div>
                         <Text className="font-medium">{channel.name}</Text>
-                        <Text color="subtle" className="text-sm">{channel.description?.substring(0, 50)}...</Text>
+                        <Text className="text-sm">{channel.description?.substring(0, 50)}...</Text>
                       </div>
                     </div>
                   </TableCell>
@@ -313,8 +368,11 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                       <Badge color="zinc">No videos</Badge>
                     )}
                   </TableCell>
+                  <TableCell data-testid={`widget-count-${channel.id}`}>
+                    {renderWidgetCount(channel.id)}
+                  </TableCell>
                   <TableCell>
-                    <Text color="subtle">{new Date(channel.createdAt).toLocaleDateString()}</Text>
+                    <Text>{new Date(channel.createdAt).toLocaleDateString()}</Text>
                   </TableCell>
                   <TableCell>
                     <div className="flex space-x-2">
@@ -360,7 +418,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
         <div className="flex flex-col items-center justify-center text-center p-10 bg-gray-50 rounded-lg border-2 border-dashed border-gray-300 my-8 dark:bg-zinc-900 dark:border-zinc-700">
           <VideoCameraIcon className="w-16 h-16 text-gray-400 mb-4" />
           <Heading level={3} className="mb-2 font-medium">No YouTube channels added yet</Heading>
-          <Text color="subtle" className="mb-6 max-w-md">
+          <Text className="mb-6 max-w-md">
             Add your first YouTube channel to start creating AI-powered Q&A widgets for your content.
           </Text>
           <Button onClick={handleAddChannel} color="blue">
