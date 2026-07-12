@@ -162,7 +162,7 @@ describe('KC-21 — /widgets channel-aware empty state', () => {
 
       fireEvent.click(screen.getByTestId('standalone-cta'));
 
-      await waitFor(() => expect(screen.getByText('Create Widget')).toBeInTheDocument());
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Create Widget' })).toBeInTheDocument());
       expect(screen.queryByTestId('create-channel-select')).not.toBeInTheDocument();
       expect(screen.queryByTestId('mode-channel-based')).not.toBeInTheDocument();
     });
