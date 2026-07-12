@@ -20,19 +20,15 @@ const RESOLVER = 'services/context/knowledgeContextResolver.ts';
 const TEMPLATE = /cc-\$\{/;
 
 /**
- * Files that STILL carry a `cc-${` template and are scheduled for conversion.
- * 22-02 removes its entries; 22-03 removes the rest and asserts this list is empty.
+ * KC-05 (D-03): `src/services/context/knowledgeContextResolver.ts` is the ONLY file under
+ * src/ permitted to contain the `cc-${` template. This list must stay empty. If you need a
+ * collection name, call collectionName() / collectionNamePrefix() / collectionNameForWidget().
  *
- * NEVER ADD TO THIS LIST. Adding an entry means a new duplicate template was
- * introduced — which is exactly what KC-05 exists to prevent. This is a ratchet,
- * not a suppression: assertion 3 below forces it to shrink.
+ * KC-02 is complete as of 22-03 — every construction site now delegates to the resolver.
+ * NEVER ADD TO THIS LIST. Adding an entry means a new duplicate template was introduced,
+ * which is exactly what KC-05 exists to prevent.
  */
-const PENDING_CONVERSION: string[] = [
-  'services/transcription/transcriptMemoryService.ts',  // -> 22-03
-  'services/youtube/channelService.ts',                 // -> 22-03
-  'api/controllers/folderController.ts',                // -> 22-03
-  'services/demo/demoWidgetService.ts',                 // -> 22-03
-];
+const PENDING_CONVERSION: string[] = [];
 
 /** Every .ts/.tsx file under src/, as a POSIX path relative to src/. */
 function collectSourceFiles(dir: string): string[] {
@@ -79,5 +75,9 @@ describe('KC-05 guardrail: the cc- collection-name template lives in exactly one
     const converted = PENDING_CONVERSION.filter((f) => !filesWithTemplate.includes(f)).sort();
 
     expect(converted).toEqual([]);
+  });
+
+  it('has no files left pending conversion (KC-02 complete)', () => {
+    expect(PENDING_CONVERSION).toHaveLength(0);
   });
 });
