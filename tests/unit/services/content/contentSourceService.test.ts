@@ -136,6 +136,39 @@ describe('contentSourceService.delete — resolver-routed vector cleanup (KC-04)
     expect(mockDeleteVectors).toHaveBeenCalledWith('cc-u2-ai-news-daily-default', CONTENT_ID);
   });
 
+  it('SC-4 / KC-10: a NULL stored name still issues a points-delete against the resolver-derived collection — it does NOT skip', async () => {
+    const widget = {
+      id: 'w1',
+      channelId: null,
+      slug: 'my-bot',
+      userId: USER_ID,
+      qdrantCollectionName: null, // <- the stored column is a CACHE, not a precondition
+    };
+    mockContentFindByPk.mockResolvedValue(contentRow(widget) as never);
+
+    await contentSourceService.delete(CONTENT_ID, USER_ID);
+
+    expect(mockDeleteVectors).toHaveBeenCalledTimes(1);
+    expect(mockDeleteVectors).toHaveBeenCalledWith('cc-u2-my-bot-default', CONTENT_ID);
+  });
+
+  it('SC-4 / KC-10: a CHANNEL-BOUND widget with a NULL stored name deletes from the CHANNEL collection', async () => {
+    const widget = {
+      id: 'w1',
+      channelId: 'chan-1',
+      slug: 'my-bot',
+      userId: USER_ID,
+      qdrantCollectionName: null,
+    };
+    mockContentFindByPk.mockResolvedValue(contentRow(widget) as never);
+    mockChannelFindByPk.mockResolvedValue({ id: 'chan-1', userId: USER_ID, folderId: 'f1' } as never);
+    mockFolderFindByPk.mockResolvedValue({ id: 'f1', slug: 'ai-news-daily' } as never);
+
+    await contentSourceService.delete(CONTENT_ID, USER_ID);
+
+    expect(targetedCollection()).toBe('cc-u2-ai-news-daily-default');
+  });
+
   it('D-07: a STANDALONE widget still deletes from its STORED collection (unchanged string)', async () => {
     const widget = {
       id: 'w1',

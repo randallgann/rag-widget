@@ -5,6 +5,7 @@ import { evalRunnerService } from '../../services/eval/evalRunnerService';
 import { evalRunService } from '../../services/eval/evalRunService';
 import { evalRunResultService } from '../../services/eval/evalRunResultService';
 import { authenticateAndVerifyOwnership } from './evalController';
+import { collectionNameForWidget } from '../../services/context/knowledgeContextResolver';
 import Widget from '../../db/models/Widget';
 
 // ---------------------------------------------------------------------------
@@ -240,14 +241,33 @@ export const getCollectionInfo = async (req: Request, res: Response, next: NextF
       return;
     }
 
-    const collectionName = widget.qdrantCollectionName;
-
-    if (!collectionName) {
+    // KC-10: a null stored name used to short-circuit to a HARDCODED ZERO — a false "0 documents"
+    // on a widget that actually had content, because the stored column is a CACHE, not a
+    // precondition. Fall back to the resolver, which always knows where the points live. This site
+    // is READ-ONLY (Qdrant getCollection), so the fallback carries no destructive risk.
+    //
+    // `Widget.findByPk(widgetId)` above has NO attribute projection, so `channelId` and `slug`
+    // reach the resolver — without them it reads a null channelId, misclassifies a channel-bound
+    // widget as standalone, and reports the count of the wrong (stale, empty) collection: F-02.
+    let collectionName: string;
+    try {
+      collectionName = await collectionNameForWidget(widget, 'default');
+    } catch (resolveError: any) {
+      // A resolver throw (e.g. a channel-bound widget whose channel row is gone) must NEVER 500 a
+      // dashboard render. Degrade to the same empty answer the old skip produced.
+      logger.warn(`Failed to resolve collection for widget ${widgetId}:`, resolveError?.message);
       res.status(200).json({
         status: 'success',
         data: { documentCount: 0, lastModified: null },
       });
       return;
+    }
+
+    if (!widget.qdrantCollectionName) {
+      logger.info('[knowledge-context] eval collection resolved (no stored name)', {
+        widgetId,
+        target: collectionName,
+      });
     }
 
     let documentCount = 0;
@@ -261,6 +281,7 @@ export const getCollectionInfo = async (req: Request, res: Response, next: NextF
       const info = await client.getCollection(collectionName);
       documentCount = info.points_count || 0;
     } catch (qdrantError: any) {
+      // A genuinely missing collection in Qdrant stays a 0, not a 500 — unchanged behavior.
       logger.warn(`Failed to fetch Qdrant collection info for ${collectionName}:`, qdrantError.message);
     }
 
