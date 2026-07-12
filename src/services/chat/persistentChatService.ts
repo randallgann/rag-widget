@@ -2,7 +2,9 @@ import { chatService } from './chatService';
 import { chatPersistenceService } from './chatPersistenceService';
 import { ChatSession, ChatMessage } from './types';
 import ChatSessionModel from '../../db/models/ChatSession';
+import ChannelModel from '../../db/models/Channel';
 import { createLogger } from '../../utils/logger';
+import { resolveForChannel } from '../context/knowledgeContextResolver';
 // ChatMessageModel imported for type reference only
 
 const logger = createLogger('PERSISTENT CHAT');
@@ -12,12 +14,40 @@ const logger = createLogger('PERSISTENT CHAT');
  * This service maintains chat history across service restarts
  */
 class PersistentChatService {
-  
+
   /**
    * Set the API URL for chat service
    */
   setApiUrl(apiUrl: string): void {
     chatService.setApiUrl(apiUrl);
+  }
+
+  /**
+   * Resolve a channel's contextId for the chat-copilot transport (F-01 / KC-03).
+   *
+   * `chatService` is bundled into the BROWSER bundle (it is imported from
+   * src/views/widgets/components/WidgetChatInterface.tsx), so it must never import the
+   * Sequelize-backed resolver (spec AMENDMENT 2). Its `contextSlug || channelId` fallback is a
+   * transport default for a parameter its callers are expected to supply — and this server-side
+   * caller supplied nothing, so every call fell back to the RAW channelId. That is the same F-01
+   * defect: a foldered channel would target cc-{userId}-{channelId}-default, which does not exist.
+   *
+   * Returns undefined when the channel row is missing, preserving chatService's existing fallback.
+   */
+  private async resolveContextSlug(channelId: string): Promise<string | undefined> {
+    try {
+      const channel = await ChannelModel.findByPk(channelId);
+      if (!channel) {
+        logger.warn(`Channel ${channelId} not found; falling back to channelId as contextId`);
+        return undefined;
+      }
+      const ref = await resolveForChannel(channel);
+      logger.debug(`Resolved contextId=${ref.contextId} (source=${ref.source}) for channel ${channelId}`);
+      return ref.contextId;
+    } catch (error: any) {
+      logger.error(`Error resolving context for channel ${channelId}:`, error);
+      return undefined;
+    }
   }
 
   /**
@@ -38,23 +68,28 @@ class PersistentChatService {
     try {
       // First, get or create a session in our database
       const persistentSession = await chatPersistenceService.getOrCreateSession(
-        userId, 
-        channelId, 
+        userId,
+        channelId,
         `Channel Chat - ${channelId}`
       );
 
       logger.debug(`Got persistent session ${persistentSession.id} with external ID: ${persistentSession.externalSessionId}`);
 
+      // Resolve once and use for BOTH the lookup and the create below — they must agree on the
+      // context or the lookup would search a different namespace than the one we create into.
+      const contextSlug = await this.resolveContextSlug(channelId);
+
       // If we already have an external session ID, try to get it from chat-copilot
       if (persistentSession.externalSessionId) {
         try {
           const sessions = await chatService.getChatSessionsByChannel(
-            channelId, 
-            authToken, 
-            0, 
-            -1, 
-            userId, 
-            userName
+            channelId,
+            authToken,
+            0,
+            -1,
+            userId,
+            userName,
+            contextSlug
           );
 
           // Find the session with matching external ID
@@ -70,12 +105,13 @@ class PersistentChatService {
         }
       }
 
-      // Create a new session in chat-copilot
+      // Create a new session in chat-copilot (contextSlug is the 5th positional arg)
       const externalSession = await chatService.createChatSession(
         channelId,
         authToken,
         userId,
-        userName
+        userName,
+        contextSlug
       );
 
       // Update our persistent session with the external ID
@@ -209,7 +245,10 @@ class PersistentChatService {
         }
       }
 
-      // Send to external service
+      // Send to external service (contextSlug is the 8th positional arg) — without it the message
+      // would be routed at the raw channelId namespace while the session lives at the folder slug.
+      const contextSlug = await this.resolveContextSlug(channelId);
+
       const response = await chatService.sendChatMessage(
         chatId,
         message,
@@ -217,7 +256,8 @@ class PersistentChatService {
         authToken,
         messageType,
         userId,
-        userName
+        userName,
+        contextSlug
       );
 
       logger.info(`Sent message to external chat service for session ${chatId}`);
@@ -257,14 +297,18 @@ class PersistentChatService {
         }
       }
 
-      // Fallback to external service
+      // Fallback to external service (contextSlug is the 7th positional arg — without it this
+      // would list sessions from the raw-channelId namespace rather than the folder-slug one)
+      const contextSlug = await this.resolveContextSlug(channelId);
+
       return await chatService.getChatSessionsByChannel(
         channelId,
         authToken,
         skip,
         count,
         userId,
-        userName
+        userName,
+        contextSlug
       );
     } catch (error) {
       logger.error('Error getting chat sessions by channel:', error);
