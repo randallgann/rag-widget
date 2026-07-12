@@ -34,6 +34,10 @@ jest.mock('@/services/userService', () => ({
   userService: { getUserByAuth0Id: jest.fn() },
 }));
 
+// The require()s are REQUIRED, not laziness: jest hoists jest.mock factories ABOVE the import block, so
+// referencing an imported binding inside one is a temporal-dead-zone error. `sharedFixture()` is memoized,
+// so these requires and the test body's import resolve to the SAME rows.
+/* eslint-disable @typescript-eslint/no-var-requires */
 jest.mock('@/db/models/Channel', () => ({
   __esModule: true,
   default: require('../../../helpers/ownershipFixture').makeModelFakes().Channel,
@@ -54,6 +58,7 @@ jest.mock('@/db/models/KnowledgeContext', () => ({
   __esModule: true,
   default: require('../../../helpers/ownershipFixture').makeModelFakes().KnowledgeContext,
 }));
+/* eslint-enable @typescript-eslint/no-var-requires */
 
 import { getOverview } from '@/api/controllers/overviewController';
 import { userService } from '@/services/userService';

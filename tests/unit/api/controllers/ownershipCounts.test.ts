@@ -60,6 +60,11 @@ jest.mock('@/services/context/knowledgeContextResolver', () => ({
 jest.mock('@/db/models/ApiKey', () => ({ __esModule: true, default: {} }));
 
 // 🔴 The models are wired to the WHERE-EVALUATING fake, sharing ONE memoized fixture with the test body.
+//
+// The require()s are REQUIRED, not laziness: jest hoists jest.mock factories ABOVE the import block, so
+// referencing an imported binding inside one is a temporal-dead-zone error. `sharedFixture()` is memoized,
+// so these requires and the test body's import resolve to the SAME rows.
+/* eslint-disable @typescript-eslint/no-var-requires */
 jest.mock('@/db/models/Channel', () => ({
   __esModule: true,
   default: require('../../../helpers/ownershipFixture').makeModelFakes().Channel,
@@ -72,6 +77,7 @@ jest.mock('@/db/models/Video', () => ({
   __esModule: true,
   default: require('../../../helpers/ownershipFixture').makeModelFakes().Video,
 }));
+/* eslint-enable @typescript-eslint/no-var-requires */
 
 import { getDashboardStats, getUserWidgets } from '@/api/controllers/dashboardController';
 import { getWidgets } from '@/api/controllers/widgetController';
