@@ -19,6 +19,29 @@
  * collection and silently lose the user's content — a D-07 violation.
  * (AMENDMENT 1 / KC1_USERID_DECISION.md §6 rider 1.)
  *
+ * ─────────────────────────────────────────────────────────────────────────────
+ * THE CHANNEL SIDE IS STORED-FIRST (D-05 / KC-09).
+ * `resolveForChannel` reads `channel.contextId` BEFORE recomputing from
+ * (folder.slug || channel.id). Two rules follow, and both are load-bearing:
+ *
+ *   1. STORED ALWAYS WINS on disagreement. A drift means a human renamed a folder
+ *      under a live collection — the vectors are still physically in the collection
+ *      the STORED name points at, so the stored value is the only correct answer.
+ *      The resolver logs `context-drift` and returns stored. It never "repairs" the
+ *      row at runtime (that would be a D-07 data-movement decision, i.e. a human's).
+ *
+ *   2. A CHANNEL INSTANCE LOADED WITHOUT THE IDENTITY COLUMNS IS NEVER PERSISTED
+ *      BACK TO. Sequelize leaves an attribute `undefined` when the column was not
+ *      SELECTed, so `!channel.contextId` cannot distinguish "no stored identity"
+ *      (safe to fill) from "identity not loaded by THIS query" (unknowable). The
+ *      lazy persist-back is therefore gated on hasLoadedAttribute() — attribute
+ *      PRESENCE, not truthiness. See that helper for the full failure mode.
+ *
+ * A caller-driven invariant sweep / drift repair tool is a KC-3 (Phase 24) concern —
+ * this module deliberately exports no drift function (an exported checker with no
+ * caller detects nothing).
+ * ─────────────────────────────────────────────────────────────────────────────
+ *
  * PRECEDENCE IS SCOPED BY WIDGET KIND, and the scoping is deliberate:
  *   - standalone widget (channelId null) -> the STORED name wins (the shield above).
  *   - channel-bound widget              -> the CHANNEL's computed name wins. A stored
@@ -47,6 +70,7 @@ export type CollectionType = 'default' | 'memory';
  * NEVER branch routing logic on this outside of this module.
  */
 export type ContextSource =
+  | 'stored'
   | 'folder-slug'
   | 'channel-id'
   | 'widget-slug'
@@ -99,38 +123,129 @@ export function collectionNamePrefix(ref: KnowledgeContextRef): string {
 }
 
 /**
- * D-04 channel rule: a foldered channel resolves to its folder slug; a folderless
- * channel (or one whose folder row is missing / has a null-or-empty slug) falls back
- * to the raw channel id — the legacy branch F-03 requires.
+ * 🔴 THE MOST IMPORTANT PREDICATE IN THIS MODULE.
+ *
+ * "Was this column actually SELECTed?" — NOT "does it have a value?".
+ *
+ * Sequelize omits a key from `dataValues` ENTIRELY when the column was not in the
+ * query's `attributes` list, so the instance reports `undefined` for it. That makes
+ * `!channel.contextId` TRUE for two utterly different states:
+ *
+ *   (a) the row genuinely has NULL in `context_id`   -> safe to compute and fill;
+ *   (b) the row's `context_id` was simply NOT LOADED -> we have NO IDEA what is stored.
+ *
+ * Conflating them is how a bug-fix destroys data: rename folder `claude` -> `claude-2`
+ * while the vectors physically live in `cc-{u}-claude-default`. A read through a
+ * PROJECTED query (e.g. `attributes: ['id','userId','folderId']`) sees `undefined`,
+ * recomputes `claude-2`, and — if the persist-back is not gated — WRITES it, erasing
+ * the only record of where the vectors actually are. Every later chat then silently
+ * retrieves from an empty collection.
+ *
+ * hasOwnProperty is the only thing that separates (a) from (b). The persist-back is
+ * gated on it: case (b) computes, returns, and writes NOTHING.
  */
-export async function resolveForChannel(channel: Channel): Promise<KnowledgeContextRef> {
+function hasLoadedAttribute(channel: Channel, key: keyof Channel & string): boolean {
+  const bag = (channel as unknown as { dataValues?: Record<string, unknown> }).dataValues;
+  return Object.prototype.hasOwnProperty.call(bag ?? {}, key);
+}
+
+/**
+ * D-04 channel rule (the COMPUTE path): a foldered channel resolves to its folder slug;
+ * a folderless channel (or one whose folder row is missing / has a null-or-empty slug)
+ * falls back to the raw channel id — the legacy branch F-03 requires.
+ */
+async function computeChannelRef(channel: Channel): Promise<KnowledgeContextRef> {
   if (channel.folderId) {
     const folder = await Folder.findByPk(channel.folderId);
     if (folder && folder.slug) {
-      const ref: KnowledgeContextRef = {
-        userId: channel.userId,
-        contextId: folder.slug,
-        source: 'folder-slug',
-      };
-      logger.debug('[knowledge-context] resolved channel', {
-        channelId: channel.id,
-        contextId: ref.contextId,
-        source: ref.source,
-      });
-      return ref;
+      return { userId: channel.userId, contextId: folder.slug, source: 'folder-slug' };
     }
   }
+  return { userId: channel.userId, contextId: channel.id, source: 'channel-id' };
+}
 
-  const ref: KnowledgeContextRef = {
-    userId: channel.userId,
-    contextId: channel.id,
-    source: 'channel-id',
-  };
+/**
+ * Stored-first channel resolution (D-05 / KC-09). Three ordered branches:
+ *
+ *   (a) STORED HIT — `channel.contextId` is set: return it immediately. NO folder query.
+ *       That zero-query property IS KC-2's point; do not add a lookup here.
+ *   (b) NOT STORED — compute the D-04 answer, and persist it back ONLY IF the column was
+ *       genuinely loaded-and-null (see hasLoadedAttribute).
+ *   (c) DRIFT — on any stored-vs-computed disagreement the STORED value wins; log, never write.
+ */
+export async function resolveForChannel(channel: Channel): Promise<KnowledgeContextRef> {
+  // ---- (a) STORED HIT: the fast path. Zero queries, zero writes. -------------------
+  if (typeof channel.contextId === 'string' && channel.contextId.length > 0) {
+    const ref: KnowledgeContextRef = {
+      userId: channel.userId,
+      contextId: channel.contextId,
+      source: 'stored',
+    };
+
+    // Drift signal: the two STORED columns disagree with each other (a hand-corrupted or
+    // partially-migrated row). Detectable with NO extra query — we never load the folder here,
+    // so a folder RENAME is invisible on this path BY CONSTRUCTION (and that is correct: the
+    // vectors are still in the collection the stored name points at).
+    const storedName = channel.qdrantCollectionName;
+    if (storedName) {
+      const derivedName = collectionName(ref, 'default');
+      if (storedName !== derivedName) {
+        logger.warn('context-drift', {
+          channelId: channel.id,
+          stored: storedName,
+          computed: derivedName,
+          resolution: 'stored-wins',
+        });
+      }
+    }
+
+    logger.debug('[knowledge-context] resolved channel', {
+      channelId: channel.id,
+      contextId: ref.contextId,
+      source: ref.source,
+    });
+    return ref; // STORED WINS. ALWAYS. Never "repaired" at runtime (D-07).
+  }
+
+  // ---- (b) NOT STORED (or not loaded): compute the D-04 answer. ---------------------
+  const ref = await computeChannelRef(channel);
+
   logger.debug('[knowledge-context] resolved channel', {
     channelId: channel.id,
     contextId: ref.contextId,
     source: ref.source,
   });
+
+  if (!hasLoadedAttribute(channel, 'contextId')) {
+    // The instance came from a PROJECTED query. We do not know what is stored, so we MUST
+    // NOT WRITE — a projected read can never be allowed to rewrite stored truth (B-1).
+    // The caller still gets the computed answer, which is exactly the pre-KC-2 behavior for
+    // this request, while the stored identity survives for every non-projected reader.
+    logger.warn('[knowledge-context] channel loaded without identity columns; skipping persist-back', {
+      channelId: channel.id,
+    });
+    return ref;
+  }
+
+  if (channel.isNewRecord) {
+    return ref; // nothing to UPDATE yet
+  }
+
+  // Genuine loaded-NULL: fill the cache. This RECORDS the value the resolver was about to
+  // return anyway — it never re-points the channel at a different collection (D-07).
+  try {
+    await channel.update({
+      contextId: ref.contextId,
+      qdrantCollectionName: collectionName(ref, 'default'),
+    });
+  } catch (error) {
+    // A read must never fail because a cache fill failed.
+    logger.warn('[knowledge-context] failed to persist channel identity', {
+      channelId: channel.id,
+      error,
+    });
+  }
+
   return ref;
 }
 
