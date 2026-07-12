@@ -87,6 +87,7 @@ import authRoutes from './api/routes/authRoutes';
 import dashboardRoutes from './api/routes/dashboardRoutes';
 import channelRoutes from './api/routes/channelRoutes';
 import widgetRoutes from './api/routes/widgetRoutes';
+import overviewRoutes from './api/routes/overviewRoutes';
 import queryRoutes from './api/routes/queryRoutes';
 import videoRoutes from './api/routes/videoRoutes';
 import proxyRoutes from './api/routes/proxyRoutes';
@@ -337,6 +338,7 @@ app.use('/api/widgets', widgetRoutes);
 app.use('/api/widgets', uspRoutes);  // USP routes are widget-specific
 app.use('/api/widgets', guardrailRoutes);  // Guardrail routes are widget-specific
 app.use('/api/widgets', evalRoutes);  // Eval routes are widget-specific
+app.use('/api/overview', overviewRoutes);  // KC-20: the unified ownership surface
 app.use('/api/query', queryRoutes);
 app.use('/api/videos', videoRoutes);
 app.use('/api/proxy', proxyRoutes);
