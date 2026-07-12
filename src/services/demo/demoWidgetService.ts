@@ -15,7 +15,11 @@ import ContentSource from '../../db/models/ContentSource';
 import { chunkText } from '../processing/chunker';
 import { embeddingService } from '../guardrails/embeddingService';
 import { transcriptionTriggerService } from '../transcription/transcriptionTrigger';
-import { resolveForWidget, collectionName } from '../context/knowledgeContextResolver';
+import {
+  resolveForWidget,
+  collectionName,
+  collectionNameForWidget,
+} from '../context/knowledgeContextResolver';
 import { AppError } from '../../api/middlewares/errorHandler';
 import { logger } from '../../config/logger';
 
@@ -247,27 +251,59 @@ export async function cleanupExpiredWidget(widgetId: string): Promise<void> {
       return; // Not a demo widget — skip
     }
 
-    // Delete Qdrant collection if one was created
-    if (widget.qdrantCollectionName) {
+    // ─────────────────────────────────────────────────────────────────────────────
+    // ☢️ THE ONLY WHOLE-COLLECTION DELETE IN THE CODEBASE'S CLEANUP PATHS.
+    //
+    // This issues `DELETE /collections/{name}` — a collection DROP, not a filtered points-delete.
+    // KC-10 asks the skipping paths to "fall back to the resolver instead of skipping", but applied
+    // NAIVELY here that would DESTROY A KNOWLEDGE BASE: a widget carrying a channelId resolves to
+    // the CHANNEL's collection, which is shared with the channel and every other widget on it.
+    // Dropping it would vaporize content this function does not own — a D-07 violation committed by
+    // the fix itself.
+    //
+    // So the channelId REFUSAL comes FIRST, before any resolution. Demo widgets are created
+    // standalone (`createDemoWidget` sets no channelId and no slug), so this branch should be
+    // UNREACHABLE — which is precisely why it is explicit rather than assumed. (T-23-11)
+    // ─────────────────────────────────────────────────────────────────────────────
+    if (widget.channelId) {
+      logger.error(
+        '[knowledge-context] refusing whole-collection delete for a channel-bound widget',
+        { widgetId, channelId: widget.channelId },
+      );
+      // Skip Qdrant entirely — the DB rows below are still cleaned up.
+    } else {
       try {
+        // KC-10: a null stored name used to SKIP the drop entirely, orphaning the collection
+        // forever. Resolve instead. `collectionNameForWidget` already prefers the stored name for
+        // a standalone widget, so the `??` is belt-and-braces — written explicitly so the intent
+        // survives a future refactor of the resolver.
+        const target = widget.qdrantCollectionName ?? (await collectionNameForWidget(widget, 'default'));
+
+        if (!widget.qdrantCollectionName) {
+          logger.info('[knowledge-context] demo collection resolved for cleanup (no stored name)', {
+            widgetId,
+            target,
+          });
+        }
+
         const qdrantUrl = process.env.QDRANT_URL || 'http://localhost:6333';
-        const deleteResponse = await fetch(
-          `${qdrantUrl}/collections/${widget.qdrantCollectionName}`,
-          { method: 'DELETE' }
-        );
+        const deleteResponse = await fetch(`${qdrantUrl}/collections/${target}`, {
+          method: 'DELETE',
+        });
         if (!deleteResponse.ok) {
           logger.warn('Failed to delete Qdrant collection for demo widget', {
             widgetId,
-            collection: widget.qdrantCollectionName,
+            collection: target,
             status: deleteResponse.status,
           });
         } else {
           logger.info('Deleted Qdrant collection for demo widget', {
             widgetId,
-            collection: widget.qdrantCollectionName,
+            collection: target,
           });
         }
       } catch (qdrantErr: any) {
+        // A resolver or Qdrant failure must never stop the row deletion.
         logger.warn('Error deleting Qdrant collection for demo widget', {
           widgetId,
           error: qdrantErr?.message,
