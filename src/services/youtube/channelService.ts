@@ -84,6 +84,35 @@ export class ChannelService {
 
       logger.info(`[DEBUG] Channel record created with DB ID: ${channel.id}`);
 
+      // KC-08: MATERIALIZE the knowledge-context identity at insert (D-05).
+      //
+      // The folder row (and its slug) already exists at this point — folder auto-creation
+      // precedes this call (channelController generates the unique slug before invoking
+      // createChannelWithMetadata) — so the contextId is resolvable right here.
+      //
+      // We deliberately do NOT write the columns ourselves: `Channel.create` returns a FULL
+      // instance (every attribute present in dataValues, contextId = null), so the resolver's
+      // loaded-and-null branch computes the D-04 answer and persists BOTH columns itself. One
+      // owner of the naming rules (D-03), one write path.
+      //   Dependency note: if `Channel.create` ever returned a PROJECTED instance, the resolver's
+      //   presence gate would (correctly) skip the write and the lazy persist-back would heal the
+      //   row on its first resolve. Never bypass the gate to "fix" that.
+      try {
+        const ref = await resolveForChannel(channel);
+        logger.info('[knowledge-context] channel identity materialized at creation', {
+          channelId: channel.id,
+          contextId: ref.contextId,
+          source: ref.source,
+        });
+      } catch (error) {
+        // Non-fatal: a channel with a NULL context_id is not corrupt — the resolver's lazy
+        // persist-back heals it on the first read. Never fail channel creation for this.
+        logger.warn('[knowledge-context] failed to write channel identity at creation', {
+          channelId: channel.id,
+          error,
+        });
+      }
+
       // Fetch all videos for the channel
       logger.info(`[DEBUG] Calling fetchAllVideoIdsForChannel for YouTube channel: ${channelDetails.id}`);
       const allVideoIds = await this.fetchAllVideoIdsForChannel(channelDetails.id, apiKey);
