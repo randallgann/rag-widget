@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Op } from 'sequelize';
 import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
 import ApiKey from '../../db/models/ApiKey';
@@ -39,9 +40,18 @@ export const getWidgets = async (req: Request, res: Response, next: NextFunction
 
     const channelIds = channels.map(c => c.id);
 
-    // Get widgets for these channels
+    // Get the widgets this user OWNS.
+    // KC-20/F-04: standalone widgets (channel_id IS NULL) are owned via user_id. The channelId arm is
+    // kept for legacy widgets whose user_id is NULL.
+    //
+    // 🔴 THE LIST BUG, and it failed by a DIFFERENT mechanism from the dashboard's: there was no
+    // short-circuit here at all — `channelIds` was passed straight to Sequelize, and an EMPTY array
+    // renders `IN (NULL)`, which matches nothing. A user who owned only standalone widgets saw an
+    // EMPTY /widgets page. Inside the OR that same empty array is harmless (the user_id arm carries it).
+    //
+    // A standalone widget's `channel` include comes back null — correct; the /widgets page tolerates it.
     const widgets = await Widget.findAll({
-      where: { channelId: channelIds },
+      where: { [Op.or]: [{ userId }, { channelId: channelIds }] },
       include: [
         {
           model: Channel,
