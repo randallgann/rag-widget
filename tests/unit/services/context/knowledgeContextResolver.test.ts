@@ -611,6 +611,31 @@ describe('collectionNameForWidget (RULE 2 — stored-column precedence)', () => 
     expect(result).not.toContain('adopting-user-uuid');
   });
 
+  it('KC-11 shield still holds after the KC-2 channel changes: an adopted demo widget reads from the STORED demo collection (default AND memory)', async () => {
+    // This is the test that catches a future "simplification" of the precedence rules — e.g.
+    // overriding widgets.qdrant_collection_name with collectionNameForWidget's answer in
+    // transcriptMemoryService.updateWidgetQdrantStatus, or making resolveForWidget stored-first.
+    const widget = makeWidget({
+      id: 'w-demo',
+      channelId: null,
+      slug: null,
+      userId: 'adopting-user-uuid',
+      qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    });
+
+    await expect(collectionNameForWidget(widget, 'default')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    );
+    await expect(collectionNameForWidget(widget, 'memory')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-memory`,
+    );
+    // ...while resolveForWidget (the INGEST path) still recomputes against the adopting user.
+    // That divergence is real, deliberate, and carried forward to KC-3 — asserted here so it
+    // cannot be "fixed" silently in either direction.
+    const ingestRef = await resolveForWidget(widget);
+    expect(collectionName(ingestRef, 'default')).toBe('cc-adopting-user-uuid-w-demo-default');
+  });
+
   it('standalone widget with NO userId and no stored name -> throws (delegates to resolveForWidget)', async () => {
     const widget = makeWidget({ id: 'w-1', channelId: null, userId: null });
 
