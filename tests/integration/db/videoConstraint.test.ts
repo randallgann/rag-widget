@@ -62,6 +62,9 @@ jest.mock('../../../src/config/environment', () => ({
 // Video.init calls sequelize.define internally — we provide a real Sequelize instance
 // in postgres dialect so Model.init() succeeds without an active connection.
 jest.mock('../../../src/config/db', () => {
+  // jest.mock factories are hoisted above the import block, so they cannot close over an imported
+  // binding — require() is the only option here.
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
   const { Sequelize } = require('sequelize');
   const seq = new Sequelize('postgres://localhost/test', {
     dialect: 'postgres',

@@ -22,7 +22,10 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '18'
+        # Must satisfy package.json engines (node >=22) and match the runtime
+        # image (node:22-alpine in the Dockerfile). On 18, `npm ci` aborts with
+        # EBADENGINE and no test ever runs.
+        node-version: '22'
         cache: 'npm'
 
     - name: Install dependencies

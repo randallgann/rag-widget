@@ -1,7 +1,6 @@
 import { Op } from 'sequelize';
 import EvalRunResult from '../../db/models/EvalRunResult';
 import { EvalRunResultStatus, ScoringStrategy } from '../../types/eval';
-import { logger } from '../../config/logger';
 
 /**
  * CRUD service for eval_run_results table.

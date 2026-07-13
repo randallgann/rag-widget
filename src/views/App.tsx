@@ -8,7 +8,7 @@ import { UploadProvider } from '../contexts/UploadContext';
 import { DashboardLayout } from '../components/DashboardLayout';
 import { AnimatedRoutes } from '../components/AnimatedRoutes';
 import { ErrorBoundary } from '../components/ErrorBoundary';
-import { PageLoader, PageTransition } from '../components/loading';
+import { PageLoader } from '../components/loading';
 import { ChannelsSkeleton } from '../components/loading/skeletons/ChannelsSkeleton';
 import { LibrarySkeleton } from '../components/loading/skeletons/LibrarySkeleton';
 import { TableSkeleton } from '../components/loading/skeletons/TableSkeleton';

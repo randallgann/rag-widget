@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { UserProfileResponse, LoginHistoryResponse, LoginHistoryEntry } from '../../types/api';
+import { UserProfileResponse, LoginHistoryEntry } from '../../types/api';
 import { createLogger } from '../../utils/logger';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';

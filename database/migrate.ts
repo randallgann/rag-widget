@@ -320,7 +320,7 @@ async function rollback(): Promise<void> {
     if (result.rows.length === 0) {
       console.log('\n  No migrations to rollback.');
     } else {
-      const { version, name } = result.rows[0];
+      const { version } = result.rows[0];
       const migrations = getMigrationFiles();
       const migration = migrations.find(m => m.version === version);
 

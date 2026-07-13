@@ -32,7 +32,6 @@ import * as dotenv from 'dotenv';
 // Load environment from project root .env (if present)
 dotenv.config({ path: path.join(__dirname, '..', '.env') });
 
-import { Sequelize } from 'sequelize';
 
 // Bootstrap the DB connection before importing models
 // (models read from process.env populated above)

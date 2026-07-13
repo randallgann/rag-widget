@@ -4,7 +4,6 @@ import { render, screen, fireEvent, waitFor, act } from '@testing-library/react'
 import '@testing-library/jest-dom';
 
 // Create mock functions that can be used in mocks
-const mockFn = () => jest.fn();
 type MockFn = jest.Mock<any>;
 
 // Mock heroicons before importing the component

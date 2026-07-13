@@ -118,9 +118,6 @@ import { createServer } from 'http';
 describe('statusController — owner-scoped statusUpdate broadcast', () => {
   let httpServer: ReturnType<typeof createServer>;
   // Collect the fake clients that get pushed into the connections array
-  let clientUserA: WebSocket & { send: jest.Mock<any> };
-  let clientUserB: WebSocket & { send: jest.Mock<any> };
-  let clientUnauthenticated: WebSocket & { send: jest.Mock<any> };
 
   beforeEach(async () => {
     // Reset mocks
@@ -140,9 +137,11 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
     setupWebSocketServer(httpServer);
 
     // Create fake WS clients
-    clientUserA = makeFakeClient({ userId: 'user-A' });
-    clientUserB = makeFakeClient({ userId: 'user-B' });
-    clientUnauthenticated = makeFakeClient({}); // no userId
+    // makeFakeClient works by side effect — it pushes the client into the connections array,
+    // which is what the assertions read. The return value is deliberately unused.
+    makeFakeClient({ userId: 'user-A' });
+    makeFakeClient({ userId: 'user-B' });
+    makeFakeClient({}); // no userId
 
     // Directly inject the fake clients into the connections array.
     // We do this by emitting a 'connection' event on the internal WebSocket.Server.

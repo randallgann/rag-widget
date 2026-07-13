@@ -358,7 +358,7 @@ export const HomeViewSettings: React.FC<HomeViewSettingsProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {bookmarks.map((bookmark, index) => (
+                {bookmarks.map((bookmark) => (
                   <div
                     key={bookmark.id}
                     className="bg-zinc-50 dark:bg-zinc-800 rounded-lg p-3 border border-zinc-200 dark:border-zinc-700"

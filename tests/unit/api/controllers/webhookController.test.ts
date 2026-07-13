@@ -90,7 +90,7 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
   // ------- checkout.session.completed -------
 
   it('writes productSurface=creator on checkout.session.completed for Creator plan', async () => {
-    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
     const fakeUser = {
       id: 'user-1',
       stripeCustomerId: null,
@@ -121,7 +121,7 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
   });
 
   it('does NOT write productSurface when checkout maps to legacy plan with productSurface=null', async () => {
-    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
     const fakeUser = {
       id: 'user-2',
       stripeCustomerId: 'cus_existing',
@@ -149,7 +149,7 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
   });
 
   it('is idempotent: when user.productSurface already equals plan.productSurface, no surface update', async () => {
-    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
     const fakeUser = {
       id: 'user-3',
       stripeCustomerId: 'cus_3',
@@ -179,7 +179,7 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
   // ------- customer.subscription.updated -------
 
   it('writes productSurface=studio in updateData on customer.subscription.updated for Studio plan', async () => {
-    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
     const fakeUser = {
       id: 'user-4',
       subscriptionPlanId: 'plan-existing',
@@ -215,12 +215,12 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
     await handleStripeWebhook(req, res);
 
     expect(userUpdate).toHaveBeenCalled();
-    const updateData = userUpdate.mock.calls[0][0];
+    const updateData = userUpdate.mock.calls[0][0] as Record<string, unknown>;
     expect(updateData.productSurface).toBe('studio');
   });
 
   it('does NOT include productSurface in updateData on customer.subscription.updated for legacy plan', async () => {
-    const userUpdate = jest.fn().mockResolvedValue(undefined);
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
     const fakeUser = {
       id: 'user-5',
       subscriptionPlanId: 'plan-existing',
@@ -256,7 +256,7 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
     await handleStripeWebhook(req, res);
 
     expect(userUpdate).toHaveBeenCalled();
-    const updateData = userUpdate.mock.calls[0][0];
+    const updateData = userUpdate.mock.calls[0][0] as Record<string, unknown>;
     expect('productSurface' in updateData).toBe(false);
   });
 });

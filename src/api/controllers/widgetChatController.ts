@@ -3,6 +3,7 @@ import { AppError } from '../middlewares/errorHandler';
 import ChatSession from '../../db/models/ChatSession';
 import ChatMessage from '../../db/models/ChatMessage';
 import Widget from '../../db/models/Widget';
+import Channel from '../../db/models/Channel';
 import User from '../../db/models/User';
 import { createLogger } from '../../utils/logger';
 import { SessionOrigin } from '../../db/models/ChatSession';
@@ -44,7 +45,7 @@ export const createWidgetChatSession = async (req: Request, res: Response, next:
       await Widget.findOne({
         where: { id: widgetId },
         include: [{
-          model: require('../../db/models/Channel').default,
+          model: Channel,
           as: 'channel',
           where: { userId }
         }]
@@ -117,7 +118,7 @@ export const getChatSessionsByWidget = async (req: Request, res: Response, next:
       await Widget.findOne({
         where: { id: widgetId },
         include: [{
-          model: require('../../db/models/Channel').default,
+          model: Channel,
           as: 'channel',
           where: { userId }
         }]
@@ -212,7 +213,7 @@ export const getOrCreateWidgetChatSession = async (req: Request, res: Response, 
       await Widget.findOne({
         where: { id: widgetId },
         include: [{
-          model: require('../../db/models/Channel').default,
+          model: Channel,
           as: 'channel',
           where: { userId }
         }]
@@ -309,7 +310,7 @@ export const getWidgetChatSession = async (req: Request, res: Response, next: Ne
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -358,7 +359,7 @@ export const updateWidgetChatSession = async (req: Request, res: Response, next:
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -418,7 +419,7 @@ export const deleteWidgetChatSession = async (req: Request, res: Response, next:
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -470,7 +471,7 @@ export const getWidgetChatMessages = async (req: Request, res: Response, next: N
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -540,7 +541,7 @@ export const createWidgetChatMessage = async (req: Request, res: Response, next:
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -621,7 +622,7 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
         await Widget.findOne({
           where: { id: chatSession.widgetId! },
           include: [{
-            model: require('../../db/models/Channel').default,
+            model: Channel,
             as: 'channel',
             where: { userId }
           }]
@@ -640,8 +641,7 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
     // This is necessary because Test Chat sessions are created differently from public API sessions
     if (chatSession.externalSessionId && chatSession.contextId) {
       // Manually populate the session in widgetService's cache
-      const { widgetService: ws } = require('../../services/widget/widgetService');
-      ws._populateSessionCache(sessionId, {
+      widgetService._populateSessionCache(sessionId, {
         id: sessionId,
         widgetId: widget.id,
         apiKeyId: 'dashboard-test',

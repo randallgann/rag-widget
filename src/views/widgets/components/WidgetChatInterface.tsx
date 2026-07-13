@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { createLogger } from '../../../utils/logger';
-import { ChatSession, ApiChatMessage, SignalRMessageUpdate, ChatVariable } from '../../../services/chat/types';
+import { ChatSession, ApiChatMessage } from '../../../services/chat/types';
 import { clientChatService } from '../../../services/chat/clientChatService';
 import { chatService } from '../../../services/chat/chatService';
 import { useSignalR } from '../../../contexts/SignalRContext';
@@ -122,16 +122,15 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
   const currentSessionRef = useRef<ChatSession | null>(null);
 
   // Use SignalR context
-  const { connectionStatus, joinGroup, leaveGroup, subscribe } = useSignalR();
+  const { connectionStatus, joinGroup, leaveGroup } = useSignalR();
 
   // Token tracking hook
+  // capturedTokenUsageRef / reportTokenUsage / extractTokenUsage are deliberately NOT taken:
+  // nothing on the REST Test Chat path reconciles token usage. See the BILLING GAP note below.
   const {
     estimatedTokens,
     setEstimatedTokens,
     lastEstimatedTokensRef,
-    capturedTokenUsageRef,
-    reportTokenUsage,
-    extractTokenUsage,
     estimateTokenConsumption
   } = useTokenTracking({ authenticatedFetch, logger });
 
@@ -183,11 +182,6 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
         return prev;
       });
     }, 16); // ~60fps
-  }, []);
-
-  const recordFirstChunk = useCallback((messageId: string) => {
-    logger.debug('recordFirstChunk called', { messageId });
-    telemetryCollectorRef.current?.recordFirstChunk(messageId);
   }, []);
 
   const completeMessageTimer = useCallback(async (messageId: string, isError: boolean = false) => {
@@ -263,35 +257,10 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     }
   };
 
-  // Persist a chat message to the widget chat database
-  const persistWidgetChatMessage = async (
-    sessionId: string,
-    content: string,
-    authorRole: 'user' | 'assistant',
-    externalMessageId?: string
-  ): Promise<void> => {
-    try {
-      const response = await authenticatedFetch('/api/widget-chat/messages', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chatSessionId: sessionId,
-          authorRole,
-          content,
-          externalMessageId
-        })
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        logger.warn(`Failed to persist ${authorRole} message: ${errorText}`);
-      } else {
-        logger.debug(`Persisted ${authorRole} message to widget chat database`);
-      }
-    } catch (error) {
-      logger.error(`Error persisting ${authorRole} message:`, error);
-    }
-  };
+  // NOTE: message persistence is NOT done from the client. `sendTestChatMessage` persists both
+  // the user and assistant rows server-side in the same request that generates the answer
+  // (widgetChatController.ts). A client-side POST to /api/widget-chat/messages used to live here,
+  // left over from the SignalR streaming design; it was dead code and would have double-written.
 
   // Initialize chat session for this widget
   const initializeChatSession = useCallback(async () => {
@@ -606,7 +575,6 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
   // Auto-scroll reference
   const messagesEndRef = useRef<HTMLDivElement>(null);
-  const persistenceTimeoutsRef = useRef<Record<string, NodeJS.Timeout>>({});
   const persistedMessagesRef = useRef<Set<string>>(new Set());
 
   const scrollToBottom = useCallback(() => {
@@ -629,23 +597,19 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     // No-op: responses come via API, not SignalR
   }, []);
 
-  const handleReportTokenUsageImmediately = async (
-    messageId: string,
-    chatId: string,
-    rawTokenUsage: Record<string, number>
-  ): Promise<void> => {
-    try {
-      const tokenUsage = extractTokenUsage({ tokenUsage: rawTokenUsage });
-
-      if (tokenUsage) {
-        const persistentSessionId = currentSessionRef.current?.persistentSessionId || chatId;
-        await reportTokenUsage(messageId, persistentSessionId, tokenUsage);
-        capturedTokenUsageRef.current[messageId + '_reported'] = true;
-      }
-    } catch (error) {
-      logger.error('Error in immediate token usage reporting:', error);
-    }
-  };
+  // ⚠ BILLING GAP — Test Chat token usage is NEVER reconciled to actuals.
+  //
+  // A `handleReportTokenUsageImmediately` used to sit here. It was never called: it was written
+  // for the SignalR shape and reported usage by `externalMessageId`, which the REST path does not
+  // set. Removing dead code does not create the gap, so to be explicit about what remains:
+  //
+  // Test Chat PRE-CHARGES an estimate (/api/billing/process-chat-message -> consumeTokens) and
+  // nothing ever trues it up, even though the backend HAS the real promptTokens/completionTokens
+  // and already persists them on the assistant row. `reconcileTokenUsage` has exactly one caller
+  // (chatMessageController, via POST /api/chat/usage), which only CHANNEL chat reaches.
+  //
+  // The fix belongs server-side, in sendTestChatMessage where `result.usage` is already in hand —
+  // not here. Tracked separately; do not "fix" this by re-adding a client-side reporter.
 
   useEffect(() => {
     if (inputValue.trim()) {

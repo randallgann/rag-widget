@@ -79,7 +79,6 @@ export const getWidgetConfig = async (
     }
 
     const widget = req.widget!;
-    const channel = req.channel; // May be undefined for new-style widgets
 
     // Get base greeting
     const greeting = widget.config?.greeting || 'Hello! How can I help you today?';

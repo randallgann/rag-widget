@@ -51,9 +51,6 @@ export class USPWriterAgent {
     try {
       const prompt = this.buildPrompt(input);
 
-      let response: string;
-      let model: string;
-
       // Get API key from GCP Secret Manager
       const apiKey = await this.getOpenAIApiKey();
 
@@ -61,8 +58,8 @@ export class USPWriterAgent {
         throw new Error('No OpenAI API key found in GCP Secret Manager.');
       }
 
-      response = await this.callOpenAI(prompt, apiKey);
-      model = this.preferredModel;
+      const response = await this.callOpenAI(prompt, apiKey);
+      const model = this.preferredModel;
 
       // Extract the USP from the response
       const uspText = this.extractUSP(response);
