@@ -109,14 +109,33 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [createMode, setCreateMode] = useState<'widget-centric' | 'channel-based'>('widget-centric');
   const isAdmin = user?.role === 'admin';
 
-  // Auto-open create modal when navigated with ?create=true
+  // The number of videos actually INDEXED across this user's channels, from GET /api/overview.
+  // `null` = unknown (the fetch failed) — the empty state OMITS the clause rather than printing "0".
+  const [indexedVideoCount, setIndexedVideoCount] = useState<number | null>(null);
+
+  // KC-22: the channel this list is filtered to. `null` = unfiltered.
+  const [channelFilter, setChannelFilter] = useState<string | null>(null);
+
+  // The URL contract: ?create=true opens the modal; ?channel=<id> filters the list;
+  // ?create=true&channel=<id> pre-selects channel-based creation FOR ADMINS ONLY —
+  // `create` wins, and the list is NOT also filtered.
   useEffect(() => {
     const params = new URLSearchParams(location.search);
-    if (params.get('create') === 'true') {
-      resetForm();
+    const createParam = params.get('create') === 'true';
+    const channelParam = params.get('channel');
+
+    if (createParam) {
+      resetForm();                       // clobbers createMode + formChannelId — must run FIRST
+      if (channelParam && isAdmin) {     // THE GATE: a non-admin never enters channel-based mode
+        setCreateMode('channel-based');
+        setFormChannelId(channelParam);
+      }
       setShowCreateModal(true);
+      setChannelFilter(null);            // create wins; do not also filter the list
+    } else {
+      setChannelFilter(channelParam);    // null when the param is absent
     }
-  }, [location.search]);
+  }, [location.search, isAdmin]);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -178,6 +197,33 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     }
   };
 
+  // The INDEXED video total comes from GET /api/overview (counts.videos = Video.count({channelId})).
+  // It must NEVER be derived from channel.config.videoCount: that is YouTube's reported total for the
+  // channel (what the channel HAS on YouTube, e.g. 1077), not what we have INGESTED (e.g. 124). Using it
+  // would make /widgets and /knowledge state different numbers for the same channel — a confident,
+  // wrong, entirely un-alarming figure. On any failure this stays null and the clause is omitted.
+  const fetchIndexedVideoCount = async () => {
+    try {
+      const response = await authenticatedFetch('/api/overview');
+      if (!response.ok) {
+        logger.warn('overview fetch failed — indexed video count unknown');
+        setIndexedVideoCount(null);
+        return;
+      }
+      const body = await response.json();
+      const videos = body?.data?.counts?.videos;
+      if (typeof videos !== 'number') {
+        logger.warn('overview payload missing counts.videos — indexed video count unknown');
+        setIndexedVideoCount(null);
+        return;
+      }
+      setIndexedVideoCount(videos);
+    } catch (err: any) {
+      logger.error('Error fetching overview', err);
+      setIndexedVideoCount(null);
+    }
+  };
+
   useEffect(() => {
     const initialize = async () => {
       setLoading(true);
@@ -186,7 +232,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
           const userData = await fetchUserProfile();
           setUser(userData);
         }
-        await Promise.all([fetchWidgets(), fetchChannels()]);
+        await Promise.all([fetchWidgets(), fetchChannels(), fetchIndexedVideoCount()]);
       } catch (err: any) {
         setError(err.message);
       } finally {
@@ -380,6 +426,17 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     }
   };
 
+  // Filter on `channelId`, NOT on the included `channel` object (which is null for standalone rows).
+  // There is deliberately NO fallback to the unfiltered list when this comes back empty — a filter
+  // that silently shows everything is the bug, not the fix. See the "no widgets for this channel" notice.
+  const visibleWidgets = channelFilter
+    ? widgets.filter(w => w.channelId === channelFilter)
+    : widgets;
+
+  const filteredChannelName = channelFilter
+    ? channels.find(c => c.id === channelFilter)?.name || channelFilter
+    : null;
+
   if (loading) {
     return (
       <div className="flex items-center justify-center h-screen">
@@ -441,6 +498,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
+                        data-testid="mode-widget-centric"
                         onClick={() => setCreateMode('widget-centric')}
                         className={`p-3 border rounded-lg text-left ${
                           createMode === 'widget-centric'
@@ -455,6 +513,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       </button>
                       <button
                         type="button"
+                        data-testid="mode-channel-based"
                         onClick={() => setCreateMode('channel-based')}
                         className={`p-3 border rounded-lg text-left ${
                           createMode === 'channel-based'
@@ -494,6 +553,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                   <div>
                     <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-1">Channel</label>
                     <select
+                      data-testid="create-channel-select"
                       value={formChannelId}
                       onChange={(e) => setFormChannelId(e.target.value)}
                       className="w-full rounded-lg border border-gray-300 dark:border-zinc-600 dark:bg-zinc-800 dark:text-white px-3 py-2"
@@ -808,17 +868,100 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
           </div>
         )}
 
+        {/* KC-22: the ?channel= filter affordance. React escapes the name/id as a text node. */}
+        {channelFilter && (
+          <div
+            data-testid="channel-filter-banner"
+            className="mb-4 flex items-center justify-between p-3 bg-blue-50 dark:bg-blue-900/20 border border-blue-200 dark:border-blue-800 rounded-lg"
+          >
+            <Text className="text-blue-800 dark:text-blue-300">
+              Filtered by channel: <Strong>{filteredChannelName}</Strong>
+            </Text>
+            <button
+              type="button"
+              data-testid="clear-channel-filter"
+              onClick={() => {
+                setChannelFilter(null);
+                // Keep the URL honest without a page reload.
+                if (typeof window !== 'undefined' && window.history?.replaceState) {
+                  window.history.replaceState({}, '', '/widgets');
+                }
+              }}
+              className="text-sm text-blue-700 dark:text-blue-300 hover:underline"
+            >
+              Clear filter
+            </button>
+          </div>
+        )}
+
         {/* Widgets Table */}
         <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700">
-          {widgets.length === 0 ? (
-            <div className="p-8 text-center">
+          {widgets.length === 0 && channels.length > 0 && isAdmin ? (
+            /* KC-21: the user owns channels but no widget. Do not tell them they have nothing. */
+            <div className="p-8 text-center" data-testid="channel-aware-empty-state">
+              <ChatBubbleLeftRightIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
+              <Heading level={3}>
+                You have {channels.length} {channels.length === 1 ? 'channel' : 'channels'} — create a widget to chat with {channels.length === 1 ? 'it' : 'them'}
+              </Heading>
+              <Text className="mt-2">
+                Your {channels.length} {channels.length === 1 ? 'channel' : 'channels'}
+                {/* The clause is OMITTED when the count is unknown — never printed as "0 indexed videos". */}
+                {indexedVideoCount !== null ? ` (${indexedVideoCount} indexed videos)` : ''} can already answer
+                questions. A widget is the chat surface that puts them on your site.
+              </Text>
+              <Button
+                className="mt-4"
+                data-testid="channel-cta"
+                onClick={() => {
+                  resetForm();                              // clobbers createMode + formChannelId — must run FIRST
+                  setCreateMode('channel-based');
+                  setFormChannelId(channels[0].id);
+                  setShowCreateModal(true);
+                }}
+              >
+                <PlusIcon className="h-4 w-4 mr-1" />
+                Create a widget for {channels[0].name}
+              </Button>
+              <div className="mt-3">
+                <button
+                  type="button"
+                  data-testid="standalone-cta"
+                  className="text-sm text-blue-600 hover:text-blue-800 underline"
+                  onClick={() => { resetForm(); setShowCreateModal(true); }}
+                >
+                  Or create a standalone widget with its own content
+                </button>
+              </div>
+            </div>
+          ) : widgets.length === 0 ? (
+            /* Zero channels, or a non-admin (who cannot create channel-based widgets): the standalone path.
+               The admin gate on channel-based creation is NOT widened here. */
+            <div className="p-8 text-center" data-testid="standalone-empty-state">
               <ChatBubbleLeftRightIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
               <Heading level={3}>No Widgets</Heading>
+              {channels.length > 0 && (
+                <Text className="mt-2">
+                  You have {channels.length} {channels.length === 1 ? 'channel' : 'channels'}.
+                </Text>
+              )}
               <Text className="mt-2">Create your first widget to embed a chat interface on your website.</Text>
-              <Button className="mt-4" onClick={() => { resetForm(); setShowCreateModal(true); }}>
+              <Button
+                className="mt-4"
+                data-testid="standalone-cta"
+                onClick={() => { resetForm(); setShowCreateModal(true); }}
+              >
                 <PlusIcon className="h-4 w-4 mr-1" />
                 Create Widget
               </Button>
+            </div>
+          ) : visibleWidgets.length === 0 ? (
+            /* The filter matched nothing. Say so explicitly — do NOT fall back to the full list,
+               and keep this copy distinct from the KC-21 empty state above. */
+            <div className="p-8 text-center" data-testid="filter-empty-notice">
+              <Heading level={3}>No widgets for this channel</Heading>
+              <Text className="mt-2">
+                None of your widgets are connected to {filteredChannelName}. Clear the filter to see all of your widgets.
+              </Text>
             </div>
           ) : (
             <Table>
@@ -832,7 +975,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 </TableRow>
               </TableHead>
               <TableBody>
-                {widgets.map(widget => (
+                {visibleWidgets.map(widget => (
                   <TableRow key={widget.id}>
                     <TableCell>
                       <Strong>{widget.name}</Strong>

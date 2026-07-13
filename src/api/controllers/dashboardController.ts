@@ -1,4 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
+import { Op } from 'sequelize';
 import { AppError } from '../middlewares/errorHandler';
 import { logger } from '../../config/logger';
 import { userService } from '../../services/userService';
@@ -40,13 +41,16 @@ export const getDashboardStats = async (
     const channelIds = channels.map(channel => channel.id);
     
     // Get widget count
-    const widgetCount = channelIds.length > 0 ? 
-      await Widget.count({
-        where: { channelId: channelIds }
-      }) : 0;
-    
+    // KC-20/F-04: standalone widgets (channel_id IS NULL) are owned via user_id. The channelId arm is
+    // kept for legacy widgets whose user_id is NULL. NO channelIds.length short-circuit: an empty array
+    // renders IN (NULL) and matches nothing, which is exactly right INSIDE the OR.
+    const widgetCount = await Widget.count({
+      where: { [Op.or]: [{ userId: user.id }, { channelId: channelIds }] }
+    });
+
     // Get video count
-    const videoCount = channelIds.length > 0 ? 
+    // NOT F-04. Videos are channel-scoped BY DEFINITION, so this short-circuit is correct and stays.
+    const videoCount = channelIds.length > 0 ?
       await Video.count({
         where: { channelId: channelIds }
       }) : 0;
@@ -132,11 +136,13 @@ export const getUserWidgets = async (
     
     const channelIds = channels.map(channel => channel.id);
     
-    // Get widgets for these channels
-    const widgets = channelIds.length > 0 ? 
-      await Widget.findAll({
-        where: { channelId: channelIds }
-      }) : [];
+    // Get the widgets this user OWNS.
+    // KC-20/F-04: standalone widgets (channel_id IS NULL) are owned via user_id. The channelId arm is
+    // kept for legacy widgets whose user_id is NULL. The short-circuit is gone: it returned [] for a
+    // user with no channels WITHOUT RUNNING A QUERY AT ALL.
+    const widgets = await Widget.findAll({
+      where: { [Op.or]: [{ userId: user.id }, { channelId: channelIds }] }
+    });
     
     return res.status(200).json({
       status: 'success',
