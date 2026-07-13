@@ -12,15 +12,15 @@ import { describe, it, expect, jest, beforeEach } from '@jest/globals';
  * 2. THE FILTER KEY. Verified read-only against a live Qdrant point payload (2026-07-11): the
  *    payload chat-copilot writes has top-level keys ['id','payload','tags'], where `tags` is an
  *    array of "key:value" strings (user_id:…, channel_id:…, content_id:…, import_id:…). There is
- *    NO `widget_id` anywhere. `kernelService.deleteVectorsByWidgetId`'s `{key:'widget_id'}` filter
- *    therefore matches ZERO points — a silent no-op. The delete is re-keyed to
- *    `tags = content_id:{id}`, the key the import provably writes.
+ *    NO `widget_id` anywhere. A `{key:'widget_id'}` filter therefore matches ZERO points — a
+ *    silent no-op. The delete is keyed on `tags = content_id:{id}`, which the import provably
+ *    writes. (The `deleteVectorsByWidgetId` that carried the bad filter is gone — see #80.)
  *
  *    ⚠ "a points-delete was issued" is NOT sufficient evidence — that is exactly how a
  *    zero-matching filter passes a unit test. These tests therefore assert the delete is routed
- *    through `deleteVectorsByContentSourceId` (whose filter shape is pinned by the FILTER SHAPE
- *    test at the bottom, which drives the REAL kernel primitive against a mocked fetch) and that
- *    `deleteVectorsByWidgetId` is never used.
+ *    through `deleteVectorsByContentSourceId`, whose filter shape is pinned byte-for-byte by the
+ *    FILTER SHAPE test at the bottom (which drives the REAL kernel primitive against a mocked
+ *    fetch).
  *
  * The RESOLVER IS REAL here on purpose (pure logic over mocked models): the trap being guarded is
  * that the widget must reach it as a FULL row, or a null channelId misclassifies a channel-bound
@@ -75,7 +75,6 @@ jest.mock('../../../../src/services/auth/tokenService', () => ({
 jest.mock('../../../../src/services/kernel/kernelService', () => ({
   kernelService: {
     deleteVectorsByContentSourceId: jest.fn(),
-    deleteVectorsByWidgetId: jest.fn(),
     releaseKernelForWidget: jest.fn(),
   },
 }));
@@ -95,7 +94,6 @@ const mockChannelFindByPk = Channel.findByPk as unknown as MockFn;
 const mockFolderFindByPk = Folder.findByPk as unknown as MockFn;
 const mockContentFindAll = ContentSource.findAll as unknown as MockFn;
 const mockDeleteByContentSource = kernelService.deleteVectorsByContentSourceId as unknown as MockFn;
-const mockDeleteByWidgetId = kernelService.deleteVectorsByWidgetId as unknown as MockFn;
 const mockReleaseKernel = kernelService.releaseKernelForWidget as unknown as MockFn;
 
 const USER_ID = 'u2';
@@ -248,15 +246,6 @@ describe('widgetService.deleteWidgetCentric — KC-10 resolver-routed vector cle
     );
   });
 
-  it('KC-10 filter-key regression: the dead `widget_id` filter is NEVER used', async () => {
-    mockWidgetFindByPk.mockResolvedValue(widgetRow({ slug: 'my-bot' }) as never);
-
-    await widgetService.deleteWidgetCentric(WIDGET_ID, USER_ID);
-
-    // `widget_id` is not a key in the live Qdrant payload — that filter matches zero points.
-    expect(mockDeleteByWidgetId).not.toHaveBeenCalled();
-  });
-
   it('T-23-15: a resolver throw (missing channel row) does NOT block the widget delete', async () => {
     const widget = widgetRow({ channelId: 'chan-gone' });
     mockWidgetFindByPk.mockResolvedValue(widget as never);
@@ -359,5 +348,18 @@ describe('kernelService.deleteVectorsByContentSourceId — the filter matches th
 
     // The key that does NOT exist in the live payload must appear nowhere in the filter.
     expect(init.body).not.toContain('widget_id');
+  });
+
+  /**
+   * #80 — `deleteVectorsByWidgetId` was REMOVED. It filtered on `widget_id`, matched zero points,
+   * and returned 200, so it reported success while deleting nothing. It had no callers; the
+   * content-source path above is the correct primitive. This fails if anyone reintroduces it.
+   */
+  it('kernelService exposes no `deleteVectorsByWidgetId` — a widget_id filter can only no-op', () => {
+    const { kernelService: realKernel } = jest.requireActual<
+      typeof import('../../../../src/services/kernel/kernelService')
+    >('../../../../src/services/kernel/kernelService');
+
+    expect((realKernel as unknown as Record<string, unknown>).deleteVectorsByWidgetId).toBeUndefined();
   });
 });

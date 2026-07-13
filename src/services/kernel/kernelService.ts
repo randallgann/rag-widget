@@ -698,44 +698,16 @@ class KernelService {
   }
 
   /**
-   * Delete all vectors for a widget from Qdrant collection
-   * Uses filter by widget_id to selectively delete only that widget's vectors
-   * @param collectionName The Qdrant collection name
-   * @param widgetId The widget ID to filter by
+   * NOTE: there is deliberately no `deleteVectorsByWidgetId` here (removed in #80).
+   *
+   * Vectors carry no `widget_id` — chat-copilot writes metadata into a `tags` array of
+   * "key:value" strings (user_id:…, channel_id:…, content_id:…), so a filter keyed on
+   * `widget_id` matches zero points, and a zero-match delete is a valid Qdrant request that
+   * returns 200. Such a method reports success while deleting nothing.
+   *
+   * To delete a widget's vectors, enumerate its ContentSource rows and call
+   * `deleteVectorsByContentSourceId` per row — see `widgetService.deleteWidgetVectors`.
    */
-  async deleteVectorsByWidgetId(collectionName: string, widgetId: string): Promise<void> {
-    try {
-      logger.info(`Deleting vectors for widget ${widgetId} from collection ${collectionName}`);
-
-      const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
-      const url = `${qdrantUrl}/collections/${collectionName}/points/delete`;
-
-      const response = await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          filter: {
-            must: [
-              { key: 'widget_id', match: { value: widgetId } }
-            ]
-          }
-        })
-      });
-
-      if (!response.ok) {
-        const errorText = await response.text();
-        throw new Error(`Failed to delete vectors: ${response.status} ${response.statusText} - ${errorText}`);
-      }
-
-      const result = await response.json();
-      logger.info(`Deleted vectors for widget ${widgetId} from ${collectionName}:`, result);
-    } catch (error: any) {
-      logger.error(`Error deleting vectors for widget ${widgetId}:`, error);
-      throw error;
-    }
-  }
 
   /**
    * Delete vectors for a specific content source from Qdrant collection.
