@@ -286,7 +286,11 @@ class ContentSourceService {
         // `channelId` and `slug` are REQUIRED by the resolver: without them it reads a null
         // channelId, misclassifies a channel-bound widget as standalone, and deletes from the
         // stale widget-slug collection — i.e. F-02 all over again.
-        attributes: ['id', 'qdrantCollectionName', 'userId', 'channelId', 'slug']
+        //
+        // 🔴 KC-3: `knowledgeContextId` joins them — it is the FK fast path, and `channelId` is
+        // ALSO what keys collectionNameForWidget's name-authority partition (a standalone widget
+        // must keep its STORED name even when its registry row's origin is 'channel').
+        attributes: ['id', 'name', 'qdrantCollectionName', 'userId', 'channelId', 'slug', 'knowledgeContextId', 'isDemo']
       }]
     });
 

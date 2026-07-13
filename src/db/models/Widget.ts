@@ -20,7 +20,47 @@ export interface WidgetAttributes {
   id: string;
   name: string;
   userId: string | null;              // New: Widget can be owned directly by user
-  channelId: string | null;           // Now optional - widgets can exist independently
+  /**
+   * The channel this widget skins, or null for a standalone widget.
+   *
+   * 🔴 `channel_id` is NOT context-resolution-load-bearing (KC-18 / Phase 24) — AND IT IS NOT
+   * DEAD. It was demoted from ONE job, not retired. Do not delete this column.
+   *
+   * WHICH knowledge context a widget gets now comes from `knowledgeContextId`; for a
+   * channel-bound widget that FK points at the CHANNEL's context row, so the channel-delegation
+   * happens at CREATION/BACKFILL time, not at read time. `resolveForWidget` never reads
+   * `channelId` on the FK fast path.
+   *
+   * WHAT `channel_id` STILL MEANS — four live roles:
+   *
+   *   1. COLLECTION-NAME AUTHORITY. `collectionNameForWidget` reads it to decide whether the
+   *      CHANNEL's computed name wins (channel-bound) or the widget's STORED name wins
+   *      (standalone). That partition CANNOT be keyed on the context row's `origin`, because one
+   *      row can be SHARED by a channel and a standalone widget — a widget slug colliding with a
+   *      channel's `context_id` attaches to that channel's `origin='channel'` row (migration 014
+   *      backfills exactly this). A standalone widget's stored name is the ONLY record of where
+   *      its vectors physically live; keying on `origin` would discard it and orphan its content.
+   *   2. UI LINKAGE. "This widget skins that channel" — the `/widgets?channel=` filter,
+   *      `ChatSession.channelId`, and the dashboard's widget→channel `include`s.
+   *   3. PERSONA BORROWING in `src/services/v1/v1QueryService.ts`, where a channel's widget is
+   *      looked up by `channelId` to reuse its system prompt for programmatic `/v1` answers.
+   *   4. The resolver's LEGACY HEAL PATH for a widget with no FK yet (a row the 014 backfill
+   *      could not reach) — that read is backfill-at-read-time, not resolution.
+   */
+  channelId: string | null;
+  /**
+   * FK to this widget's knowledge_contexts row (KC-16, migration 014).
+   *
+   * A CHANNEL-BOUND widget points at its CHANNEL's row, never one of its own (KC-15) — which
+   * is what demotes `channelId` from context RESOLUTION (KC-18): the resolver reads this FK
+   * first and never needs to ask "do I have a channel?" to know WHICH context it is in.
+   *
+   * `channelId` is NOT dead, and KC-18 does not remove it: it still keys the NAME-AUTHORITY
+   * partition in `collectionNameForWidget` (channel-bound => the channel's computed name wins;
+   * standalone => the STORED name wins — the adopted-demo shield). Those are different
+   * questions. Nullable during rollout; ON DELETE SET NULL.
+   */
+  knowledgeContextId: string | null;
   slug: string | null;                // New: URL-safe identifier for Qdrant collection naming
   description: string | null;         // New: Widget description
   config: WidgetConfig;
@@ -64,7 +104,7 @@ export interface WidgetAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'config' | 'branding' | 'showPoweredBy' |
-  'channelId' | 'userId' | 'slug' | 'description' |
+  'channelId' | 'userId' | 'slug' | 'description' | 'knowledgeContextId' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
@@ -77,6 +117,7 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   public name!: string;
   public userId!: string | null;
   public channelId!: string | null;
+  public knowledgeContextId!: string | null;
   public slug!: string | null;
   public description!: string | null;
   public config!: WidgetConfig;
@@ -118,7 +159,8 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
 
   // Define associations
   static associate(models: any) {
-    // Legacy association - kept for backward compatibility
+    // NOT legacy. `channelId` is demoted from CONTEXT RESOLUTION only (KC-18); it still keys
+    // collection-name authority, UI linkage and the /v1 persona borrow. See WidgetAttributes.
     Widget.belongsTo(models.Channel, {
       foreignKey: 'channelId',
       as: 'channel'
@@ -158,6 +200,13 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
       foreignKey: 'widgetId',
       as: 'guardrailEvents'
     });
+
+    // KC-16: the widget's knowledge-namespace registry row. For a channel-bound widget this
+    // is the CHANNEL's row (KC-15) — it is shared, not private.
+    Widget.belongsTo(models.KnowledgeContext, {
+      foreignKey: 'knowledgeContextId',
+      as: 'knowledgeContext'
+    });
   }
 }
 
@@ -183,12 +232,24 @@ Widget.init(
     },
     channelId: {
       type: DataTypes.UUID,
-      allowNull: true,  // Now optional - widgets can exist independently
+      // Nullable: a standalone widget has no channel. NOT a legacy column — it still keys
+      // collection-name authority (KC-18). See the WidgetAttributes comment before removing it.
+      allowNull: true,
       references: {
         model: 'channels',
         key: 'id'
       },
       field: 'channel_id'
+    },
+    // KC-16 / migration 014. The resolver's FK fast path (KC-17).
+    knowledgeContextId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'knowledge_contexts',
+        key: 'id'
+      },
+      field: 'knowledge_context_id'
     },
     slug: {
       type: DataTypes.STRING(100),

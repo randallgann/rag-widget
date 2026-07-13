@@ -6,6 +6,11 @@ import { logger } from '../../config/logger';
 import { userService } from '../../services/userService';
 import { widgetService, CreateWidgetCentricDto } from '../../services/widget/widgetService';
 import { kernelService } from '../../services/kernel/kernelService';
+import {
+  resolveForChannel,
+  ensureKnowledgeContext,
+} from '../../services/context/knowledgeContextResolver';
+import sequelize from '../../config/db';
 
 /**
  * Get all widgets for the authenticated user
@@ -149,13 +154,39 @@ export const createWidget = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    const widget = await Widget.create({
-      name,
-      channelId,
-      config: config || {},
-      branding: branding || { primaryColor: '#3B82F6', position: 'bottom-right' },
-      showPoweredBy: showPoweredBy !== false,
-      status: 'active'
+    // 🔴 KC-15: a CHANNEL-BOUND widget points at its CHANNEL's context row — NEVER one of its
+    // own. Computing a widget-slug context for a channel-bound widget is the F-05 bug: ingest
+    // has always written channel-bound content into the CHANNEL's collection, so a private
+    // context row here would split the widget's reads from its own content.
+    //
+    // 🔴 resolveForChannel runs BEFORE the transaction, deliberately. It is a READ, but for an
+    // FK-less channel it lazily persists forward — and that `update()` does not know about our
+    // transaction, so it would write OUTSIDE it. Resolving first keeps the heal on its own
+    // (already-committed) footing and leaves the transaction below covering exactly the widget
+    // insert + its linkage. Post-014 this is a pure FK fast-path read anyway (zero writes).
+    const channelRef = await resolveForChannel(channel);
+
+    const widget = await sequelize.transaction(async (t) => {
+      // Attaches to the channel's EXISTING registry row post-014 (same pair -> same row).
+      const kc = await ensureKnowledgeContext(
+        {
+          userId: channelRef.userId,     // the CHANNEL's owner — the F-02/F-05 fix (T-24-13)
+          contextId: channelRef.contextId,
+          origin: 'channel',
+          displayName: channel.name,
+        },
+        t,
+      );
+
+      return Widget.create({
+        name,
+        channelId,
+        knowledgeContextId: kc.id,
+        config: config || {},
+        branding: branding || { primaryColor: '#3B82F6', position: 'bottom-right' },
+        showPoweredBy: showPoweredBy !== false,
+        status: 'active'
+      }, { transaction: t });
     });
 
     res.status(201).json({

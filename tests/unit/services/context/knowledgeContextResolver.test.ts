@@ -27,17 +27,26 @@ jest.mock('../../../../src/db/models/Widget', () => ({
   default: { findByPk: jest.fn() },
 }));
 
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: { findByPk: jest.fn(), findOne: jest.fn(), bulkCreate: jest.fn() },
+}));
+
 import Channel from '../../../../src/db/models/Channel';
 import Folder from '../../../../src/db/models/Folder';
 import Widget from '../../../../src/db/models/Widget';
+import KnowledgeContext from '../../../../src/db/models/KnowledgeContext';
 import { logger } from '../../../../src/config/logger';
 import {
   CollectionType,
   KnowledgeContextRef,
+  ContextOrigin,
   normalizeId,
   resolveForChannel,
   resolveForWidget,
   collectionNameForWidget,
+  ensureKnowledgeContext,
+  computeChannelRefForCreation,
   refForFolder,
   refForDocumentDefault,
   collectionName,
@@ -53,6 +62,24 @@ type LoggerMock = jest.Mock<(message: string, meta?: unknown) => void>;
 const mockedChannelFindByPk = Channel.findByPk as unknown as FindByPkMock<Channel>;
 const mockedFolderFindByPk = Folder.findByPk as unknown as FindByPkMock<Folder>;
 const mockedLoggerWarn = logger.warn as unknown as LoggerMock;
+
+// --- KC-16 registry mocks --------------------------------------------------
+interface KcRow { id: string; userId: string; contextId: string; origin: ContextOrigin }
+const mockedKcFindByPk = KnowledgeContext.findByPk as unknown as jest.Mock<
+  (id: string) => Promise<KcRow | null>
+>;
+const mockedKcFindOne = KnowledgeContext.findOne as unknown as jest.Mock<
+  (opts: unknown) => Promise<KcRow | null>
+>;
+const mockedKcBulkCreate = KnowledgeContext.bulkCreate as unknown as jest.Mock<
+  (rows: unknown, opts?: unknown) => Promise<unknown[]>
+>;
+
+const kcRow = (attrs: Partial<KcRow> & { userId: string; contextId: string }): KcRow => ({
+  id: 'kc-row-id',
+  origin: 'channel',
+  ...attrs,
+});
 
 const DEMO_ACCOUNT_ID = '00000000-0000-0000-0000-000000000001';
 
@@ -127,6 +154,84 @@ const makeProjectedChannel = (attrs: {
     folderId: attrs.folderId ?? null,
   });
 
+// --- KC-3 builders ---------------------------------------------------------
+// `withUpdate` copies EXACTLY the keys handed to it into `dataValues`, so these builders
+// control column PRESENCE precisely — which is the whole subject of the per-column gate.
+
+/** Post-014 row: every identity column loaded, including the FK. */
+const makeFkChannel = (attrs: {
+  id: string;
+  userId: string;
+  folderId?: string | null;
+  contextId?: string | null;
+  qdrantCollectionName?: string | null;
+  knowledgeContextId: string | null;
+  name?: string;
+}): MockChannel =>
+  withUpdate({
+    id: attrs.id,
+    userId: attrs.userId,
+    name: attrs.name ?? 'A Channel',
+    folderId: attrs.folderId ?? null,
+    contextId: attrs.contextId ?? null,
+    qdrantCollectionName: attrs.qdrantCollectionName ?? null,
+    knowledgeContextId: attrs.knowledgeContextId,
+  });
+
+/**
+ * 🔴 THE NEW CLOBBER CLASS: `knowledgeContextId` IS loaded, `contextId` is NOT.
+ * A gate on the instance (or on the FK column alone) would pass this and let a projected
+ * read recompute from `folders` and overwrite the stored identity. Gate B must block it.
+ */
+const makeFkOnlyProjectedChannel = (attrs: {
+  id: string;
+  userId: string;
+  folderId?: string | null;
+  knowledgeContextId: string | null;
+}): MockChannel =>
+  withUpdate({
+    id: attrs.id,
+    userId: attrs.userId,
+    folderId: attrs.folderId ?? null,
+    knowledgeContextId: attrs.knowledgeContextId,
+  });
+
+type MockWidget = Widget & { update: UpdateMock };
+
+/** A widget whose `dataValues` contains EXACTLY the keys given — presence is the point. */
+const makeLoadedWidget = (dataValues: Record<string, unknown>): MockWidget => {
+  const update = jest.fn() as UpdateMock;
+  update.mockResolvedValue(undefined);
+  return {
+    ...dataValues,
+    dataValues,
+    isNewRecord: false,
+    update,
+  } as unknown as MockWidget;
+};
+
+/** A fully-loaded widget row (every column the resolver consults is present). */
+const makeFullRowWidget = (attrs: {
+  id: string;
+  userId?: string | null;
+  channelId?: string | null;
+  slug?: string | null;
+  qdrantCollectionName?: string | null;
+  knowledgeContextId?: string | null;
+  isDemo?: boolean;
+  name?: string;
+}): MockWidget =>
+  makeLoadedWidget({
+    id: attrs.id,
+    name: attrs.name ?? 'A Widget',
+    userId: attrs.userId ?? null,
+    channelId: attrs.channelId ?? null,
+    slug: attrs.slug ?? null,
+    qdrantCollectionName: attrs.qdrantCollectionName ?? null,
+    knowledgeContextId: attrs.knowledgeContextId ?? null,
+    isDemo: attrs.isDemo ?? false,
+  });
+
 /**
  * INDEPENDENT oracle — a from-scratch TypeScript port of chat-copilot's
  * webapi/Models/Storage/QdrantCollectionName.cs `NormalizeId` + `ToString()`.
@@ -147,6 +252,11 @@ const qdrantOracle = (userId: string, contextId: string, type: string): string =
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Safe registry defaults. Nothing that does not LOAD the FK column ever calls findByPk,
+  // so a null default cannot leak into the pre-KC-3 suites below.
+  mockedKcFindByPk.mockResolvedValue(null);
+  mockedKcBulkCreate.mockResolvedValue([]);
+  mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-ensured', userId: 'u1', contextId: 'ctx' }));
 });
 
 // ===========================================================================
@@ -756,5 +866,511 @@ describe('INV-KC byte-parity with chat-copilot QdrantCollectionName.ToString()',
     expect(normalizeId('a  b')).toBe('a--b');
     expect(normalizeId('Ab9')).toBe('Ab9');
     expect(normalizeId('')).toBe('');
+  });
+});
+
+// ===========================================================================
+// KC-17 — FK-FIRST RESOLUTION
+// ===========================================================================
+describe('KC-17 resolveForChannel: the FK is the fast path', () => {
+  it('★ SC-2 FK FAST PATH: a loaded, set FK resolves from the registry row and issues ZERO folder queries', async () => {
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'u1', contextId: 'claude', origin: 'channel' }),
+    );
+    const channel = makeFkChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+      knowledgeContextId: 'kc-1',
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'fk', origin: 'channel' });
+    expect(mockedKcFindByPk).toHaveBeenCalledWith('kc-1');
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled(); // SC-2
+    expect(channel.update).not.toHaveBeenCalled();
+  });
+
+  it('W-1 DANGLING FK (row deleted under a live channel): warns and falls through to stored — never TypeErrors on the hot chat path', async () => {
+    mockedKcFindByPk.mockResolvedValue(null); // FK set, row gone
+    const channel = makeFkChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+      knowledgeContextId: 'kc-gone',
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'stored' });
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      '[knowledge-context] channel FK points at a missing knowledge_contexts row; falling back',
+      expect.objectContaining({ channelId: 'ch-1', knowledgeContextId: 'kc-gone' }),
+    );
+  });
+
+  it('FK loaded-NULL but a stored contextId exists -> returns stored and persists ONLY the FK forward', async () => {
+    mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-9', userId: 'u1', contextId: 'claude' }));
+    const channel = makeFkChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+      knowledgeContextId: null,
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'stored' });
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      [expect.objectContaining({ userId: 'u1', contextId: 'claude', origin: 'channel' })],
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+    // ONLY the FK — the stored identity columns are not rewritten.
+    expect(channel.update).toHaveBeenCalledWith({ knowledgeContextId: 'kc-9' });
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
+  });
+
+  it('both identity columns loaded-NULL -> computes, and persists contextId + collection name + FK', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-new', userId: 'u1', contextId: 'ai-news-daily' }));
+    const channel = makeFkChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: null,
+      knowledgeContextId: null,
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ai-news-daily', source: 'folder-slug' });
+    expect(channel.update).toHaveBeenCalledWith({
+      contextId: 'ai-news-daily',
+      qdrantCollectionName: 'cc-u1-ai-news-daily-default',
+      knowledgeContextId: 'kc-new',
+    });
+  });
+
+  it('DRIFT: the FK row disagrees with the stored contextId -> STORED WINS, logs context-drift, writes nothing (D-05/D-07)', async () => {
+    // The vectors are physically in the collection the STORED name points at. Repairing a
+    // drifted row at runtime is a human's decision; Plan 03 reports this as CHANNEL_DRIFT.
+    mockedKcFindByPk.mockResolvedValue(kcRow({ id: 'kc-1', userId: 'u1', contextId: 'b' }));
+    const channel = makeFkChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'a',
+      qdrantCollectionName: 'cc-u1-a-default',
+      knowledgeContextId: 'kc-1',
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'a', source: 'stored' });
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      'context-drift',
+      expect.objectContaining({ channelId: 'ch-1', fk: 'b', stored: 'a', resolution: 'stored-wins' }),
+    );
+    expect(channel.update).not.toHaveBeenCalled();
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+describe('🔴 KC-17 persistContextForward: the gate is PER-COLUMN, not per-instance', () => {
+  it('🔴 GATE B — THE NEW CLOBBER CLASS: FK loaded, contextId NOT loaded -> computes, returns, and writes NOTHING AT ALL', async () => {
+    // This instance would pass any INSTANCE-level gate ("is knowledgeContextId loaded? yes").
+    // But `contextId` was never SELECTed, so we do not know what is stored — and the computed
+    // answer here is derived from `folders`, which may have been renamed. Writing ANY of it
+    // (including the FK, which would then point at a row derived behind the stored column's
+    // back) is the KC-2 folder-rename clobber wearing a new hat.
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'claude-2' }));
+    const channel = makeFkOnlyProjectedChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      knowledgeContextId: null,
+    });
+
+    expect(Object.prototype.hasOwnProperty.call(channel.dataValues, 'knowledgeContextId')).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(channel.dataValues, 'contextId')).toBe(false);
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude-2', source: 'folder-slug' });
+    expect(channel.update).not.toHaveBeenCalled();        // not contextId, not the collection name...
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();    // ...and not even a registry row.
+  });
+
+  it('🔴 GATE B (W-2): FK + contextId loaded but folderId NOT loaded -> writes nothing (the compute consulted a column it never read)', async () => {
+    // Without folderId in derivedFrom this row would read `folderId === undefined`, fall to
+    // contextId = channel.id, and persist that PLUS an FK pointing at the wrong registry row.
+    const channel = withUpdate({
+      id: 'ch-1',
+      userId: 'u1',
+      contextId: null,
+      qdrantCollectionName: null,
+      knowledgeContextId: null,
+    }) as MockChannel;
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+    expect(channel.update).not.toHaveBeenCalled();
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();
+  });
+
+  it('✅ THE KC-2 HEAL SURVIVES: contextId loaded-NULL but FK NOT loaded -> writes contextId + collection name, and NOT the FK', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    // makeFullRowChannel is the pre-KC-3 projection: no knowledge_context_id column at all.
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1', contextId: null });
+
+    await resolveForChannel(channel);
+
+    expect(channel.update).toHaveBeenCalledWith({
+      contextId: 'ai-news-daily',
+      qdrantCollectionName: 'cc-u1-ai-news-daily-default',
+    });
+    const written = channel.update.mock.calls[0][0];
+    expect(Object.prototype.hasOwnProperty.call(written, 'knowledgeContextId')).toBe(false);
+    // Gate A dropped the FK key, so no registry row is minted from a read that cannot store it.
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();
+  });
+
+  it('neither identity column loaded -> no update, no registry write', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'claude' }));
+    const channel = makeProjectedChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1' });
+
+    await resolveForChannel(channel);
+
+    expect(channel.update).not.toHaveBeenCalled();
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();
+  });
+
+  it('a widget whose dataValues LACKS slug -> Gate B blocks the FK write (it would point at the WRONG row)', async () => {
+    // A widget projected without `slug` computes contextId = widget.id. If that were persisted,
+    // a slugged widget would be FK'd to a namespace it does not own.
+    const widget = makeLoadedWidget({
+      id: 'w-1',
+      userId: 'u1',
+      channelId: null,
+      knowledgeContextId: null,
+      qdrantCollectionName: null,
+    });
+
+    const ref = await resolveForWidget(widget);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'w-1', source: 'widget-id' });
+    expect(widget.update).not.toHaveBeenCalled();
+    expect(mockedKcBulkCreate).not.toHaveBeenCalled();
+  });
+});
+
+// ===========================================================================
+describe('KC-18 resolveForWidget: the FK replaces channelId as the RESOLUTION input', () => {
+  it('★ a loaded, set FK resolves from the registry row and NEVER reads widget.channelId', async () => {
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'u-owner', contextId: 'ai-news-daily', origin: 'channel' }),
+    );
+
+    // A channelId getter that THROWS: any read of it inside resolveForWidget fails the test.
+    // (collectionNameForWidget reads channelId BY DESIGN — see the name-authority suite. This
+    // assertion is deliberately scoped to resolveForWidget only.)
+    const dataValues: Record<string, unknown> = {
+      id: 'w-1',
+      userId: 'u1',
+      slug: 'my-widget',
+      knowledgeContextId: 'kc-1',
+      channelId: 'ch-1',
+    };
+    const widget = {
+      ...dataValues,
+      dataValues,
+      isNewRecord: false,
+      update: jest.fn(),
+      get channelId(): string {
+        throw new Error('resolveForWidget must not read widget.channelId on the FK path (KC-18)');
+      },
+    } as unknown as Widget;
+
+    const ref = await resolveForWidget(widget);
+
+    expect(ref).toEqual({
+      userId: 'u-owner',
+      contextId: 'ai-news-daily',
+      source: 'fk',
+      origin: 'channel',
+    });
+    expect(mockedChannelFindByPk).not.toHaveBeenCalled();
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
+  });
+
+  it('W-1 dangling widget FK -> warns and falls through to the legacy heal path', async () => {
+    mockedKcFindByPk.mockResolvedValue(null);
+    const widget = makeFullRowWidget({ id: 'w-1', userId: 'u1', slug: 'my-widget', knowledgeContextId: 'kc-gone' });
+
+    const ref = await resolveForWidget(widget);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'my-widget', source: 'widget-slug' });
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      '[knowledge-context] widget FK points at a missing knowledge_contexts row; falling back',
+      expect.objectContaining({ widgetId: 'w-1', knowledgeContextId: 'kc-gone' }),
+    );
+  });
+
+  it('LEGACY HEAL: FK-less channel-bound widget delegates to its channel AND persists the CHANNEL row forward (never one of its own)', async () => {
+    mockedChannelFindByPk.mockResolvedValue(
+      makeFkChannel({
+        id: 'ch-1',
+        userId: 'channel-owner',
+        folderId: 'f-1',
+        contextId: 'claude',
+        qdrantCollectionName: 'cc-channel-owner-claude-default',
+        knowledgeContextId: 'kc-1',
+        name: 'The Channel',
+      }),
+    );
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'channel-owner', contextId: 'claude', origin: 'channel' }),
+    );
+    mockedKcFindOne.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'channel-owner', contextId: 'claude', origin: 'channel' }),
+    );
+    const widget = makeFullRowWidget({
+      id: 'w-1',
+      userId: 'widget-owner',
+      channelId: 'ch-1',
+      knowledgeContextId: null,
+    });
+
+    const ref = await resolveForWidget(widget);
+
+    expect(ref).toMatchObject({
+      userId: 'channel-owner',
+      contextId: 'claude',
+      source: 'channel-of-widget',
+    });
+    // KC-15: it points at the CHANNEL's namespace, with the CHANNEL's userId.
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      [expect.objectContaining({ userId: 'channel-owner', contextId: 'claude', origin: 'channel' })],
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+    expect(widget.update).toHaveBeenCalledWith({ knowledgeContextId: 'kc-1' });
+  });
+
+  it('LEGACY HEAL: FK-less standalone widget persists an origin=widget row forward', async () => {
+    mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-w', userId: 'u1', contextId: 'my-widget', origin: 'widget' }));
+    const widget = makeFullRowWidget({ id: 'w-1', userId: 'u1', slug: 'my-widget', knowledgeContextId: null });
+
+    await resolveForWidget(widget);
+
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      [expect.objectContaining({ userId: 'u1', contextId: 'my-widget', origin: 'widget' })],
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+    expect(widget.update).toHaveBeenCalledWith({ knowledgeContextId: 'kc-w' });
+  });
+
+  it('LEGACY HEAL: an FK-less DEMO widget registers with origin=demo', async () => {
+    mockedKcFindOne.mockResolvedValue(
+      kcRow({ id: 'kc-d', userId: DEMO_ACCOUNT_ID, contextId: 'w-demo', origin: 'demo' }),
+    );
+    const widget = makeFullRowWidget({
+      id: 'w-demo',
+      userId: DEMO_ACCOUNT_ID,
+      isDemo: true,
+      knowledgeContextId: null,
+    });
+
+    await resolveForWidget(widget);
+
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      [expect.objectContaining({ userId: DEMO_ACCOUNT_ID, contextId: 'w-demo', origin: 'demo' })],
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+  });
+});
+
+// ===========================================================================
+// 🔴 THE SHIELD. The two tests below are the reason this phase can be shipped.
+// ===========================================================================
+describe('🔴 collectionNameForWidget: name authority is keyed on the WIDGET, never on ref.origin', () => {
+  it('🔴 SHIELD 1 — ADOPTED DEMO WIDGET through the FK: the STORED demo collection name wins (default AND memory)', async () => {
+    // Post-KC-17 the FK says (adopting user, widget.id). The vectors are still physically in
+    // cc-{DEMO_ACCOUNT_ID}-{id}-default, and the stored column is the ONLY record of that.
+    // Recomputing would query an empty collection and silently lose the user's content (D-07).
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'adopting-user-uuid', contextId: 'w-demo', origin: 'widget' }),
+    );
+    const widget = makeFullRowWidget({
+      id: 'w-demo',
+      userId: 'adopting-user-uuid',
+      channelId: null,
+      slug: null,
+      knowledgeContextId: 'kc-1',
+      qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    });
+
+    await expect(collectionNameForWidget(widget, 'default')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    );
+    await expect(collectionNameForWidget(widget, 'memory')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-memory`,
+    );
+  });
+
+  it('🔴🔴 SHIELD 2 — THE W4 SLUG-COLLISION CLASS: a STANDALONE widget sitting on an origin=CHANNEL row still gets its STORED name', async () => {
+    // Migration 014 seeds exactly this: a standalone widget whose slug equals one of the same
+    // user's channel context_ids attaches to that channel's row. The row's origin is 'channel',
+    // but the WIDGET is standalone. If the name-authority partition were keyed on `ref.origin`,
+    // this widget would take the channel branch, DISCARD its stored name, and its vectors would
+    // be orphaned. If this test fails, the partition was keyed on origin. Do not "fix" it by
+    // changing the expectation.
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-shared', userId: 'u1', contextId: 'claude', origin: 'channel' }),
+    );
+    const widget = makeFullRowWidget({
+      id: 'w-1',
+      userId: 'u1',
+      channelId: null, // ← STANDALONE. This, not `origin`, is the partition key.
+      slug: 'claude',
+      knowledgeContextId: 'kc-shared',
+      qdrantCollectionName: 'cc-u1-something-else-default',
+    });
+
+    const result = await collectionNameForWidget(widget, 'default');
+
+    expect(result).toBe('cc-u1-something-else-default');
+    expect(result).not.toBe('cc-u1-claude-default'); // what an origin-keyed partition would return
+  });
+
+  it('CHANNEL-BOUND through the FK: the CHANNEL name wins over a stale stored widget-slug name (F-02/F-05 stays fixed)', async () => {
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'u2', contextId: 'ai-news-daily', origin: 'channel' }),
+    );
+    const widget = makeFullRowWidget({
+      id: 'w-1',
+      userId: 'u1',
+      channelId: 'ch-1', // ← CHANNEL-BOUND
+      slug: 'widget-slug',
+      knowledgeContextId: 'kc-1',
+      qdrantCollectionName: 'cc-u1-widget-slug-default', // the F-05 bug: no data ever lived here
+    });
+
+    const result = await collectionNameForWidget(widget, 'default');
+
+    expect(result).toBe('cc-u2-ai-news-daily-default');
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      'context-drift',
+      expect.objectContaining({ widgetId: 'w-1', resolution: 'channel-authoritative' }),
+    );
+  });
+
+  it('PRESENCE CAVEAT: FK present but channelId NOT loaded -> assumes standalone (stored-wins) and warns about the missing projection', async () => {
+    mockedKcFindByPk.mockResolvedValue(
+      kcRow({ id: 'kc-1', userId: 'u1', contextId: 'ctx', origin: 'channel' }),
+    );
+    const widget = makeLoadedWidget({
+      id: 'w-1',
+      userId: 'u1',
+      slug: 'my-widget',
+      knowledgeContextId: 'kc-1',
+      qdrantCollectionName: 'cc-u1-stored-default',
+      // channelId deliberately ABSENT from dataValues
+    });
+
+    const result = await collectionNameForWidget(widget, 'default');
+
+    // Conservative: identical to the pre-phase answer for an unloaded channelId.
+    expect(result).toBe('cc-u1-stored-default');
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      '[knowledge-context] collectionNameForWidget: channelId not loaded; assuming standalone',
+      expect.objectContaining({ widgetId: 'w-1' }),
+    );
+  });
+});
+
+// ===========================================================================
+describe('ensureKnowledgeContext (T-24-11: ON CONFLICT DO NOTHING, never findOrCreate)', () => {
+  it('bulkCreates with ignoreDuplicates then LOOKS UP the row — a unique violation must never abort the caller transaction', async () => {
+    mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-1', userId: 'u1', contextId: 'claude' }));
+
+    const row = await ensureKnowledgeContext({
+      userId: 'u1',
+      contextId: 'claude',
+      origin: 'channel',
+      displayName: 'Claude',
+    });
+
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      [{ userId: 'u1', contextId: 'claude', origin: 'channel', displayName: 'Claude' }],
+      expect.objectContaining({ ignoreDuplicates: true }),
+    );
+    expect(row.id).toBe('kc-1');
+  });
+
+  it('passes the transaction through to BOTH statements (creation paths need this)', async () => {
+    const t = { id: 'tx' } as never;
+    mockedKcFindOne.mockResolvedValue(kcRow({ id: 'kc-1', userId: 'u1', contextId: 'claude' }));
+
+    await ensureKnowledgeContext({ userId: 'u1', contextId: 'claude', origin: 'channel' }, t);
+
+    expect(mockedKcBulkCreate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ transaction: t }),
+    );
+    expect(mockedKcFindOne).toHaveBeenCalledWith(expect.objectContaining({ transaction: t }));
+  });
+
+  it('an EXISTING row of a different origin wins and is SHARED (one namespace, one row) — never a second insert', async () => {
+    // The W4 collision: a standalone widget whose slug equals a channel context_id of the same
+    // user. ON CONFLICT DO NOTHING absorbs the insert; the lookup returns the CHANNEL's row.
+    mockedKcFindOne.mockResolvedValue(
+      kcRow({ id: 'kc-shared', userId: 'u1', contextId: 'claude', origin: 'channel' }),
+    );
+
+    const row = await ensureKnowledgeContext({ userId: 'u1', contextId: 'claude', origin: 'widget' });
+
+    expect(row.id).toBe('kc-shared');
+    expect(row.origin).toBe('channel'); // the existing row, not the requested origin
+    expect(mockedKcBulkCreate).toHaveBeenCalledTimes(1);
+  });
+
+  it('throws if the follow-up lookup finds nothing (the row vanished — a real error, not a fallback)', async () => {
+    mockedKcFindOne.mockResolvedValue(null);
+
+    await expect(
+      ensureKnowledgeContext({ userId: 'u1', contextId: 'claude', origin: 'channel' }),
+    ).rejects.toThrow(/knowledge context/i);
+  });
+});
+
+// ===========================================================================
+describe('computeChannelRefForCreation (exported for the transactional creation paths)', () => {
+  it('resolves the folder slug inside the caller transaction', async () => {
+    const t = { id: 'tx' } as never;
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    const channel = makeChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1' });
+
+    const ref = await computeChannelRefForCreation(channel, t);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ai-news-daily', source: 'folder-slug' });
+    expect(mockedFolderFindByPk).toHaveBeenCalledWith('f-1', { transaction: t });
+  });
+
+  it('folderless channel -> channel.id, with no folder query at all (D-04 / F-03)', async () => {
+    const channel = makeChannel({ id: 'ch-1', userId: 'u1', folderId: null });
+
+    const ref = await computeChannelRefForCreation(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
   });
 });

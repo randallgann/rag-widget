@@ -102,6 +102,34 @@ const consumptionByKey: Record<string, number> = {
 // Mocks
 // ---------------------------------------------------------------------------
 
+// KC-16: the resolver now imports the KnowledgeContext model, so it must be mocked here
+// alongside the other models — otherwise the real model loads src/config/db and this suite
+// (which stubs config/environment) blows up at import time.
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn().mockImplementation(() => Promise.resolve(null)),
+    findOne: jest.fn().mockImplementation(() =>
+      Promise.resolve({ id: 'kc-new-1', userId: 'user-owner', contextId: 'chan-new-1', origin: 'channel' })
+    ),
+    bulkCreate: jest.fn().mockImplementation(() => Promise.resolve([])),
+  },
+}));
+
+// KC-17: POST /v1/channels now commits the channel row, its knowledge_contexts row, the FK and
+// the key's allowlist entry in ONE transaction. Run the callback inline. (No /v1 contract change:
+// the response body is still the mapped Channel.)
+//
+// The default export stays a REAL Sequelize instance (it never connects — `new Sequelize()` only
+// builds config): models this suite does not mock still run `Model.init` against it.
+jest.mock('../../../../src/config/db', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { Sequelize } = require('sequelize');
+  const instance = new Sequelize('postgres://u:p@localhost:5432/testdb', { logging: false });
+  instance.transaction = (cb: any) => cb({ id: 'mock-tx' });
+  return { __esModule: true, default: instance };
+});
+
 jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService', () => ({
   __esModule: true,
   programmaticApiKeyService: {
@@ -131,10 +159,13 @@ jest.mock('../../../../src/db/models/Channel', () => ({
       return Promise.resolve({
         ...attrs,
         id: 'chan-new-1',
+        folderId: null,
         kernelStatus: 'pending',
         qdrantCollectionStatus: 'pending',
         createdAt: new Date('2026-07-02T00:00:00Z'),
-        lastVideoRefresh: null
+        lastVideoRefresh: null,
+        // KC-17: creation materializes the identity columns + the FK on the returned instance.
+        update: jest.fn().mockImplementation(() => Promise.resolve(undefined))
       });
     })
   }
@@ -267,15 +298,20 @@ describe('/v1 write surface (M2)', () => {
         source_count: 0,
         source_counts: { video: 0, document: 0, website: 0 }
       });
+      // KC-17: the insert joins the creation transaction (channel + registry row + FK + allowlist
+      // entry commit together). The /v1 request/response contract is unchanged.
       expect(Channel.create).toHaveBeenCalledWith(expect.objectContaining({
         name: 'Off-grid Living',
         userId: OWNER
-      }));
+      }), { transaction: { id: 'mock-tx' } });
     });
 
     it('adds the new channel to an allowlist-scoped key (so the key can use it)', async () => {
       await request(app).post('/v1/channels').set(asKey('write-key')).send({ title: 'New' });
-      expect(ApiKeyChannel.create).toHaveBeenCalledWith({ apiKeyId: 'key-write', channelId: 'chan-new-1' });
+      expect(ApiKeyChannel.create).toHaveBeenCalledWith(
+        { apiKeyId: 'key-write', channelId: 'chan-new-1' },
+        { transaction: { id: 'mock-tx' } }
+      );
     });
 
     it('skips the allowlist for an all-channels key', async () => {

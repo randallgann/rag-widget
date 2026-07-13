@@ -435,7 +435,12 @@ export const getChannelPersonaContext = async (req: Request, res: Response, next
       //   2. without them the resolver sees "not loaded", refuses to persist (correct), and
       //      falls back to recomputing — which can disagree with stored truth.
       // The resolver's hasLoadedAttribute() gate is the defense; THIS is the fix.
-      attributes: ['id', 'userId', 'folderId', 'contextId', 'qdrantCollectionName']
+      //
+      // 🔴 KC-3: `knowledgeContextId` is now REQUIRED here too — it is the resolver's FK fast
+      // path (SC-2). Without it the fast path silently never fires. `name` feeds the registry
+      // row's display_name; `folderId` is a Gate-B derivation input (a channel projected without
+      // it would compute contextId = channel.id and FK itself to the wrong row).
+      attributes: ['id', 'name', 'userId', 'folderId', 'contextId', 'qdrantCollectionName', 'knowledgeContextId']
     });
     if (!channel) {
       throw new AppError('Channel not found', 404);

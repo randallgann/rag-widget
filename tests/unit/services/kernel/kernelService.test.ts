@@ -13,6 +13,18 @@ import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals
  * The resolver is REAL (pure logic over the mocked models).
  */
 
+// KC-16: the resolver now imports the KnowledgeContext model, so it must be mocked here
+// alongside the other models — otherwise the real model loads src/config/db and this suite
+// (which stubs config/environment) blows up at import time.
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    bulkCreate: jest.fn(),
+  },
+}));
+
 jest.mock('../../../../src/config/environment', () => ({
   config: {
     kernelApi: { baseUrl: 'http://test-api:3080', authType: 'none', defaultModel: 'gpt-4' },

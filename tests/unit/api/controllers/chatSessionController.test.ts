@@ -4,6 +4,18 @@ import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 const mockFn = () => jest.fn();
 
 // Mock all dependencies BEFORE importing the controller
+// KC-16: the resolver now imports the KnowledgeContext model, so it must be mocked here
+// alongside the other models — otherwise the real model loads src/config/db and this suite
+// (which stubs config/environment) blows up at import time.
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    findByPk: jest.fn(),
+    findOne: jest.fn(),
+    bulkCreate: jest.fn(),
+  },
+}));
+
 jest.mock('@/config/db', () => ({
   __esModule: true,
   default: {

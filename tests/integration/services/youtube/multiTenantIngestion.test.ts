@@ -21,6 +21,21 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 // ---- Mock GCP clients (avoid real network/credentials at construction) ----
+// KC-16: the resolver now imports the KnowledgeContext model, so it must be mocked here
+// alongside the other models — otherwise the real model loads src/config/db and this suite
+// (which stubs config/environment) blows up at import time.
+// Plain functions, not jest.fn() — see the config/db mock note: `jest.resetAllMocks()` would
+// wipe their implementations and ensureKnowledgeContext's lookup would return undefined.
+// This suite asserts nothing about the registry; it just needs it to resolve.
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    findByPk: async () => null,
+    findOne: async () => ({ id: 'kc-1', userId: 'u1', contextId: 'ctx', origin: 'channel' }),
+    bulkCreate: async () => [],
+  },
+}));
+
 jest.mock('@google-cloud/pubsub', () => ({
   PubSub: jest.fn().mockImplementation(() => ({
     subscription: jest.fn().mockReturnValue({
@@ -124,6 +139,13 @@ jest.mock('../../../../src/config/db', () => ({
   default: {
     where: jest.fn((left: any, right: any) => ({ __seqWhere: true, left, right })),
     json: jest.fn((path: string) => ({ __seqJson: path })),
+    // KC-17: channel creation commits the channel row + its knowledge_contexts row + the FK in
+    // one transaction. Run the callback inline — this suite is about per-channel ingest scoping.
+    //
+    // NOTE: a plain function, deliberately NOT jest.fn() — this suite calls `jest.resetAllMocks()`
+    // in beforeEach, which would wipe a jest.fn's implementation and make the transaction return
+    // undefined (so `createChannelWithMetadata` would get an undefined channel back).
+    transaction: (cb: any) => cb({ id: 'mock-tx' }),
   },
 }));
 
@@ -321,6 +343,9 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     (Channel.create as MockFn).mockResolvedValue({
       ...sharedChannelDetails,
       id: 'chan-a', // overridden per test
+      userId: 'u1',
+      folderId: null,
+      update: async () => undefined,
     } as any);
   });
 
@@ -329,6 +354,9 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     (Channel.create as MockFn).mockResolvedValueOnce({
       ...sharedChannelDetails,
       id: 'chan-a',
+      userId: 'u1',
+      folderId: null,
+      update: async () => undefined,
     } as any);
     await channelService.createChannelWithMetadata(sharedChannelDetails, 'user-a', SHARED_API_KEY);
 
@@ -358,6 +386,9 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     (Channel.create as MockFn).mockResolvedValueOnce({
       ...sharedChannelDetails,
       id: 'chan-b',
+      userId: 'u1',
+      folderId: null,
+      update: async () => undefined,
     } as any);
     await channelService.createChannelWithMetadata(sharedChannelDetails, 'user-b', SHARED_API_KEY);
 
@@ -384,7 +415,7 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     const bulkCreateCallsPerUser: Array<{ userId: string; calls: any[][] }> = [];
 
     // User A
-    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-a' } as any);
+    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-a', userId: 'u1', folderId: null, update: async () => undefined } as any);
     (Video.bulkCreate as MockFn).mockImplementation((records: any[]) =>
       Promise.resolve(records.map((r: any, i: number) => ({ id: `a-${i}`, ...r })))
     );
@@ -409,7 +440,7 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     (Video.count as MockFn).mockResolvedValue(2);
 
     // User B
-    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-b' } as any);
+    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-b', userId: 'u1', folderId: null, update: async () => undefined } as any);
     (Video.bulkCreate as MockFn).mockImplementation((records: any[]) =>
       Promise.resolve(records.map((r: any, i: number) => ({ id: `b-${i}`, ...r })))
     );
@@ -442,7 +473,7 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     const allBulkCreateCalls: any[][] = [];
 
     // User A ingestion
-    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-a' } as any);
+    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-a', userId: 'u1', folderId: null, update: async () => undefined } as any);
     (Video.bulkCreate as MockFn).mockImplementation((records: any[]) => {
       return Promise.resolve(records.map((r: any, i: number) => ({ id: `a-${i}`, ...r })));
     });
@@ -466,7 +497,7 @@ describe('MULTI-01: two users, same YouTube channel, independent per-channel vid
     (Video.count as MockFn).mockResolvedValue(2);
 
     // User B ingestion
-    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-b' } as any);
+    (Channel.create as MockFn).mockResolvedValueOnce({ ...sharedChannelDetails, id: 'chan-b', userId: 'u1', folderId: null, update: async () => undefined } as any);
     (Video.bulkCreate as MockFn).mockImplementation((records: any[]) => {
       return Promise.resolve(records.map((r: any, i: number) => ({ id: `b-${i}`, ...r })));
     });

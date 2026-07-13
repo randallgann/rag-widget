@@ -21,6 +21,34 @@ jest.mock('../../../../src/db/models/Channel');
 jest.mock('../../../../src/db/models/Video');
 jest.mock('../../../../src/services/youtube/videoFetcher');
 
+// KC-17: channel creation now commits the channel row + its knowledge_contexts row + the FK in
+// ONE transaction, so the service imports `sequelize` and the KnowledgeContext model. Mock both
+// (the fake transaction just runs its callback) — this suite is about the YouTube ingest paths,
+// not the registry; channelService.contextIdentity.test.ts owns the identity contract.
+// The default export must stay a REAL Sequelize instance (it never connects — `new Sequelize()`
+// only builds config): the models this suite does NOT mock still run `Model.init` against it.
+// Only `transaction` is stubbed, to run its callback inline.
+jest.mock('../../../../src/config/db', () => {
+  // eslint-disable-next-line @typescript-eslint/no-var-requires
+  const { Sequelize } = require('sequelize');
+  const instance = new Sequelize('postgres://u:p@localhost:5432/testdb', { logging: false });
+  instance.transaction = (cb: any) => cb({ id: 'mock-tx' });
+  return { __esModule: true, default: instance };
+});
+
+// NOTE: plain async functions, deliberately NOT jest.fn() — this suite calls
+// `jest.resetAllMocks()` in its beforeEach, which would wipe a jest.fn's implementation and make
+// ensureKnowledgeContext's lookup return undefined. This suite makes no assertions about the
+// registry (channelService.contextIdentity.test.ts owns that); it just needs it to resolve.
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    bulkCreate: async () => [],
+    findOne: async () => ({ id: 'kc-1', userId: 'u1', contextId: 'ctx', origin: 'channel' }),
+    findByPk: async () => null,
+  },
+}));
+
 // Import the function we need to mock
 import { extractVideoIdsFromSearchResults } from '../../../../src/services/youtube/videoFetcher';
 
@@ -333,11 +361,30 @@ describe('ChannelService', () => {
         .map(item => item.id.videoId as string);
     });
 
-    // Mock Channel.create to return a channel with an ID
+    // Mock Channel.create to return a channel with an ID.
+    // KC-17: a REAL `Channel.create` returns a full instance — `userId`, the identity columns,
+    // and an `update()` method. Creation now materializes the knowledge-context identity from
+    // exactly those, so the fixture has to look like the row it is standing in for.
     mockedChannelCreate.mockResolvedValue({
         ...channelDetails,
-        id: 'db-channel-id'
-    });
+        id: 'db-channel-id',
+        name: channelDetails.name,
+        userId,
+        folderId: null,
+        contextId: null,
+        qdrantCollectionName: null,
+        knowledgeContextId: null,
+        isNewRecord: false,
+        dataValues: {
+          id: 'db-channel-id',
+          userId,
+          folderId: null,
+          contextId: null,
+          qdrantCollectionName: null,
+          knowledgeContextId: null,
+        },
+        update: jest.fn(async () => undefined),
+    } as any);
 
     // Mock Video.bulkCreate to return the created videos
     mockedVideoBulkCreate.mockResolvedValue([
@@ -361,7 +408,8 @@ describe('ChannelService', () => {
     it('should create a channel in the database', async () => {
       await channelService.createChannelWithMetadata(channelDetails, userId, apiKey);
 
-      // Verify Channel.create was called with the right arguments
+      // Verify Channel.create was called with the right arguments — and that it joined the
+      // creation transaction (KC-17: the channel row and its registry linkage commit together).
       expect(Channel.create).toHaveBeenCalledWith({
         name: channelDetails.name,
         description: channelDetails.description,
@@ -378,7 +426,7 @@ describe('ChannelService', () => {
           totalProcessed: 0,
         }),
         status: 'active',
-      });
+      }, { transaction: { id: 'mock-tx' } });
     });
 
     it('should fetch videos from YouTube API', async () => {

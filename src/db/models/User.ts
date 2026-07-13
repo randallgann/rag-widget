@@ -66,6 +66,19 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
       foreignKey: 'userId',
       as: 'chatSessions'
     });
+    // KC-16: widget ownership was query-by-column only until now — Widget.belongsTo(User)
+    // existed but the inverse did not, so `user.getWidgets()` / `include: 'widgets'` were
+    // both unavailable.
+    User.hasMany(models.Widget, {
+      foreignKey: 'userId',
+      as: 'widgets'
+    });
+    // KC-16: every knowledge namespace this user owns. UNIQUE is on (user_id, context_id),
+    // so this association IS the tenant boundary of the registry.
+    User.hasMany(models.KnowledgeContext, {
+      foreignKey: 'userId',
+      as: 'knowledgeContexts'
+    });
   }
 }
 
