@@ -181,6 +181,16 @@ spec:
                 name: api-service
                 port:
                   number: 3001
+          # KC-23 (/knowledge). MUST precede the '/' catch-all below, which routes to
+          # frontend:3003 (the landing page). A /knowledge entry placed after it is
+          # runtime-indistinguishable from absence: HTTP 200, landing page, no error.
+          - path: /knowledge
+            pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 3001
           - path: /user-api-keys
             pathType: Prefix
             backend:

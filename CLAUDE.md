@@ -648,7 +648,20 @@ app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*',
 });
 ```
 
-### 3. Kubernetes Ingress (`kubernetes/ingress.yml`)
+### 3. Kubernetes Ingress — **BOTH** `kubernetes/ingress.yml` AND `kubernetes/overlays/production/ingress-prod.yaml`
+
+> ⚠️ **`kubernetes/ingress.yml` is NOT what deploys production.** The live `rag-widget-ingress` on Vultr is
+> rendered from **`kubernetes/overlays/production/ingress-prod.yaml`**. This checklist used to name only
+> `ingress.yml`, and that cost us: the `/knowledge` page (KC-23) was added there, every automated check
+> confirmed the path was present and correctly ordered before the catch-all — and the page would still have
+> served the **landing page** in prod, because the overlay never got the entry. Add the path to **both**
+> files. Verify against the cluster, not the repo:
+> `kubectl get ingress rag-widget-ingress -n rag-widget -o jsonpath='{range .spec.rules[*].http.paths[*]}{.path}{"\n"}{end}'`
+>
+> Also: do **not** `kubectl apply -f kubernetes/ingress.yml` against prod — it lacks the live annotations
+> (cert-manager TLS issuer, ingress class, CORS, rate limits) and applying it **strips them**. Run
+> `kubectl diff` first, always.
+
 Add a path entry **before** the catch-all `/` route (which goes to the landing page):
 ```yaml
       - path: /new-feature
