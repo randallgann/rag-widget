@@ -141,29 +141,73 @@ describe('KC-21 — /widgets channel-aware empty state', () => {
     });
   });
 
-  describe('B. NON-admin with the same 2 channels — THE PERMISSION GATE', () => {
-    it('shows NO channel-based CTA', async () => {
-      renderPage(NON_ADMIN, makeFetch());
-      await waitFor(() => expect(screen.getByTestId('standalone-cta')).toBeInTheDocument());
+  /*
+    B. THE GATE IS NOW "DO YOU OWN CHANNELS", NOT "ARE YOU AN ADMIN".
+    ------------------------------------------------------------------
+    This block used to assert the opposite — that a NON-admin saw no channel CTA. That gate was a
+    bug, not a policy: it locked every non-admin out of their OWN channels, which forced them into
+    standalone widgets, which have channel_id = NULL, which made minting a channel-scoped /v1 key
+    impossible. (The two admin accounts owned ZERO channels; both real users owned two each.)
 
-      expect(screen.queryByTestId('channel-cta')).not.toBeInTheDocument();
-      expect(screen.queryByText(/Create a widget for UC Berkeley AI/)).not.toBeInTheDocument();
+    It was never a security control either — widgetController.createWidget already 403s on
+    `channel.userId !== userId`. The API has always enforced ownership; the UI gate only hid the
+    door. These tests now pin the corrected rule. Ownership enforcement is asserted server-side,
+    where it actually lives (see tests for widgetController).
+  */
+  describe('B. NON-admin WITH 2 channels — sees the channel CTA (the gate is ownership, not role)', () => {
+    it('shows the channel-based CTA — a non-admin who owns channels may use them', async () => {
+      renderPage(NON_ADMIN, makeFetch());
+      await waitFor(() => expect(screen.getByTestId('channel-cta')).toBeInTheDocument());
+
+      // Names the REAL channel — not a generic string that would pass against any render.
+      expect(screen.getByText(/Create a widget for UC Berkeley AI/)).toBeInTheDocument();
     });
 
-    it('non-admin sees no channel-based CTA but DOES keep the standalone CTA', async () => {
+    it('keeps the standalone CTA as well — the channel path is added, not substituted', async () => {
       renderPage(NON_ADMIN, makeFetch());
-      await waitFor(() => expect(screen.getByTestId('standalone-cta')).toBeInTheDocument());
-      expect(screen.queryByTestId('channel-cta')).not.toBeInTheDocument();
+      await waitFor(() => expect(screen.getByTestId('channel-cta')).toBeInTheDocument());
+      expect(screen.getByTestId('standalone-cta')).toBeInTheDocument();
     });
 
-    it('clicking the standalone CTA opens the modal in widget-centric mode (no channel select)', async () => {
+    it('clicking the channel CTA opens the modal in channel-based mode with the channel pre-selected', async () => {
       renderPage(NON_ADMIN, makeFetch());
+      await waitFor(() => expect(screen.getByTestId('channel-cta')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('channel-cta'));
+
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Create Widget' })).toBeInTheDocument());
+      // The toggle exists for a non-admin now, and the channel select is populated.
+      expect(screen.getByTestId('mode-channel-based')).toBeInTheDocument();
+      const select = screen.getByTestId('create-channel-select') as HTMLSelectElement;
+      expect(select.value).toBe('ch1');   // exact id, not "is defined"
+    });
+  });
+
+  /*
+    B2. The REAL gate: a user with NO channels still cannot pick channel-based — for either role.
+    Without this case, "channels.length > 0" could be deleted entirely and block B would still pass.
+  */
+  describe('B2. user with 0 channels — channel-based is genuinely unavailable', () => {
+    const noChannels = () => makeFetch({ channels: [] });
+
+    it('NON-admin with 0 channels: no channel toggle, and the UI says why', async () => {
+      renderPage(NON_ADMIN, noChannels());
       await waitFor(() => expect(screen.getByTestId('standalone-cta')).toBeInTheDocument());
 
       fireEvent.click(screen.getByTestId('standalone-cta'));
-
       await waitFor(() => expect(screen.getByRole('heading', { name: 'Create Widget' })).toBeInTheDocument());
-      expect(screen.queryByTestId('create-channel-select')).not.toBeInTheDocument();
+
+      expect(screen.queryByTestId('mode-channel-based')).not.toBeInTheDocument();
+      expect(screen.getByTestId('mode-standalone-only')).toBeInTheDocument();
+    });
+
+    it('ADMIN with 0 channels: same — role grants nothing without channels', async () => {
+      renderPage(ADMIN, noChannels());
+      await waitFor(() => expect(screen.getByTestId('standalone-cta')).toBeInTheDocument());
+
+      fireEvent.click(screen.getByTestId('standalone-cta'));
+      await waitFor(() => expect(screen.getByRole('heading', { name: 'Create Widget' })).toBeInTheDocument());
+
       expect(screen.queryByTestId('mode-channel-based')).not.toBeInTheDocument();
     });
   });

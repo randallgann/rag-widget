@@ -1,6 +1,6 @@
 /**
  * KC-22 (second half) — /widgets reads ?channel=<id> as a filter, and ?create=true&channel=<id>
- * pre-selects channel-based creation FOR ADMINS ONLY.
+ * pre-selects channel-based creation for any user who OWNS that channel (role is irrelevant).
  *
  * The fixture is THREE widgets across TWO channels plus a standalone. A single-channel fixture
  * would pass identically with and without a filter — so every filter assertion asserts the
@@ -9,8 +9,11 @@
  * URL contract published here (Plan 03's /knowledge cards link into it):
  *   /widgets?channel=<id>              -> list filtered to that channel
  *   /widgets?create=true               -> modal opens (existing behavior)
- *   /widgets?create=true&channel=<id>  -> admin: modal in channel-based mode, channel pre-selected
- *                                         non-admin: modal in widget-centric mode (the gate holds)
+ *   /widgets?create=true&channel=<id>  -> channel is one of YOURS: modal in channel-based mode,
+ *                                         channel pre-selected (admin or not)
+ *                                      -> channel is NOT yours: ignored, modal stays widget-centric
+ *                                         (GET /api/channels is user-scoped, so a foreign id is
+ *                                          simply absent; createWidget also 403s server-side)
  *   When both are present, `create` WINS and the list is NOT also filtered.
  */
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
@@ -146,7 +149,7 @@ describe('KC-22 — /widgets ?channel= filter', () => {
   });
 });
 
-describe('KC-22 — /widgets?create=true&channel= pre-select (ADMIN ONLY)', () => {
+describe("KC-22 — /widgets?create=true&channel= pre-select (gated on OWNERSHIP, not role)", () => {
   beforeEach(() => {
     jest.clearAllMocks();
   });
@@ -165,13 +168,30 @@ describe('KC-22 — /widgets?create=true&channel= pre-select (ADMIN ONLY)', () =
     expect(screen.queryByTestId('channel-filter-banner')).not.toBeInTheDocument();
   });
 
-  it('NON-admin: the modal opens in widget-centric mode — no channel select, no channel-based toggle', async () => {
+  /*
+    The deep link is now keyed on the channel being ONE OF YOUR OWN, not on role. `channels` comes
+    from GET /api/channels, which is user-scoped — so a channel you don't own simply isn't in the
+    list and cannot be pre-selected. (And widgetController.createWidget 403s regardless.)
+  */
+  it('NON-admin: ch2 is one of THEIR channels — modal opens channel-based with ch2 pre-selected', async () => {
     renderPage('/widgets?create=true&channel=ch2', NON_ADMIN);
+
+    await waitFor(() => expect(screen.getByTestId('create-channel-select')).toBeInTheDocument());
+    expect(screen.getByTestId('create-channel-select')).toHaveValue('ch2');
+    expect(screen.getByTestId('mode-channel-based')).toHaveClass('border-blue-500');
+  });
+
+  it('a channel the user does NOT own is ignored — modal falls back to widget-centric, nothing pre-selected', async () => {
+    // 'ch-not-mine' is absent from GET /api/channels (which only returns the caller's own).
+    renderPage('/widgets?create=true&channel=ch-not-mine', NON_ADMIN);
 
     await waitFor(() => expect(screen.getByRole('heading', { name: 'Create Widget' })).toBeInTheDocument());
 
-    expect(screen.queryByTestId('create-channel-select')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('mode-channel-based')).not.toBeInTheDocument();
+    // The toggle still exists (the user owns OTHER channels) but channel-based was NOT auto-selected,
+    // and no foreign id leaked into the form.
+    const select = screen.queryByTestId('create-channel-select') as HTMLSelectElement | null;
+    expect(select?.value ?? '').not.toBe('ch-not-mine');
+    expect(screen.getByTestId('mode-channel-based')).not.toHaveClass('border-blue-500');
   });
 
   it('?create=true alone still opens the modal (existing behavior, unchanged)', async () => {
