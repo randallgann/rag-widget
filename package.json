@@ -17,6 +17,10 @@
     "test": "jest",
     "test:watch": "jest --watch",
     "test:coverage": "jest --coverage",
+    "validate:f04": "./scripts/validate-f04-queries.sh",
+    "validate:f04:self-test": "./scripts/validate-f04-queries.sh --self-test",
+    "validate:migration-013": "./scripts/validate-migration-013.sh",
+    "validate:migration-014": "./scripts/validate-migration-014.sh",
     "db:migrate": "ts-node database/migrate.ts migrate",
     "db:migrate:status": "ts-node database/migrate.ts status",
     "db:migrate:rollback": "ts-node database/migrate.ts rollback"

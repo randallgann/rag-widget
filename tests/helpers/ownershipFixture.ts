@@ -17,6 +17,13 @@
  * real Sequelize against a throwaway Postgres. If the oracle and this fake ever disagree,
  * THE FAKE IS WRONG.
  *
+ *     npm run validate:f04            # buggy-vs-fixed, all 3 F-04 sites, real Sequelize
+ *     npm run validate:f04:self-test  # proves the oracle itself can reject a bad seed
+ *
+ * IF YOU EDIT `matchesWhere`, RUN THE ORACLE. It needs Docker, so it is deliberately NOT part of
+ * `npm test` — which means a drift between this fake and real Sequelize will leave the Jest suite
+ * fully green. That is the whole reason the oracle exists.
+ *
  * NOTE ON `order`: the fake ignores `order` / `attributes` / `include` — they do not change WHICH rows
  * match. Rows come back in SEED ORDER, so the fixture is seeded in the order the controllers'
  * `order: [['createdAt','ASC']]` would produce.
