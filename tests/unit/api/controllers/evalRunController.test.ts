@@ -53,6 +53,19 @@ jest.mock('@/db/models/Widget', () => ({
   default: { findByPk: jest.fn() }
 }));
 
+// KC-10: the controller now imports the knowledge-context resolver (for the collection-info
+// fallback), which pulls in the Channel + Folder models. Mock them, or the real Sequelize models
+// initialize against a mocked db and the suite fails to load.
+jest.mock('@/db/models/Channel', () => ({
+  __esModule: true,
+  default: { findByPk: jest.fn() }
+}));
+
+jest.mock('@/db/models/Folder', () => ({
+  __esModule: true,
+  default: { findByPk: jest.fn() }
+}));
+
 jest.mock('@qdrant/js-client-rest', () => ({
   QdrantClient: jest.fn()
 }));

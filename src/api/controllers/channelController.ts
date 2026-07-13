@@ -353,6 +353,10 @@ export const getChannelById = async (req: Request, res: Response, next: NextFunc
         'config',
         'status',
         'folderId', // Include folderId for context/collection naming
+        // KC-2 (D-05): the MATERIALIZED knowledge-context identity. Surfaced so the
+        // dashboard sees where this channel's vectors actually live.
+        'contextId',
+        'qdrantCollectionName',
         'kernelStatus',
         'kernelError',
         'kernelCreatedAt',
@@ -424,7 +428,14 @@ export const getChannelPersonaContext = async (req: Request, res: Response, next
 
     const channel = await Channel.findOne({
       where: { id: channelId, userId: user.id }, // ownership-scoped
-      attributes: ['id', 'userId', 'folderId']
+      // 🔴 KC-2/B-1: this instance is handed to resolveForChannel (via resolveChannelContextId
+      // below), so the projection MUST carry the identity columns. Two reasons:
+      //   1. it is what makes the STORED fast path fire here (no folder query, and the persona
+      //      key returned is the STORED one — a renamed folder must not change it);
+      //   2. without them the resolver sees "not loaded", refuses to persist (correct), and
+      //      falls back to recomputing — which can disagree with stored truth.
+      // The resolver's hasLoadedAttribute() gate is the defense; THIS is the fix.
+      attributes: ['id', 'userId', 'folderId', 'contextId', 'qdrantCollectionName']
     });
     if (!channel) {
       throw new AppError('Channel not found', 404);

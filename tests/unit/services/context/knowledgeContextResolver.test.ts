@@ -75,6 +75,58 @@ const makeWidget = (
 
 const makeFolder = (attrs: Partial<Folder>): Folder => (attrs as unknown as Folder);
 
+// --- KC-09 channel fixtures ------------------------------------------------
+// The B-1 hazard lives in the difference between these two builders:
+//   makeFullRowChannel   -> `dataValues` HAS the identity keys (value may be null) = "loaded"
+//   makeProjectedChannel -> `dataValues` LACKS them entirely                        = "never SELECTed"
+// `hasOwnProperty` is the ONLY thing that can tell those apart — `!channel.contextId`
+// is `true` for both, and a persist-back on the projected one destroys stored truth.
+type UpdateMock = jest.Mock<(values: Record<string, unknown>) => Promise<unknown>>;
+type MockChannel = Channel & { update: UpdateMock };
+
+const withUpdate = (dataValues: Record<string, unknown>, isNewRecord = false): MockChannel => {
+  const update = jest.fn() as UpdateMock;
+  update.mockResolvedValue(undefined);
+  return {
+    ...dataValues,
+    dataValues,
+    isNewRecord,
+    update,
+  } as unknown as MockChannel;
+};
+
+/** A full row: every identity column was SELECTed (present in dataValues, possibly null). */
+const makeFullRowChannel = (attrs: {
+  id: string;
+  userId: string;
+  folderId?: string | null;
+  contextId?: string | null;
+  qdrantCollectionName?: string | null;
+  isNewRecord?: boolean;
+}): MockChannel =>
+  withUpdate(
+    {
+      id: attrs.id,
+      userId: attrs.userId,
+      folderId: attrs.folderId ?? null,
+      contextId: attrs.contextId ?? null,
+      qdrantCollectionName: attrs.qdrantCollectionName ?? null,
+    },
+    attrs.isNewRecord ?? false,
+  );
+
+/** A projected row: `attributes: ['id','userId','folderId']` — identity keys ABSENT. */
+const makeProjectedChannel = (attrs: {
+  id: string;
+  userId: string;
+  folderId?: string | null;
+}): MockChannel =>
+  withUpdate({
+    id: attrs.id,
+    userId: attrs.userId,
+    folderId: attrs.folderId ?? null,
+  });
+
 /**
  * INDEPENDENT oracle — a from-scratch TypeScript port of chat-copilot's
  * webapi/Models/Storage/QdrantCollectionName.cs `NormalizeId` + `ToString()`.
@@ -143,6 +195,215 @@ describe('resolveForChannel (D-04)', () => {
     const ref = await resolveForChannel(channel);
 
     expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+  });
+});
+
+// ===========================================================================
+describe('KC-09 stored-first channel resolution (D-05 / STORED WINS)', () => {
+  it('stored hit: returns the STORED contextId with source "stored" and NEVER queries Folder', async () => {
+    const channel = makeFullRowChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'stored' });
+    // Success criterion 3: the whole point of KC-2 — zero folder reads on the hot path.
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
+    expect(channel.update).not.toHaveBeenCalled();
+  });
+
+  it('🔴 B-1 PROJECTION SAFETY: a channel loaded WITHOUT the identity columns returns the computed ref and NEVER persists', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'claude' }));
+    const channel = makeProjectedChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1' });
+
+    // `contextId` is absent from dataValues — exactly what `attributes: ['id','userId','folderId']` yields.
+    expect(Object.prototype.hasOwnProperty.call(channel.dataValues, 'contextId')).toBe(false);
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'folder-slug' });
+    expect(channel.update).not.toHaveBeenCalled();
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      '[knowledge-context] channel loaded without identity columns; skipping persist-back',
+      expect.objectContaining({ channelId: 'ch-1' }),
+    );
+  });
+
+  it('🔴 B-1 THE DATA-LOSS SCENARIO: projected AND drifted (folder renamed) — computed ref returned, stored truth NOT overwritten', async () => {
+    // The DB row still stores contextId='claude' (where the vectors physically live), but the
+    // folder was renamed to 'claude-2'. This instance was loaded WITHOUT the identity columns,
+    // so the resolver cannot see the stored value. It must therefore write NOTHING — persisting
+    // 'claude-2' here would destroy the only record of where the vectors are.
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'claude-2' }));
+    const channel = makeProjectedChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1' });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref.contextId).toBe('claude-2'); // pre-KC-2 behavior for this request — no regression
+    expect(channel.update).not.toHaveBeenCalled(); // stored 'claude' survives in the DB
+  });
+
+  it('full-row drift (folder renamed under a stored channel): the STORED value wins and nothing is written', async () => {
+    // Folder slug is now 'claude-2'; stored identity says 'claude'. The vectors are in
+    // cc-u1-claude-default, so 'claude' is the only correct answer. And because the fast path
+    // never reads the folder, the rename is not even visible here — by construction.
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'claude-2' }));
+    const channel = makeFullRowChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'stored' });
+    expect(channel.update).not.toHaveBeenCalled();
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
+  });
+
+  it('SC-5 hand-corrupted row (stored columns disagree with each other): logs context-drift, returns the STORED contextId, writes nothing', async () => {
+    const channel = makeFullRowChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-2-default', // hand-edited: no longer derivable from contextId
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'claude', source: 'stored' });
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      'context-drift',
+      expect.objectContaining({
+        channelId: 'ch-1',
+        stored: 'cc-u1-claude-2-default',
+        computed: 'cc-u1-claude-default',
+        resolution: 'stored-wins',
+      }),
+    );
+    expect(channel.update).not.toHaveBeenCalled(); // never "repair" a drifted row at runtime (D-07)
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled(); // zero extra queries
+  });
+
+  it('no drift warning when the two stored columns agree', async () => {
+    const channel = makeFullRowChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: 'f-1',
+      contextId: 'claude',
+      qdrantCollectionName: 'cc-u1-claude-default',
+    });
+
+    await resolveForChannel(channel);
+
+    expect(mockedLoggerWarn).not.toHaveBeenCalledWith('context-drift', expect.anything());
+  });
+
+  it('lazy persist on a GENUINE loaded-null: foldered channel persists both columns exactly once', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1', contextId: null });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ai-news-daily', source: 'folder-slug' });
+    expect(channel.update).toHaveBeenCalledTimes(1);
+    expect(channel.update).toHaveBeenCalledWith({
+      contextId: 'ai-news-daily',
+      qdrantCollectionName: 'cc-u1-ai-news-daily-default',
+    });
+  });
+
+  it('lazy persist on a GENUINE loaded-null: folderless channel persists the channel-id variant (F-03)', async () => {
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: null, contextId: null });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+    expect(channel.update).toHaveBeenCalledWith({
+      contextId: 'ch-1',
+      qdrantCollectionName: 'cc-u1-ch-1-default',
+    });
+  });
+
+  it('empty-string folder slug on a loaded-null row -> channel.id (mirrors the SQL NULLIF in migration 013)', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: '' }));
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1', contextId: null });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+    expect(channel.update).toHaveBeenCalledWith({
+      contextId: 'ch-1',
+      qdrantCollectionName: 'cc-u1-ch-1-default',
+    });
+  });
+
+  it('an empty-string stored contextId is NOT a stored hit — it falls through to compute', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1', contextId: '' });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ai-news-daily', source: 'folder-slug' });
+  });
+
+  it('persist-back failure is NON-FATAL: the computed ref is still returned', async () => {
+    mockedFolderFindByPk.mockResolvedValue(makeFolder({ slug: 'ai-news-daily' }));
+    const channel = makeFullRowChannel({ id: 'ch-1', userId: 'u1', folderId: 'f-1', contextId: null });
+    channel.update.mockRejectedValue(new Error('db is down'));
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ai-news-daily', source: 'folder-slug' });
+    expect(mockedLoggerWarn).toHaveBeenCalledWith(
+      '[knowledge-context] failed to persist channel identity',
+      expect.objectContaining({ channelId: 'ch-1' }),
+    );
+  });
+
+  it('an unsaved instance (isNewRecord) is never persisted to', async () => {
+    const channel = makeFullRowChannel({
+      id: 'ch-1',
+      userId: 'u1',
+      folderId: null,
+      contextId: null,
+      isNewRecord: true,
+    });
+
+    const ref = await resolveForChannel(channel);
+
+    expect(ref).toEqual({ userId: 'u1', contextId: 'ch-1', source: 'channel-id' });
+    expect(channel.update).not.toHaveBeenCalled();
+  });
+
+  it('a channel-bound widget resolving through a STORED channel carries the stored contextId (source is re-labelled channel-of-widget)', async () => {
+    const widget = makeWidget({ id: 'w-1', channelId: 'ch-1', userId: 'widget-owner' });
+    mockedChannelFindByPk.mockResolvedValue(
+      makeFullRowChannel({
+        id: 'ch-1',
+        userId: 'channel-owner',
+        folderId: 'f-1',
+        contextId: 'claude',
+        qdrantCollectionName: 'cc-channel-owner-claude-default',
+      }),
+    );
+
+    const ref = await resolveForWidget(widget);
+
+    expect(ref).toEqual({
+      userId: 'channel-owner',
+      contextId: 'claude',
+      source: 'channel-of-widget',
+    });
+    expect(mockedFolderFindByPk).not.toHaveBeenCalled();
   });
 });
 
@@ -348,6 +609,31 @@ describe('collectionNameForWidget (RULE 2 — stored-column precedence)', () => 
 
     expect(result).toBe('cc-00000000-0000-0000-0000-000000000001-w-demo-memory');
     expect(result).not.toContain('adopting-user-uuid');
+  });
+
+  it('KC-11 shield still holds after the KC-2 channel changes: an adopted demo widget reads from the STORED demo collection (default AND memory)', async () => {
+    // This is the test that catches a future "simplification" of the precedence rules — e.g.
+    // overriding widgets.qdrant_collection_name with collectionNameForWidget's answer in
+    // transcriptMemoryService.updateWidgetQdrantStatus, or making resolveForWidget stored-first.
+    const widget = makeWidget({
+      id: 'w-demo',
+      channelId: null,
+      slug: null,
+      userId: 'adopting-user-uuid',
+      qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    });
+
+    await expect(collectionNameForWidget(widget, 'default')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-default`,
+    );
+    await expect(collectionNameForWidget(widget, 'memory')).resolves.toBe(
+      `cc-${DEMO_ACCOUNT_ID}-w-demo-memory`,
+    );
+    // ...while resolveForWidget (the INGEST path) still recomputes against the adopting user.
+    // That divergence is real, deliberate, and carried forward to KC-3 — asserted here so it
+    // cannot be "fixed" silently in either direction.
+    const ingestRef = await resolveForWidget(widget);
+    expect(collectionName(ingestRef, 'default')).toBe('cc-adopting-user-uuid-w-demo-default');
   });
 
   it('standalone widget with NO userId and no stored name -> throws (delegates to resolveForWidget)', async () => {

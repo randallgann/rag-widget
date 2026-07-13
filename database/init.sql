@@ -1069,3 +1069,24 @@ COMMENT ON COLUMN programmatic_api_keys.token_budget_period IS
     'Per-key spend cap for the current billing period, in native platform tokens (B5). NULL = no per-key cap (wallet still applies).';
 COMMENT ON COLUMN token_transactions.api_key_id IS
     'Programmatic key that incurred this transaction, for per-key metering (B5). NULL for non-programmatic consumption.';
+
+-- ============================================================================
+-- Materialized channel knowledge-context identity (migration 013, KC-2)
+-- ============================================================================
+--
+-- Added via ALTER because `channels` is created earlier in this file. These are the
+-- SAME idempotent statements as section (1) of
+-- database/migrations/013_channel_context_identity.sql — keep the two in sync.
+--
+-- The migration's BACKFILL UPDATEs are DELIBERATELY NOT COPIED HERE, and that is not
+-- an omission to "fix": a fresh database has no channel/widget/chat_session rows to
+-- backfill or repair. New rows get their identity populated at insert time by the
+-- write paths (the resolver, Plan 02).
+
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS context_id VARCHAR(255);
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS qdrant_collection_name VARCHAR(255);
+
+COMMENT ON COLUMN channels.context_id IS
+    'Materialized knowledge-context identity (D-05). Stores the RAW folder slug (or the raw channel id for a folderless channel) — NOT a normalized value, because the cross-service wire contract carries the raw contextId and chat-copilot normalizes it itself. Authoritative once written: the resolver reads it before recomputing.';
+COMMENT ON COLUMN channels.qdrant_collection_name IS
+    'Materialized Qdrant collection name for this channel: cc-{normalized user_id}-{normalized context_id}-default. Derived from the STORED context_id (stored-wins, D-05) so it always names the collection for the identity the row actually holds.';

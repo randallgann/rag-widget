@@ -16,6 +16,7 @@ import {
   resolveForChannel,
   refForFolder,
   refForDocumentDefault,
+  collectionNameForWidget,
 } from '../context/knowledgeContextResolver';
 
 /**
@@ -1034,6 +1035,20 @@ export class TranscriptMemoryService extends EventEmitter {
   /**
    * Update widget's Qdrant collection status after successful import.
    * Best-effort: logs errors but does not throw (import already succeeded).
+   *
+   * KC-11 — `collectionName` here is `importResponse.collectionName`: the collection
+   * chat-copilot ACTUALLY WROTE THE VECTORS INTO. It is resolver-derived by construction —
+   * chat-copilot builds it from the (userId, channelId) pair this service sends, and that
+   * pair comes from `resolveForWidget` on the import path. So we RECORD it verbatim.
+   *
+   * 🔴 DO NOT "fix" this into `qdrantCollectionName: await collectionNameForWidget(...)`.
+   * `collectionNameForWidget` is stored-first (the adopted-demo shield) while `resolveForWidget`
+   * — which chose the import target — is not, so for an ADOPTED DEMO WIDGET the two answers
+   * differ BY CONSTRUCTION. Overriding would make this column name a collection the import never
+   * wrote to: a column that lies about where the vectors are, which is strictly worse than the
+   * divergence itself. We therefore record the actual target and LOG the disagreement instead.
+   * (The ingest-vs-read divergence is a deliberate KC-3 / Phase 24 carry-forward — fixing it
+   * means moving data, which is a human decision under D-07.)
    */
   private async updateWidgetQdrantStatus(widgetId: string, collectionName: string) {
     try {
@@ -1041,6 +1056,25 @@ export class TranscriptMemoryService extends EventEmitter {
       if (!widget) {
         logger.warn(`Cannot update Qdrant status: widget ${widgetId} not found`);
         return;
+      }
+
+      // Surface (never "correct") a disagreement between where the import wrote and where the
+      // read/delete paths will look. A resolver throw must not block the status update.
+      try {
+        const expected = await collectionNameForWidget(widget, 'default');
+        if (expected !== collectionName) {
+          logger.warn('context-drift', {
+            widgetId,
+            stored: collectionName, // the ACTUAL import target — this is what we persist
+            computed: expected, // where collectionNameForWidget would send a read
+            resolution: 'import-target-wins',
+          });
+        }
+      } catch (driftError: any) {
+        logger.warn('[knowledge-context] could not verify widget collection target', {
+          widgetId,
+          error: driftError?.message,
+        });
       }
 
       const updateData: Record<string, any> = {
