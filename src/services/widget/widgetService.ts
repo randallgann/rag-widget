@@ -910,14 +910,15 @@ class WidgetService {
    *    live, so we resolve instead of skipping.
    *
    * 2. THE FILTER KEY (verified read-only against a LIVE Qdrant point payload, 2026-07-11).
-   *    `kernelService.deleteVectorsByWidgetId` filters on the payload key `widget_id`. That key
-   *    DOES NOT EXIST. The payload chat-copilot writes has top-level keys ['id','payload','tags'],
-   *    where `tags` is an array of "key:value" strings:
+   *    There used to be a `kernelService.deleteVectorsByWidgetId` that filtered on the payload key
+   *    `widget_id`. That key DOES NOT EXIST. The payload chat-copilot writes has top-level keys
+   *    ['id','payload','tags'], where `tags` is an array of "key:value" strings:
    *      user_id:…, channel_id:…, content_id:…, content_title:…, import_id:…, __document_id:…
    *    There is no `widget_id` anywhere — not top-level, not in tags (0 occurrences across a
-   *    20-point scroll). So the widget_id filter matches ZERO points: it is a SILENT NO-OP, and
-   *    has been since it was written. Un-skipping (1) while keeping that filter would just have
+   *    20-point scroll). So the widget_id filter matched ZERO points: it was a SILENT NO-OP, and
+   *    had been since it was written. Un-skipping (1) while keeping that filter would just have
    *    produced a delete that runs, logs success, passes its unit test, and removes nothing.
+   *    That method is gone (#80); this is the only widget vector-delete path.
    *
    *    So we delete by the key the import PROVABLY writes: `tags = content_id:{contentSource.id}`,
    *    enumerating this widget's own ContentSource rows and reusing the proven
