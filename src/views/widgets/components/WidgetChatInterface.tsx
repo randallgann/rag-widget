@@ -609,7 +609,8 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
   // (chatMessageController, via POST /api/chat/usage), which only CHANNEL chat reaches.
   //
   // The fix belongs server-side, in sendTestChatMessage where `result.usage` is already in hand —
-  // not here. Tracked separately; do not "fix" this by re-adding a client-side reporter.
+  // not here. Tracked in #83; do not "fix" this by re-adding a client-side reporter (it reported
+  // by externalMessageId, which the REST path never sets).
 
   useEffect(() => {
     if (inputValue.trim()) {
