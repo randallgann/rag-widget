@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { createLogger } from '../../../utils/logger';
 import { Heading } from '../../../components/heading';
-import { Text } from '../../../components/text';
+import { Text, Strong } from '../../../components/text';
 import { Button } from '../../../components/button';
 import { Input } from '../../../components/input';
 import { Badge } from '../../../components/badge';
@@ -169,9 +169,23 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
           <KeyIcon className="h-5 w-5 text-blue-600" />
           <Heading level={3}>Programmatic API Keys</Heading>
         </div>
+        {/*
+          This message used to say "link this widget to a channel" — which is advice the app
+          cannot take: there is no UI (and no endpoint) to bind an EXISTING widget to a channel.
+          A user following it literally would hunt for a control that does not exist. Point at the
+          path that actually works instead: create a channel-based widget.
+        */}
         <Text className="text-gray-500 dark:text-gray-400">
-          This widget isn't linked to a channel. Programmatic /v1 keys are
-          channel-scoped, so link this widget to a channel to mint one.
+          This is a <Strong>standalone</Strong> widget, and programmatic <code>/v1</code> keys are
+          channel-scoped — so it can't mint one.
+        </Text>
+        <Text className="mt-2 text-gray-500 dark:text-gray-400">
+          A widget's channel is fixed at creation and can't be changed afterwards. To get a key,
+          create a <Strong>channel-based</Strong> widget from the{' '}
+          <a href="/widgets?create=true" className="underline text-blue-600 dark:text-blue-400">
+            Widgets page
+          </a>
+          {' '}(you'll need at least one <a href="/channels" className="underline text-blue-600 dark:text-blue-400">channel</a> first).
         </Text>
       </div>
     );

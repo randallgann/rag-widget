@@ -107,7 +107,12 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [formShowPoweredBy, setFormShowPoweredBy] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [createMode, setCreateMode] = useState<'widget-centric' | 'channel-based'>('widget-centric');
-  const isAdmin = user?.role === 'admin';
+  // NOTE: there is deliberately no `isAdmin` here any more. Widget-to-channel binding is gated on
+  // whether you OWN the channel (it appears in `channels`, which GET /api/channels scopes to the
+  // caller) — never on role. The server is the real boundary: widgetController.createWidget 403s
+  // when `channel.userId !== userId`. Do not reintroduce a role check to "protect" this; it protects
+  // nothing, and the last one locked every non-admin out of their own channels (and out of minting a
+  // channel-scoped /v1 API key, since standalone widgets have channel_id = NULL).
 
   // The number of videos actually INDEXED across this user's channels, from GET /api/overview.
   // `null` = unknown (the fetch failed) — the empty state OMITS the clause rather than printing "0".
@@ -117,8 +122,11 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [channelFilter, setChannelFilter] = useState<string | null>(null);
 
   // The URL contract: ?create=true opens the modal; ?channel=<id> filters the list;
-  // ?create=true&channel=<id> pre-selects channel-based creation FOR ADMINS ONLY —
-  // `create` wins, and the list is NOT also filtered.
+  // ?create=true&channel=<id> pre-selects channel-based creation. `create` wins, and the list is
+  // NOT also filtered. Deep-linking is keyed on the channel being one of YOUR OWN (it must appear in
+  // `channels`, which GET /api/channels scopes to the caller) — not on isAdmin. A stranger's channelId
+  // in the URL simply does not match, so the modal opens in standalone mode; and even if it were
+  // forced through, widgetController.createWidget 403s on `channel.userId !== userId`.
   useEffect(() => {
     const params = new URLSearchParams(location.search);
     const createParam = params.get('create') === 'true';
@@ -126,7 +134,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
     if (createParam) {
       resetForm();                       // clobbers createMode + formChannelId — must run FIRST
-      if (channelParam && isAdmin) {     // THE GATE: a non-admin never enters channel-based mode
+      if (channelParam && channels.some(c => c.id === channelParam)) {
         setCreateMode('channel-based');
         setFormChannelId(channelParam);
       }
@@ -135,7 +143,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     } else {
       setChannelFilter(channelParam);    // null when the param is absent
     }
-  }, [location.search, isAdmin]);
+  }, [location.search, channels]);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -494,7 +502,25 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                 {/* Creation Mode Toggle */}
                 <div>
                   <label className="block text-sm font-medium text-gray-700 dark:text-zinc-300 mb-2">Widget Type</label>
-                  {isAdmin ? (
+                  {/*
+                    Gated on "do you OWN any channels", NOT on isAdmin.
+
+                    This used to be `isAdmin ?`, which locked every non-admin into standalone widgets —
+                    including users who owned channels. That cascaded: a standalone widget has
+                    channel_id = NULL, so its detail page passed channelId=undefined to
+                    <ProgrammaticApiKeys>, whose create handler bails on `!channelId`. The result was a
+                    Create-key button that silently did nothing, and no way to mint a /v1 key at all.
+
+                    The gate was never a security control — widgetController.createWidget already 403s
+                    when `channel.userId !== userId`, so the API has always enforced ownership. It was
+                    also self-defeating: the only two admin accounts owned ZERO channels, while both real
+                    users owned two each. It protected a capability only the accounts that couldn't use
+                    it were allowed to use.
+
+                    channels[] is the caller's OWN channels (GET /api/channels is user-scoped), so
+                    "channels.length > 0" is the condition that actually means something here.
+                  */}
+                  {channels.length > 0 ? (
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -528,11 +554,19 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       </button>
                     </div>
                   ) : (
+                    /* No channels yet -> standalone is genuinely the only option. Say WHY. */
                     <div className="grid grid-cols-1 gap-2">
-                      <div className="p-3 border border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800 rounded-lg cursor-not-allowed opacity-75">
+                      <div
+                        data-testid="mode-standalone-only"
+                        className="p-3 border border-blue-500 bg-blue-50 dark:bg-blue-900/20 ring-2 ring-blue-200 dark:ring-blue-800 rounded-lg"
+                      >
                         <Strong className="block text-sm">Standalone Widget</Strong>
                         <Text className="text-xs text-gray-500 dark:text-gray-400">
                           Add content directly to this widget
+                        </Text>
+                        <Text className="mt-1 text-xs text-gray-500 dark:text-gray-400">
+                          <a href="/channels" className="underline">Add a channel</a> to create a
+                          channel-based widget (required to mint a programmatic API key).
                         </Text>
                       </div>
                     </div>
@@ -896,8 +930,10 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
         {/* Widgets Table */}
         <div className="bg-white dark:bg-zinc-900 rounded-lg border border-gray-200 dark:border-zinc-700">
-          {widgets.length === 0 && channels.length > 0 && isAdmin ? (
-            /* KC-21: the user owns channels but no widget. Do not tell them they have nothing. */
+          {widgets.length === 0 && channels.length > 0 ? (
+            /* KC-21: the user owns channels but no widget. Do not tell them they have nothing.
+               No longer gated on isAdmin — a non-admin who owns channels can now create a
+               channel-based widget, so the channel CTA is the right thing to show them. */
             <div className="p-8 text-center" data-testid="channel-aware-empty-state">
               <ChatBubbleLeftRightIcon className="h-12 w-12 text-gray-400 mx-auto mb-4" />
               <Heading level={3}>
