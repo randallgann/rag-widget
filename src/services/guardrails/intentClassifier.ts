@@ -23,6 +23,7 @@ import {
   EMBEDDING_TOKEN_COST
 } from './types';
 import Widget from '../../db/models/Widget';
+import { collectionNameForWidget } from '../context/knowledgeContextResolver';
 
 /**
  * Options for classification
@@ -125,8 +126,12 @@ class IntentClassifier {
     }
 
     // Step 5: Search Qdrant for similar documents
+    // The stored-column-first precedence now lives INSIDE collectionNameForWidget, so the
+    // old `widget.qdrantCollectionName || …` fallback is folded in: unchanged for standalone
+    // widgets (stored still wins), and the F-02 fix for channel-bound ones (the channel's
+    // collection beats a stale stored widget-slug name).
     const topDocuments = await this.searchQdrant(
-      widget.qdrantCollectionName || this.getCollectionName(widget),
+      await this.getCollectionName(widget),
       embeddingResult.embedding
     );
 
@@ -289,15 +294,12 @@ class IntentClassifier {
   }
 
   /**
-   * Generate collection name from widget
+   * Resolve the collection name to search for a widget.
+   * Resolver-owned (D-03): stored-first for standalone widgets (adopted-demo shield, D-07),
+   * CHANNEL-authoritative for channel-bound widgets (F-02).
    */
-  private getCollectionName(widget: Widget): string {
-    const contextId = widget.slug || widget.id;
-    const userId = widget.userId;
-    if (!userId) {
-      throw new Error('Widget must have a userId for collection naming');
-    }
-    return `cc-${userId}-${contextId}-default`;
+  private async getCollectionName(widget: Widget): Promise<string> {
+    return collectionNameForWidget(widget, 'default');
   }
 
   /**

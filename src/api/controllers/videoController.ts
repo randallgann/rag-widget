@@ -6,6 +6,7 @@ import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { videoProcessorService } from '../../services/processing/videoProcessor';
 import { kernelService } from '../../services/kernel/kernelService';
+import { resolveForChannel, collectionName } from '../../services/context/knowledgeContextResolver';
 
 /**
  * Update video selection status
@@ -512,10 +513,12 @@ export const resetVideoProcessing = async (req: Request, res: Response, next: Ne
         // Resolve the owner's Qdrant collection from the video's channel
         const channel = await Channel.findByPk(video.channelId);
         if (channel) {
-          const prefix = await kernelService.getCollectionNamePrefix(channel);
-          const collectionName = `${prefix}-default`;
-          await kernelService.deleteVectorsByVideoId(collectionName, id);
-          logger.info(`Deleted vectors for video ${id} from collection ${collectionName}`);
+          // KC-02: resolve the channel's context through the resolver (D-03) rather than
+          // going via kernelService.getCollectionNamePrefix. Same string, one owner.
+          const ref = await resolveForChannel(channel);
+          const targetCollection = collectionName(ref, 'default');
+          await kernelService.deleteVectorsByVideoId(targetCollection, id);
+          logger.info(`Deleted vectors for video ${id} from collection ${targetCollection}`);
         } else {
           logger.warn(`Channel ${video.channelId} not found — skipping vector cleanup for video ${id}`);
         }

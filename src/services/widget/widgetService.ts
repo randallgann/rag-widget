@@ -2,12 +2,17 @@ import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
 import Widget from '../../db/models/Widget';
 import Channel from '../../db/models/Channel';
-import Folder from '../../db/models/Folder';
 import ContentSource from '../../db/models/ContentSource';
 import ChatSession, { SessionOrigin } from '../../db/models/ChatSession';
 import User from '../../db/models/User';
 import { tokenService } from '../auth/tokenService';
 import { kernelService } from '../kernel/kernelService';
+import {
+  resolveForChannel,
+  resolveForWidget,
+  collectionName,
+  collectionNameForWidget,
+} from '../context/knowledgeContextResolver';
 import crypto from 'crypto';
 
 /**
@@ -89,34 +94,11 @@ class WidgetService {
   }
 
   /**
-   * Get the Qdrant collection name for a channel
-   */
-  private async getCollectionName(channel: Channel): Promise<string> {
-    let contextId = channel.id;
-
-    if (channel.folderId) {
-      const folder = await Folder.findByPk(channel.folderId);
-      if (folder && folder.slug) {
-        contextId = folder.slug;
-        logger.debug(`Using folder slug "${folder.slug}" for channel ${channel.id} collection name`);
-      }
-    }
-
-    return `cc-${channel.userId}-${contextId}-default`;
-  }
-
-  /**
-   * Get the context ID for a channel (folder slug or channel ID)
+   * Get the context ID for a channel (folder slug or channel ID).
+   * Delegates to the knowledge-context resolver — the single owner of the rules (D-03).
    */
   private async getContextId(channel: Channel): Promise<string> {
-    if (channel.folderId) {
-      const folder = await Folder.findByPk(channel.folderId);
-      if (folder && folder.slug) {
-        logger.debug(`Using folder slug "${folder.slug}" as contextId for channel ${channel.id}`);
-        return folder.slug;
-      }
-    }
-    return channel.id;
+    return (await resolveForChannel(channel)).contextId;
   }
 
   /**
@@ -776,23 +758,11 @@ class WidgetService {
   }
 
   /**
-   * Get collection name for a widget-centric widget
-   * Uses the widget's slug or ID as the context identifier
+   * Get context ID for a widget-centric widget.
+   * Resolver-owned (D-03): a channel-bound widget yields its CHANNEL's contextId.
    */
-  getWidgetCollectionName(widget: Widget): string {
-    const contextId = widget.slug || widget.id;
-    const userId = widget.userId;
-    if (!userId) {
-      throw new Error('Widget must have a userId for collection naming');
-    }
-    return `cc-${userId}-${contextId}-default`;
-  }
-
-  /**
-   * Get context ID for a widget-centric widget
-   */
-  getWidgetContextId(widget: Widget): string {
-    return widget.slug || widget.id;
+  async getWidgetContextId(widget: Widget): Promise<string> {
+    return (await resolveForWidget(widget)).contextId;
   }
 
   /**
@@ -801,7 +771,13 @@ class WidgetService {
    */
   async createWidgetCentric(userId: string, dto: CreateWidgetCentricDto): Promise<Widget> {
     const slug = this.generateSlug(dto.name);
-    const collectionName = `cc-${userId}-${slug}-default`;
+    // The widget row does not exist yet, so resolveForWidget cannot be used — build the ref
+    // for a not-yet-persisted STANDALONE widget inline. Byte-identical to the previous
+    // hand-built name (D-07: no rename).
+    const resolvedCollectionName = collectionName(
+      { userId, contextId: slug, source: 'widget-slug' as const },
+      'default',
+    );
 
     const widget = await Widget.create({
       userId,
@@ -814,7 +790,7 @@ class WidgetService {
       status: 'active',
       kernelStatus: 'pending',
       qdrantCollectionStatus: 'pending',
-      qdrantCollectionName: collectionName,
+      qdrantCollectionName: resolvedCollectionName,
       retryCount: 0
     });
 
@@ -900,12 +876,21 @@ class WidgetService {
    * Delete all vectors for a widget from Qdrant
    */
   private async deleteWidgetVectors(widget: Widget): Promise<void> {
+    // NOTE (KC-10 / Phase 23): this early-return means resolver routing is DEAD for widgets
+    // with a null qdrantCollectionName — we return before the resolver is ever consulted.
+    // Deliberately NOT changed in this phase.
     if (!widget.qdrantCollectionName) {
       return;
     }
 
+    // Route the target through the resolver's precedence contract: a channel-bound widget's
+    // points live in the CHANNEL's collection (KC-04/F-02), while a standalone/adopted-demo
+    // widget keeps hitting its STORED collection (D-07). Deletion is filtered by widget_id,
+    // so pointing at a channel collection can only remove this widget's own points.
+    const target = await collectionNameForWidget(widget, 'default');
+
     // Use kernel service to delete vectors filtered by widget_id
-    await kernelService.deleteVectorsByWidgetId(widget.qdrantCollectionName, widget.id);
+    await kernelService.deleteVectorsByWidgetId(target, widget.id);
   }
 
   /**
@@ -958,8 +943,8 @@ class WidgetService {
       throw new Error('Widget must have userId for widget-centric sessions');
     }
 
-    // Get context directly from widget
-    const contextId = this.getWidgetContextId(widget);
+    // Get context directly from widget (resolver-owned; channel-bound -> channel's context)
+    const contextId = await this.getWidgetContextId(widget);
 
     // Get auth token
     const token = await this.getAuthToken();

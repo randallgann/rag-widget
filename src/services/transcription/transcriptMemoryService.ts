@@ -11,6 +11,12 @@ import Widget from '../../db/models/Widget';
 import ContentSource from '../../db/models/ContentSource';
 import sequelize from '../../config/db';
 import { config } from '../../config/environment';
+import {
+  resolveForWidget,
+  resolveForChannel,
+  refForFolder,
+  refForDocumentDefault,
+} from '../context/knowledgeContextResolver';
 
 /**
  * Interface for video processing completion messages
@@ -349,19 +355,24 @@ export class TranscriptMemoryService extends EventEmitter {
   }
 
   /**
-   * Process widget content by importing to chat-copilot
+   * Process widget content by importing to chat-copilot.
    *
-   * For channel-based widgets (widget.channelId is set):
-   *   - Uses the channel's folder slug as the contextId for Qdrant collection naming
-   *   - Uses the channel's userId for the Qdrant collection
-   *   - This ensures the content is stored in the same collection the channel chat uses
+   * Context resolution is delegated to knowledgeContextResolver (D-03) — this method
+   * no longer carries its own copy of the naming rules:
+   *   - channel-bound widget (widget.channelId set) -> the CHANNEL's ref (channel userId,
+   *     folder slug or channel id as contextId), so content lands in the collection the
+   *     channel chat reads.
+   *   - standalone widget -> widget.userId + (widget.slug || widget.id).
    *
-   * For standalone widgets (widget.userId is set directly):
-   *   - Uses the widget's slug or id as the contextId
-   *   - Uses the message's user_id for the Qdrant collection
+   * AMENDMENT 1 (KC1_USERID_DECISION.md, Option C / rider 1): the standalone branch is
+   * keyed on `widget.userId`, NOT the Pub/Sub message's `user_id`. `validateWidgetAccess`
+   * admits a content request only when `widget.userId === caller`, and the caller becomes
+   * the message `user_id` — so the two are equal by construction for every API-reachable
+   * ingest, and the widgets row is the authoritative one. Do NOT reintroduce a `user_id`
+   * fallback or override: it would re-open the Pub/Sub namespace-injection surface (T-22-15).
    */
   private async processWidgetContent(completionData: WidgetContentCompletionMessage) {
-    const { content_source_id, widget_id, user_id, segments, metadata, message_id, source_type } = completionData;
+    const { content_source_id, widget_id, segments, metadata, message_id, source_type } = completionData;
 
     try {
       logger.info(`Processing widget content for ${content_source_id} (${source_type})`);
@@ -377,52 +388,33 @@ export class TranscriptMemoryService extends EventEmitter {
       // Update content source status to indicate memory import is starting
       await this.updateContentSourceStatus(content_source_id, 'processing', 90, 'memory_import');
 
-      // Determine the collection identifier and effective user ID based on widget ownership model
-      // For channel-based widgets, we need to use the channel's folder slug and userId
-      // to ensure content is stored in the same Qdrant collection the channel chat uses
-      let collectionIdentifier: string;
-      let effectiveUserId: string = user_id;
-      let channel: Channel | null = null;  // META-02: hoisted for channelName enrichment
-
+      // META-02: the channel row is still needed for the channelName enrichment below.
+      // resolveForWidget does not hand the row back, so load it here for channel-bound
+      // widgets. (Yes, the resolver reads it again — Phase 23 removes that lookup via the
+      // materialized column. Correctness and a stable diff beat one cached row.)
+      let channel: Channel | null = null;
       if (widget.channelId) {
-        // Channel-based widget: look up channel and folder
         channel = await Channel.findByPk(widget.channelId);
-        if (!channel) {
-          throw new Error(`Channel not found for widget ${widget_id}: ${widget.channelId}`);
-        }
-
-        // Use channel's userId for Qdrant collection naming
-        effectiveUserId = channel.userId;
-
-        // Use folder slug if available, otherwise fall back to channel ID
-        if (channel.folderId) {
-          const folder = await Folder.findByPk(channel.folderId);
-          if (folder && folder.slug) {
-            collectionIdentifier = folder.slug;
-            logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" as contextId for channel-based widget ${widget_id}`);
-          } else {
-            collectionIdentifier = channel.id;
-            logger.info(`[COLLECTION_DEBUG] No folder slug, using channel ID "${channel.id}" as contextId for widget ${widget_id}`);
-          }
-        } else {
-          collectionIdentifier = channel.id;
-          logger.info(`[COLLECTION_DEBUG] No folder, using channel ID "${channel.id}" as contextId for widget ${widget_id}`);
-        }
-      } else {
-        // Standalone widget: use widget's slug or id
-        collectionIdentifier = widget.slug || widget.id;
-        logger.info(`[COLLECTION_DEBUG] Using widget context "${collectionIdentifier}" for standalone widget ${widget_id}`);
       }
 
-      logger.info(`[COLLECTION_DEBUG] Final context: userId=${effectiveUserId}, contextId=${collectionIdentifier} (collection: cc-${effectiveUserId}-${collectionIdentifier}-default)`);
+      // KC-02: single source of truth for context resolution (D-03).
+      // AMENDMENT 1: for a standalone widget this yields widget.userId — NOT the message's
+      // user_id. That substitution is the ruled-on change (see the method doc above); it is
+      // deliberate, audit-gated, and must not be "fixed" back with a user_id fallback.
+      // resolveForWidget throws for a channel-bound widget whose channel row is missing —
+      // the same error the old inline code raised — and for a standalone widget with a null
+      // userId. Both surface through the existing outer catch as an ingest failure.
+      const ref = await resolveForWidget(widget);
+
+      logger.info(`[COLLECTION_DEBUG] Final context: userId=${ref.userId}, contextId=${ref.contextId}, source=${ref.source}`);
 
       // META-02: fetch ContentSource for uploadDate fallback (D-09)
       const contentSourceRecord = await ContentSource.findByPk(content_source_id);
 
       // Prepare import request for chat-copilot
       const importRequest: ChatCopilotImportRequest = {
-        userId: effectiveUserId,
-        channelId: collectionIdentifier,  // contextId for chat-copilot collection naming
+        userId: ref.userId,
+        channelId: ref.contextId,  // RAW contextId — chat-copilot builds the collection name itself
         contentId: content_source_id,
         contentTitle: metadata.title,
         contentUrl: `content://${source_type}/${content_source_id}`,
@@ -611,30 +603,17 @@ export class TranscriptMemoryService extends EventEmitter {
         return;
       }
 
-      // Determine the collection identifier for Qdrant naming
-      // Use folder slug if available, otherwise fallback to channel ID
-      let collectionIdentifier = video.channelId;
-      logger.info(`[COLLECTION_DEBUG] Channel ${channel.id} has folderId: ${channel.folderId || 'NULL'}`);
-      if (channel.folderId) {
-        const folder = await Folder.findByPk(channel.folderId);
-        logger.info(`[COLLECTION_DEBUG] Folder lookup result: ${folder ? `found (slug: ${folder.slug || 'NULL'})` : 'NOT FOUND'}`);
-        if (folder && folder.slug) {
-          collectionIdentifier = folder.slug;
-          logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" for video ${video_id}`);
-        } else {
-          logger.info(`[COLLECTION_DEBUG] No folder slug available, using channel ID: ${video.channelId}`);
-        }
-      } else {
-        logger.info(`[COLLECTION_DEBUG] No folderId on channel, using channel ID: ${video.channelId}`);
-      }
-      logger.info(`[COLLECTION_DEBUG] Final collectionIdentifier: ${collectionIdentifier}`);
+      // KC-02: context resolution delegated to the resolver (D-03). Same rule as before —
+      // folder slug when the channel has one, else the raw channel id (F-03 legacy branch).
+      const ref = await resolveForChannel(channel);
+      logger.info(`[COLLECTION_DEBUG] Video ${video_id} context: ${ref.contextId} (source=${ref.source})`);
 
       // Prepare import request for chat-copilot
-      // Note: channelId is used by chat-copilot to construct the Qdrant collection name
-      // We pass the folder slug (if available) instead of the channel ID for user-friendly naming
+      // Note: channelId carries the RAW contextId — chat-copilot builds the Qdrant
+      // collection name from the (userId, contextId) pair itself (D-01).
       const importRequest: ChatCopilotImportRequest = {
-        userId: channel.userId,
-        channelId: collectionIdentifier,
+        userId: ref.userId,
+        channelId: ref.contextId,
         contentId: video_id,
         contentTitle: transcriptData.video_title || video.title,
         contentUrl: transcriptData.video_url || completionData.video_url,
@@ -844,36 +823,34 @@ export class TranscriptMemoryService extends EventEmitter {
       // Update upload status to indicate memory import is starting
       await this.updateUploadStatus(upload_id, 'processing', 90, 'memory_import');
 
-      // Determine the collection identifier for Qdrant naming
-      // channel_id in document messages is actually the folderId
-      // Use folder slug if available, otherwise fallback to 'default'
-      let collectionIdentifier = 'default';
+      // KC-02: context resolution delegated to the resolver (D-03).
+      // channel_id in document messages is actually the folderId. The UUID guard stays —
+      // it prevents a Folder lookup on the literal 'default'.
+      //
+      // The document path keeps using the message's user_id: there is no widget row to be
+      // authoritative here, so AMENDMENT 1 (which scopes only the widget branch) does not apply.
       logger.info(`[COLLECTION_DEBUG] Document ${upload_id} has channel_id (folderId): ${channel_id || 'NULL'}`);
 
-      // Only look up folder if channel_id is a valid UUID (not null, not 'default')
       const isValidUuid = channel_id && channel_id !== 'default' &&
         /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(channel_id);
 
+      // D-04 fallback: no valid folder -> the literal 'default' contextId.
+      let ref = refForDocumentDefault(user_id);
       if (isValidUuid) {
         const folder = await Folder.findByPk(channel_id);
         logger.info(`[COLLECTION_DEBUG] Folder lookup result: ${folder ? `found (slug: ${folder.slug || 'NULL'})` : 'NOT FOUND'}`);
         if (folder && folder.slug) {
-          collectionIdentifier = folder.slug;
-          logger.info(`[COLLECTION_DEBUG] Using folder slug "${folder.slug}" for document ${upload_id}`);
-        } else {
-          logger.info(`[COLLECTION_DEBUG] No folder slug available, using 'default'`);
+          ref = refForFolder(user_id, folder.slug);
         }
-      } else {
-        logger.info(`[COLLECTION_DEBUG] No valid folderId, using 'default'`);
       }
-      logger.info(`[COLLECTION_DEBUG] Final collectionIdentifier: ${collectionIdentifier}`);
+      logger.info(`[COLLECTION_DEBUG] Document ${upload_id} context: ${ref.contextId} (source=${ref.source})`);
 
       // Prepare import request for chat-copilot
-      // Note: channelId is used by chat-copilot to construct the Qdrant collection name
-      // We pass the folder slug (if available) for user-friendly naming
+      // Note: channelId carries the RAW contextId — chat-copilot builds the Qdrant
+      // collection name from the (userId, contextId) pair itself (D-01).
       const importRequest: ChatCopilotImportRequest = {
-        userId: user_id,
-        channelId: collectionIdentifier,
+        userId: ref.userId,
+        channelId: ref.contextId,
         contentId: upload_id,
         contentTitle: metadata.title || upload.title,
         contentUrl: `document://${upload_id}/${metadata.filename}`,

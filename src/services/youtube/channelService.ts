@@ -15,6 +15,7 @@ import {
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
 import { kernelService } from '../kernel/kernelService';
+import { resolveForChannel, collectionName } from '../context/knowledgeContextResolver';
 import { config } from '../../config/environment';
 // Op operator not currently used
 import { AppError } from '../../api/middlewares/errorHandler';
@@ -760,47 +761,34 @@ export class ChannelService {
         return;
       }
 
-      // Determine the collection name prefix based on folder slug or channel ID
-      let baseCollectionName: string;
-
-      if (channel.folderId) {
-        // Try to get the folder slug for the collection name
-        const folder = await Folder.findByPk(channel.folderId);
-        if (folder && folder.slug) {
-          baseCollectionName = `cc-${channel.userId}-${folder.slug}`;
-          logger.info(`Using folder slug "${folder.slug}" for Qdrant cleanup`);
-        } else {
-          // Fallback to channel ID
-          baseCollectionName = `cc-${channel.userId}-${channelId}`;
-        }
-      } else {
-        // Legacy pattern: cc-{userId}-{channelId}-{type}
-        baseCollectionName = `cc-${channel.userId}-${channelId}`;
-      }
-
+      // KC-02: the resolver owns the naming rules (D-03). Its channel rule already covers
+      // all three branches this used to hand-code — foldered channel, foldered channel with
+      // a missing/slug-less folder row, and the legacy no-folder channel (F-03).
+      const ref = await resolveForChannel(channel);
       const collections = [
-        `${baseCollectionName}-default`,  // Transcript embeddings
-        `${baseCollectionName}-memory`    // Chat message memory
+        collectionName(ref, 'default'),  // Transcript embeddings
+        collectionName(ref, 'memory')    // Chat message memory
       ];
+      logger.info(`Qdrant cleanup for channel ${channelId} using contextId=${ref.contextId} (source=${ref.source})`);
 
       // Delete directly from Qdrant instead of relying on chat-copilot API
       const qdrantUrl = process.env.QDRANT_URL || 'http://qdrant:6333';
 
-      for (const collectionName of collections) {
+      for (const name of collections) {
         try {
-          const response = await fetch(`${qdrantUrl}/collections/${collectionName}`, {
+          const response = await fetch(`${qdrantUrl}/collections/${name}`, {
             method: 'DELETE',
           });
 
           if (response.ok) {
-            logger.info(`Successfully deleted Qdrant collection: ${collectionName}`);
+            logger.info(`Successfully deleted Qdrant collection: ${name}`);
           } else if (response.status === 404) {
-            logger.debug(`Qdrant collection not found (already deleted): ${collectionName}`);
+            logger.debug(`Qdrant collection not found (already deleted): ${name}`);
           } else {
-            logger.warn(`Failed to delete Qdrant collection ${collectionName}: ${response.status} ${response.statusText}`);
+            logger.warn(`Failed to delete Qdrant collection ${name}: ${response.status} ${response.statusText}`);
           }
         } catch (collectionError) {
-          logger.error(`Error deleting Qdrant collection ${collectionName}`, collectionError);
+          logger.error(`Error deleting Qdrant collection ${name}`, collectionError);
           // Continue with next collection even if one fails
         }
       }

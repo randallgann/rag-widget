@@ -210,6 +210,12 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
         id: 'widget-1',
         channelId: null,
         slug: 'test-slug',
+        // AMENDMENT 1 (KC1_USERID_DECISION.md): the standalone ingest branch resolves its
+        // context from widget.userId, not the Pub/Sub message's user_id — so the widget row
+        // must carry one. validateWidgetAccess guarantees widget.userId === the caller (which
+        // becomes the message user_id), so 'user-1' here mirrors the only shape reachable in
+        // production. The expected collection name is unchanged: cc-user-1-test-slug-default.
+        userId: 'user-1',
         update: mockResolvedValue(undefined),
       };
       (Widget.findByPk as MockFn).mockResolvedValue(mockWidget);

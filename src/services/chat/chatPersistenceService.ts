@@ -1,7 +1,9 @@
 import ChatSession from '../../db/models/ChatSession';
 import ChatMessage from '../../db/models/ChatMessage';
+import Channel from '../../db/models/Channel';
 import { ChatSession as ChatServiceSession, ChatMessage as ChatServiceMessage } from './types';
 import { createLogger } from '../../utils/logger';
+import { resolveForChannel } from '../context/knowledgeContextResolver';
 
 const logger = createLogger('CHAT PERSISTENCE');
 
@@ -28,15 +30,23 @@ class ChatPersistenceService {
       });
 
       if (!session) {
+        // Resolve the knowledge context rather than storing the raw channelId (F-01 / KC-03).
+        // This function only receives a channelId, so the row must be loaded here.
+        const channel = await Channel.findByPk(channelId);
+        if (!channel) {
+          throw new Error(`Channel not found: ${channelId}`);
+        }
+        const ref = await resolveForChannel(channel);
+
         // Create a new session
         session = await ChatSession.create({
           userId,
           channelId,
           title: title || `Channel Chat - ${channelId}`,
-          contextId: channelId,
+          contextId: ref.contextId,
           isActive: true
         });
-        logger.info(`Created new chat session ${session.id} for user ${userId} and channel ${channelId}`);
+        logger.info(`Created new chat session ${session.id} for user ${userId} and channel ${channelId} (contextId=${ref.contextId}, source=${ref.source})`);
       } else {
         logger.debug(`Found existing chat session ${session.id} for user ${userId} and channel ${channelId}`);
       }

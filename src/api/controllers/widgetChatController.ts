@@ -10,6 +10,7 @@ import { intentClassifier } from '../../services/guardrails/intentClassifier';
 import { EMBEDDING_TOKEN_COST, ESTIMATED_LLM_RESPONSE_TOKENS } from '../../services/guardrails/types';
 import GuardrailEvent from '../../db/models/GuardrailEvent';
 import { widgetService } from '../../services/widget/widgetService';
+import { resolveForWidget } from '../../services/context/knowledgeContextResolver';
 
 const logger = createLogger('WIDGET CHAT');
 
@@ -53,6 +54,14 @@ export const createWidgetChatSession = async (req: Request, res: Response, next:
       throw new AppError('Widget not found or access denied', 404);
     }
 
+    // Resolve the widget's knowledge context (KC-04). For a STANDALONE widget this yields the
+    // same string as before (widget.slug || widget.id). For a CHANNEL-BOUND widget it now yields
+    // the CHANNEL's contextId — the F-02 fix: the dashboard test chat was querying
+    // cc-{userId}-{widgetSlug}-default while ingestion wrote transcripts into the channel's
+    // collection. Throws (-> existing 500 path) if a channel-bound widget's channel row is
+    // missing or a standalone widget has no userId.
+    const ref = await resolveForWidget(widget);
+
     // Create chat session with widget reference
     const chatSession = await ChatSession.create({
       userId,
@@ -62,11 +71,11 @@ export const createWidgetChatSession = async (req: Request, res: Response, next:
       systemDescription,
       externalSessionId,
       sessionOrigin: sessionOrigin as SessionOrigin,
-      contextId: widget.slug || widgetId, // Use widget slug as contextId for Qdrant
+      contextId: ref.contextId,
       isActive: true
     });
 
-    logger.info(`Created chat session ${chatSession.id} for user ${userId} and widget ${widgetId}`);
+    logger.info(`Created chat session ${chatSession.id} for user ${userId} and widget ${widgetId} (contextId=${ref.contextId}, source=${ref.source})`);
 
     res.status(201).json({
       status: 'success',
@@ -226,17 +235,20 @@ export const getOrCreateWidgetChatSession = async (req: Request, res: Response, 
 
     // If no active session exists, create one
     if (!chatSession) {
+      // Channel-bound widgets resolve through their channel (KC-04 / F-02).
+      const ref = await resolveForWidget(widget);
+
       chatSession = await ChatSession.create({
         userId,
         widgetId,
         channelId: widget.channelId, // Also set channelId if widget is channel-based
         title: `Widget Chat - ${widget.name}`,
         sessionOrigin: 'dashboard',
-        contextId: widget.slug || widgetId,
+        contextId: ref.contextId,
         isActive: true
       });
 
-      logger.info(`Created new chat session ${chatSession.id} for widget ${widgetId}`);
+      logger.info(`Created new chat session ${chatSession.id} for widget ${widgetId} (contextId=${ref.contextId}, source=${ref.source})`);
     } else {
       logger.debug(`Found existing chat session ${chatSession.id} for widget ${widgetId}`);
     }

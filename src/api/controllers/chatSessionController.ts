@@ -5,6 +5,7 @@ import ChatMessage from '../../db/models/ChatMessage';
 import Channel from '../../db/models/Channel';
 import User from '../../db/models/User';
 import { createLogger } from '../../utils/logger';
+import { resolveForChannel } from '../../services/context/knowledgeContextResolver';
 // Note: User model kept for associations - use req.resolvedUser from userResolver middleware for lookups
 
 const logger = createLogger('CHAT SESSION');
@@ -36,6 +37,12 @@ export const createChatSession = async (req: Request, res: Response, next: NextF
       throw new AppError('Channel not found or access denied', 404);
     }
 
+    // Resolve the knowledge context from the ALREADY-OWNERSHIP-CHECKED channel row (KC-03).
+    // A foldered channel yields its folder slug; a legacy folderless channel yields channel.id.
+    // Storing the raw channelId here was F-01: it pointed sessions at a Qdrant collection
+    // (cc-{userId}-{channelId}-default) that never existed for foldered channels.
+    const ref = await resolveForChannel(channel);
+
     // Create chat session
     const chatSession = await ChatSession.create({
       userId,
@@ -43,11 +50,11 @@ export const createChatSession = async (req: Request, res: Response, next: NextF
       title,
       systemDescription,
       externalSessionId,
-      contextId: channelId, // Use channelId as contextId by default
+      contextId: ref.contextId,
       isActive: true
     });
 
-    logger.info(`Created chat session ${chatSession.id} for user ${userId} and channel ${channelId}`);
+    logger.info(`Created chat session ${chatSession.id} for user ${userId} and channel ${channelId} (contextId=${ref.contextId}, source=${ref.source})`);
 
     res.status(201).json({
       status: 'success',
@@ -272,15 +279,18 @@ export const getOrCreateChatSession = async (req: Request, res: Response, next: 
 
     // If no active session exists, create one
     if (!chatSession) {
+      // Resolve from the already-ownership-checked channel row (KC-03 / F-01).
+      const ref = await resolveForChannel(channel);
+
       chatSession = await ChatSession.create({
         userId,
         channelId,
         title: `Channel Chat - ${channel.name}`,
-        contextId: channelId,
+        contextId: ref.contextId,
         isActive: true
       });
 
-      logger.info(`Created new chat session ${chatSession.id} for channel ${channelId}`);
+      logger.info(`Created new chat session ${chatSession.id} for channel ${channelId} (contextId=${ref.contextId}, source=${ref.source})`);
     } else {
       logger.debug(`Found existing chat session ${chatSession.id} for channel ${channelId}`);
     }
