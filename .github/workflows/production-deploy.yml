@@ -11,6 +11,11 @@ env:
   REGISTRY: registry.llmexpert.io
   NAMESPACE: rag-widget
 
+# Least privilege. security-events: write is deliberately NOT granted — nothing uploads to the
+# Security tab (see the Trivy step: code scanning is unavailable on this private repo).
+permissions:
+  contents: read
+
 jobs:
   test:
     name: Run Tests
@@ -22,7 +27,10 @@ jobs:
     - name: Setup Node.js
       uses: actions/setup-node@v4
       with:
-        node-version: '18'
+        # Must satisfy package.json engines (node >=22) and match the runtime
+        # image (node:22-alpine in the Dockerfile). On 18, `npm ci` aborts with
+        # EBADENGINE and no test ever runs.
+        node-version: '22'
         cache: 'npm'
 
     - name: Install dependencies
@@ -50,19 +58,20 @@ jobs:
     - name: Checkout code
       uses: actions/checkout@v4
 
+    # Trivy now GATES. It previously wrote a SARIF file and failed nothing, and that file was
+    # uploaded to the Security tab — an upload that can never succeed here: this repo is PRIVATE
+    # and code scanning is not enabled (the code-scanning API returns 403 without GitHub Advanced
+    # Security). So the step scanned, published nothing, and blocked nothing: zero signal.
+    # Failing the build on HIGH/CRITICAL is what actually buys security.
     - name: Run Trivy vulnerability scanner
       uses: aquasecurity/trivy-action@master
       with:
         scan-type: 'fs'
         scan-ref: '.'
-        format: 'sarif'
-        output: 'trivy-results.sarif'
-
-    - name: Upload Trivy scan results to GitHub Security tab
-      uses: github/codeql-action/upload-sarif@v2
-      if: always()
-      with:
-        sarif_file: 'trivy-results.sarif'
+        format: 'table'
+        severity: 'HIGH,CRITICAL'
+        exit-code: '1'
+        ignore-unfixed: true
 
     - name: Run npm audit
       run: npm audit --audit-level=high

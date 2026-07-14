@@ -70,13 +70,6 @@ const REJECTION_REASON_LABELS: Record<string, string> = {
   no_documents: 'No Documents'
 };
 
-const REJECTION_REASON_COLORS: Record<string, string> = {
-  off_topic: 'bg-yellow-500',
-  injection: 'bg-red-500',
-  low_relevance: 'bg-orange-500',
-  no_documents: 'bg-gray-500'
-};
-
 const logger = createLogger('GUARDRAIL_ANALYTICS');
 
 export const GuardrailAnalytics: React.FC<GuardrailAnalyticsProps> = ({
@@ -86,7 +79,8 @@ export const GuardrailAnalytics: React.FC<GuardrailAnalyticsProps> = ({
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [timeRange, setTimeRange] = useState<TimeRange>('30d');
-  const [groupBy, setGroupBy] = useState<GroupBy>('day');
+  // No UI control changes the grouping today, so the setter is deliberately not taken.
+  const [groupBy] = useState<GroupBy>('day');
   const [summary, setSummary] = useState<AnalyticsSummary | null>(null);
   const [periodSummaries, setPeriodSummaries] = useState<PeriodSummary[]>([]);
   const [recentRejections, setRecentRejections] = useState<RejectedQuery[]>([]);

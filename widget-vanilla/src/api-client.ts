@@ -135,7 +135,7 @@ export class ApiClient {
       let buffer = '';
       let sources: Array<{ title: string; url?: string }> | undefined;
 
-      while (true) {
+      for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
 

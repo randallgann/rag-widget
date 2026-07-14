@@ -367,12 +367,13 @@ function groupEventsByPeriod(
       case 'hour':
         key = date.toISOString().substring(0, 13) + ':00';
         break;
-      case 'week':
+      case 'week': {
         // Get start of week (Sunday)
         const startOfWeek = new Date(date);
         startOfWeek.setDate(date.getDate() - date.getDay());
         key = startOfWeek.toISOString().substring(0, 10);
         break;
+      }
       case 'month':
         key = date.toISOString().substring(0, 7);
         break;

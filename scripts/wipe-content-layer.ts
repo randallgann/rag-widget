@@ -22,7 +22,7 @@
  */
 
 import { Storage } from '@google-cloud/storage';
-import { QueryTypes } from 'sequelize';
+import { Op, QueryTypes } from 'sequelize';
 import sequelize from '../src/config/db';
 import Channel from '../src/db/models/Channel';
 import Folder from '../src/db/models/Folder';
@@ -107,7 +107,7 @@ async function collectQdrantCollectionNames(): Promise<string[]> {
   // Widget collections (demo / paste-URL widgets with an assigned collection)
   const widgets = await Widget.findAll({
     attributes: ['id', 'qdrantCollectionName'],
-    where: { qdrantCollectionName: { [require('sequelize').Op.ne]: null } } as any,
+    where: { qdrantCollectionName: { [Op.ne]: null } } as any,
   });
 
   for (const widget of widgets) {

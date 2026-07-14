@@ -37,9 +37,6 @@ declare module "express-session" {
   }
 }
 
-// API service URL for redirecting after authentication
-const apiServiceUrl = process.env.API_SERVICE_URL || 'http://localhost:3001';
-
 /**
  * Initialize login flow with PKCE
  */

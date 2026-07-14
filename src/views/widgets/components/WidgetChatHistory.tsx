@@ -10,7 +10,6 @@ import {
   EyeIcon,
   GlobeAltIcon,
   ComputerDesktopIcon,
-  UserIcon,
   ClockIcon,
   ChevronDownIcon,
   ChevronRightIcon
@@ -84,11 +83,6 @@ const formatDate = (dateString: string) => {
     hour: '2-digit',
     minute: '2-digit'
   });
-};
-
-const truncateContent = (content: string, maxLength: number = 100) => {
-  if (content.length <= maxLength) return content;
-  return content.substring(0, maxLength) + '...';
 };
 
 const logger = createLogger('WIDGET_CHAT_HISTORY');

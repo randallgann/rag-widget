@@ -290,6 +290,11 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
         channelId: 'channel-1',
         youtubeId: 'yt-123',
         title: 'Test Video',
+        // META-02: the import reads `(publishedAt ?? createdAt).toISOString()`. A real row always
+        // carries createdAt (Sequelize timestamps), so a fixture without it throws inside the
+        // try/catch and silently strands every assertion below.
+        publishedAt: new Date('2026-01-01T00:00:00Z'),
+        createdAt: new Date('2026-01-02T00:00:00Z'),
       };
       const mockWidget = {
         id: 'widget-1',
@@ -365,6 +370,9 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
       const mockUpload = {
         id: 'upload-1',
         title: 'Test Doc',
+        // META-02 (D-09): documents have no publishedAt, so the import reads
+        // `upload.createdAt.toISOString()` directly — the fixture must carry it.
+        createdAt: new Date('2026-01-02T00:00:00Z'),
       };
       const mockFolder = {
         id: 'folder-1',
@@ -453,6 +461,11 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
         channelId: 'chan-1',
         youtubeId: 'dQw4w9WgXcQ',
         title: 'Test Video',
+        // Without these the import throws, and processTranscript's CATCH block calls
+        // findVideoByYouTubeId — which is exactly the `Video.findOne` this test asserts is
+        // never called. The MULTI-04 assertion below only means anything on the success path.
+        publishedAt: new Date('2026-01-01T00:00:00Z'),
+        createdAt: new Date('2026-01-02T00:00:00Z'),
       };
       const mockChannel = {
         id: 'chan-1',

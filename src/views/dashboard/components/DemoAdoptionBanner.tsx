@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import { CheckCircleIcon, XMarkIcon } from '@heroicons/react/16/solid';
 import { Heading } from '../../../components/heading';
 import { Text } from '../../../components/text';
-import { Button } from '../../../components/button';
 
 interface DemoAdoptionBannerProps {
   demoWidgetId: string;
