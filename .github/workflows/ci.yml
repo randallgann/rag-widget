@@ -1,0 +1,89 @@
+name: CI
+
+# This file used to be production-deploy.yml / "Production Deployment" and carried
+# build-and-push, deploy-staging, deploy-production and notify jobs. Every one of them was fiction:
+#
+#   - They had NEVER run. They were gated on `needs: [test, security-scan]`, and the test job failed
+#     on every commit (`npm ci` aborted: the workflow pinned node 18, package.json engines require
+#     >=22), so the deploy half was never once eligible.
+#   - They pointed at infrastructure that no longer exists: REGISTRY was registry.llmexpert.io
+#     (real pushes go to ord.vultrcr.com), and deploy-staging targeted a `rag-widget-staging`
+#     namespace on the SIT/GKE cluster, which is dormant. Vultr is the only environment.
+#   - Deploying is a MANUAL operation (build linux/amd64 -> push ord.vultrcr.com ->
+#     kubectl rollout restart). Nothing here ever automated it.
+#
+# The first time the test job went green, those jobs finally became eligible, ran, and died at
+# `Log in to Container Registry` ("Username and password required") — proving they had never been
+# wired up at all. Rather than keep a red pipeline that pretends to deploy, this workflow is now
+# exactly what it actually is: a CI gate. Deployment stays manual and deliberate.
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+
+# Least privilege. Nothing here writes to the repo or uploads to the Security tab.
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Run Tests
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    - name: Setup Node.js
+      uses: actions/setup-node@v4
+      with:
+        # Must satisfy package.json engines (node >=22) and match the runtime
+        # image (node:22-alpine in the Dockerfile). On 18, `npm ci` aborts with
+        # EBADENGINE and no test ever runs.
+        node-version: '22'
+        cache: 'npm'
+
+    - name: Install dependencies
+      run: npm ci
+
+    - name: Run linter
+      run: npm run lint
+
+    - name: Run tests
+      run: npm test
+
+    - name: Run test coverage
+      run: npm run test:coverage
+
+    - name: Upload coverage to Codecov
+      uses: codecov/codecov-action@v3
+      with:
+        token: ${{ secrets.CODECOV_TOKEN }}
+        files: ./coverage/lcov.info
+
+  security-scan:
+    name: Security Scan
+    runs-on: ubuntu-latest
+    steps:
+    - name: Checkout code
+      uses: actions/checkout@v4
+
+    # Trivy GATES. It previously wrote a SARIF file and failed nothing, then uploaded that file to
+    # the Security tab — an upload that can never succeed here: this repo is PRIVATE and code
+    # scanning is not enabled, so the code-scanning API returns 403 regardless of token permissions.
+    # So the step scanned, published nothing, and blocked nothing: zero signal.
+    # Failing the build on HIGH/CRITICAL is what actually buys security.
+    - name: Run Trivy vulnerability scanner
+      uses: aquasecurity/trivy-action@master
+      with:
+        scan-type: 'fs'
+        scan-ref: '.'
+        format: 'table'
+        severity: 'HIGH,CRITICAL'
+        exit-code: '1'
+        ignore-unfixed: true
+
+    - name: Run npm audit
+      run: npm audit --audit-level=high
