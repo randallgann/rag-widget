@@ -126,7 +126,8 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
   // Token tracking hook
   // capturedTokenUsageRef / reportTokenUsage / extractTokenUsage are deliberately NOT taken:
-  // nothing on the REST Test Chat path reconciles token usage. See the BILLING GAP note below.
+  // reconciliation happens SERVER-side in sendTestChatMessage (#83), not from the browser.
+  // See the note further down before re-adding a client-side reporter.
   const {
     estimatedTokens,
     setEstimatedTokens,
@@ -597,20 +598,17 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     // No-op: responses come via API, not SignalR
   }, []);
 
-  // ⚠ BILLING GAP — Test Chat token usage is NEVER reconciled to actuals.
+  // Token reconciliation for Test Chat is SERVER-side and deliberately not done here (#83).
   //
-  // A `handleReportTokenUsageImmediately` used to sit here. It was never called: it was written
-  // for the SignalR shape and reported usage by `externalMessageId`, which the REST path does not
-  // set. Removing dead code does not create the gap, so to be explicit about what remains:
+  // This spot used to hold a `handleReportTokenUsageImmediately` that was never called — written
+  // for the SignalR shape, it reported usage keyed by `externalMessageId`, which this REST path
+  // never sets, so it could not have worked even if wired up.
   //
-  // Test Chat PRE-CHARGES an estimate (/api/billing/process-chat-message -> consumeTokens) and
-  // nothing ever trues it up, even though the backend HAS the real promptTokens/completionTokens
-  // and already persists them on the assistant row. `reconcileTokenUsage` has exactly one caller
-  // (chatMessageController, via POST /api/chat/usage), which only CHANNEL chat reaches.
-  //
-  // The fix belongs server-side, in sendTestChatMessage where `result.usage` is already in hand —
-  // not here. Tracked in #83; do not "fix" this by re-adding a client-side reporter (it reported
-  // by externalMessageId, which the REST path never sets).
+  // The client still PRE-CHARGES an estimate (/api/billing/process-chat-message -> consumeTokens)
+  // before sending. `sendTestChatMessage` now trues that up against the real
+  // promptTokens/completionTokens it already has in hand (widgetChatController ->
+  // reconcileTestChatUsage). Do not re-add a client-side reporter: the browser is untrusted, the
+  // id it would report by does not exist on this path, and it would double-reconcile.
 
   useEffect(() => {
     if (inputValue.trim()) {
