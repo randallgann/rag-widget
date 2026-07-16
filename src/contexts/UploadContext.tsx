@@ -143,11 +143,18 @@ const UploadContext = createContext<UploadContextType | undefined>(undefined);
 interface UploadProviderProps {
   children: ReactNode;
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
+  // The provider wraps the whole app, so it mounts BEFORE auth finishes. These let the
+  // initial /api/uploads + /api/folders fetches wait for a token instead of firing token-less
+  // and getting 401s on every page load (issue #73).
+  isAuthenticated?: boolean;
+  hasAccessToken?: boolean;
 }
 
 export const UploadProvider: React.FC<UploadProviderProps> = ({
   children,
-  authenticatedFetch
+  authenticatedFetch,
+  isAuthenticated = false,
+  hasAccessToken = false
 }) => {
   const [uploadJobs, setUploadJobs] = useState<UploadJob[]>([]);
   const [uploads, setUploads] = useState<Upload[]>([]);
@@ -540,44 +547,50 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
       }
     }
 
-    // Fetch data if authenticatedFetch is available
-    if (authenticatedFetch && typeof authenticatedFetch === 'function') {
-      hasLoadedRef.current = true;
+    hasLoadedRef.current = true;
+  }, []); // localStorage restore only — runs once on mount, needs no auth
 
-      // Call fetchUploads inline
-      (async () => {
-        try {
-          setLoading(true);
-          const response = await authenticatedFetch('/api/uploads');
+  // Initial server fetch. Kept SEPARATE from the localStorage restore above and gated on auth:
+  // the provider mounts app-wide before login completes, so firing these on bare mount produced
+  // token-less requests and a 401 on every page load (issue #73). Waits for a token, then fetches
+  // once. hasFetchedRef prevents a re-fetch when authState re-renders after the first success.
+  const hasFetchedRef = React.useRef(false);
+  useEffect(() => {
+    if (hasFetchedRef.current) return;
+    if (!isAuthenticated || !hasAccessToken) return;
+    if (typeof authenticatedFetch !== 'function') return;
 
-          if (response.ok) {
-            const result = await response.json();
-            setUploads(result.data || []);
-          }
-        } catch (error) {
-          console.error('Error fetching uploads:', error);
-        } finally {
-          setLoading(false);
+    hasFetchedRef.current = true;
+
+    (async () => {
+      try {
+        setLoading(true);
+        const response = await authenticatedFetch('/api/uploads');
+        if (response.ok) {
+          const result = await response.json();
+          setUploads(result.data || []);
         }
-      })();
+      } catch (error) {
+        console.error('Error fetching uploads:', error);
+      } finally {
+        setLoading(false);
+      }
+    })();
 
-      // Call fetchFolders inline
-      (async () => {
-        try {
-          const response = await authenticatedFetch('/api/folders');
-
-          if (response.ok) {
-            const result = await response.json();
-            setFolders(result.data || []);
-          } else {
-            console.error('UploadProvider: Failed to fetch folders:', response.status, response.statusText);
-          }
-        } catch (error) {
-          console.error('Error fetching folders:', error);
+    (async () => {
+      try {
+        const response = await authenticatedFetch('/api/folders');
+        if (response.ok) {
+          const result = await response.json();
+          setFolders(result.data || []);
+        } else {
+          console.error('UploadProvider: Failed to fetch folders:', response.status, response.statusText);
         }
-      })();
-    }
-  }, [authenticatedFetch]); // Only depend on authenticatedFetch
+      } catch (error) {
+        console.error('Error fetching folders:', error);
+      }
+    })();
+  }, [authenticatedFetch, isAuthenticated, hasAccessToken]);
 
   const contextValue: UploadContextType = {
     uploadJobs,

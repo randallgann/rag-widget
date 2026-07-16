@@ -874,7 +874,11 @@ const App: React.FC = () => {
       {/* Wrap the entire application with providers to ensure shared connections */}
       <VideoProcessingProvider accessToken={authState.accessToken}>
         {/* Add UploadProvider with authenticated fetch */}
-        <UploadProvider authenticatedFetch={authenticatedFetch}>
+        <UploadProvider
+          authenticatedFetch={authenticatedFetch}
+          isAuthenticated={authState.isAuthenticated}
+          hasAccessToken={!!authState.accessToken}
+        >
           {/* Add SignalRProvider with getAuthToken function */}
           <SignalRProvider getAuthToken={async () => {
             // Try to use the existing access token from state/ref
