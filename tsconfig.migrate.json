@@ -1,0 +1,14 @@
+// Compiles the standalone migration runner (database/migrate.ts) to
+// dist/database/migrate.js so the k8s init container can run it with plain
+// `node` — the production image has no ts-node/typescript (both are devDeps).
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "rootDir": "database",
+    "outDir": "dist/database",
+    "declaration": false,
+    "jsx": "preserve"
+  },
+  "include": ["database/migrate.ts"],
+  "exclude": []
+}

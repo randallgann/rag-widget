@@ -46,16 +46,15 @@ RUN apk --no-cache add curl python3
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev
 
-# Copy built files from build stage
+# Copy built files from build stage. node_modules is deliberately NOT copied —
+# it would clobber the prod-only tree installed above and drag the whole
+# devDependency toolchain (webpack, eslint, jest, typescript) into runtime.
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/public ./public
 
-# Copy database migrations for init container
-COPY --from=build /app/database ./database
-
-# Copy tsconfig.json for ts-node (used by migration runner)
-COPY --from=build /app/tsconfig.json ./tsconfig.json
+# SQL migrations sit beside the compiled runner: migrate.js resolves them as
+# path.join(__dirname, 'migrations').
+COPY --from=build /app/database/migrations ./dist/database/migrations
 
 # Copy widget-vanilla dist if it was built
 COPY --from=build /app/widget-vanilla/dist ./widget-vanilla/dist
