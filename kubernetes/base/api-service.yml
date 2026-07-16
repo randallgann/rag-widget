@@ -28,7 +28,7 @@ spec:
             echo "Waiting for PostgreSQL to be fully initialized..."
             sleep 10
             echo "Running database migrations..."
-            npx ts-node --compiler-options '{"module":"commonjs","esModuleInterop":true}' database/migrate.ts migrate
+            node dist/database/migrate.js migrate
             echo "Migrations complete."
         env:
         - name: DB_HOST

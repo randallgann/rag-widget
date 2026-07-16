@@ -354,6 +354,8 @@ npm run db:migrate:rollback
 ### Kubernetes Deployment
 Migrations run automatically in Kubernetes via an init container (`run-migrations`) before the API service starts. No manual intervention needed for deployments.
 
+The init container runs the **compiled** runner (`node dist/database/migrate.js migrate`), not `ts-node`. The production image installs `npm ci --omit=dev`, so `ts-node`/`typescript` are not available at runtime. `npm run build` emits the runner via `tsconfig.migrate.json`, and the Dockerfile copies the `.sql` files to `dist/database/migrations` beside it (`migrate.ts` resolves them as `path.join(__dirname, 'migrations')`). If you add an import to `database/migrate.ts`, it must come from `dependencies` — not `devDependencies`.
+
 ## Code Style Guidelines
 - TypeScript with strict typing - avoid `any` when possible
 - IMPORTANT: Use relative paths for imports, NOT path aliases: 

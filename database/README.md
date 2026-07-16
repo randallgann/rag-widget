@@ -120,7 +120,9 @@ Migrations run automatically in Kubernetes via an init container before the API 
 initContainers:
 - name: run-migrations
   image: rag-widget-api-service:latest
-  command: ["npx", "ts-node", "database/migrate.ts", "migrate"]
+  # Compiled by `npm run build` (tsconfig.migrate.json) — the production image
+  # ships prod-only deps, so ts-node is not available there.
+  command: ["node", "dist/database/migrate.js", "migrate"]
   env:
     - name: DB_HOST
       value: "postgres"
