@@ -67,6 +67,7 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
   const [creating, setCreating] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [revokedNotice, setRevokedNotice] = useState<string | null>(null);
 
   const fetchApiKeys = async () => {
     try {
@@ -128,6 +129,8 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
   };
 
   const handleDeleteKey = async (keyId: string) => {
+    // Capture the name before the re-fetch so the confirmation can name the key.
+    const revokedName = apiKeys.find(k => k.id === keyId)?.name;
     try {
       const response = await authenticatedFetch(`/api/keys/${keyId}`, {
         method: 'DELETE'
@@ -138,6 +141,10 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
       }
 
       setConfirmDeleteId(null);
+      // Revocation DEACTIVATES the key (isActive=false); it is not removed from the list.
+      // Without an explicit signal the row simply re-renders in place, which reads as "nothing
+      // happened" — so surface a confirmation and let the Status column show the new state.
+      setRevokedNotice(revokedName ? `Key "${revokedName}" revoked.` : 'API key revoked.');
       await fetchApiKeys();
     } catch (err: any) {
       setError(err.message || 'Failed to revoke API key');
@@ -244,6 +251,23 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
         </div>
       )}
 
+      {/* Revoke confirmation */}
+      {revokedNotice && (
+        <div className="mb-4 p-4 bg-green-50 dark:bg-green-900/20 border border-green-200 dark:border-green-800 rounded-lg flex items-start justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <CheckIcon className="h-5 w-5 text-green-600 dark:text-green-400 flex-shrink-0" />
+            <Text className="text-green-700 dark:text-green-400">{revokedNotice}</Text>
+          </div>
+          <button
+            onClick={() => setRevokedNotice(null)}
+            className="p-1 hover:bg-green-100 dark:hover:bg-green-900/40 rounded"
+            title="Dismiss"
+          >
+            <XMarkIcon className="h-4 w-4 text-green-600 dark:text-green-400" />
+          </button>
+        </div>
+      )}
+
       {/* Keys Table or Empty State */}
       {apiKeys.length === 0 ? (
         <div className="text-center py-12">
@@ -262,6 +286,7 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
           <TableHead>
             <TableRow>
               <TableHeader>Name</TableHeader>
+              <TableHeader>Status</TableHeader>
               <TableHeader>Key</TableHeader>
               <TableHeader>Scopes</TableHeader>
               <TableHeader>Last used</TableHeader>
@@ -271,10 +296,15 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
           </TableHead>
           <TableBody>
             {apiKeys.map(key => (
-              <TableRow key={key.id}>
+              <TableRow key={key.id} className={key.isActive ? undefined : 'opacity-60'}>
                 <TableCell className="font-medium">
                   {key.name}
                   {key.allChannels && <Badge color="amber" className="ml-2">all channels</Badge>}
+                </TableCell>
+                <TableCell>
+                  {key.isActive
+                    ? <Badge color="green">Active</Badge>
+                    : <Badge color="zinc">Revoked</Badge>}
                 </TableCell>
                 <TableCell>
                   <span className="font-mono text-sm text-gray-600 dark:text-gray-400">
@@ -293,13 +323,19 @@ const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, ch
                   <Text className="text-sm">{formatDate(key.createdAt)}</Text>
                 </TableCell>
                 <TableCell>
-                  <button
-                    onClick={() => setConfirmDeleteId(key.id)}
-                    className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
-                    title="Revoke key"
-                  >
-                    <TrashIcon className="h-4 w-4 text-red-500" />
-                  </button>
+                  {/* Only active keys can be revoked. Showing the button on a revoked key let the
+                      same key be "revoked" repeatedly with no visible effect (the original bug). */}
+                  {key.isActive ? (
+                    <button
+                      onClick={() => setConfirmDeleteId(key.id)}
+                      className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded"
+                      title="Revoke key"
+                    >
+                      <TrashIcon className="h-4 w-4 text-red-500" />
+                    </button>
+                  ) : (
+                    <span className="text-sm text-gray-400 dark:text-gray-500">—</span>
+                  )}
                 </TableCell>
               </TableRow>
             ))}
