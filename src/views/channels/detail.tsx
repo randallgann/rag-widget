@@ -871,25 +871,75 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     logger.debug(`Registered ${processingVideos.length} videos that are already processing`);
   }, [videos]);
 
-  // Function to process selected videos
-  const handleProcessSelectedVideos = async () => {
+  // Single source of truth for "can this video be queued for processing?".
+  // A failed video IS retryable — the backend (videoController.processChannelVideos)
+  // filters only by id/channel and never by processingStatus, so it accepts them.
+  // This used to be duplicated as three separate `=== 'pending'` predicates (the
+  // "N selected" label, the Process button's disabled state, and the submit handler),
+  // which disagreed with the checkbox's own enabled/disabled rule: a user could tick a
+  // failed video, see the box check, and still get "0 videos selected" with the button
+  // greyed out. Keep all callers going through this one function.
+  const isQueueableForProcessing = (videoId: string): boolean => {
+    const video = videos.find(v => v.id === videoId);
+    if (!video) return false;
+
+    const liveStatus = processingVideos[videoId]?.processingStatus;
+    if (video.processingStatus === 'processing' || liveStatus === 'processing') return false;
+    if (video.processingStatus === 'completed' || liveStatus === 'completed') return false;
+
+    return video.processingStatus === 'pending' || video.processingStatus === 'failed';
+  };
+
+  // Requeue a single failed video directly. Previously the "Reprocess" button called
+  // handleResetVideoProcessing, which only flipped the row back to 'pending' AND
+  // unchecked it (the reset-processing controller sets selectedForProcessing: false) —
+  // so nothing was ever queued and the click looked like a no-op.
+  const handleReprocessVideo = async (videoId: string) => {
     try {
-      // Filter out any non-pending videos from selection
-      const pendingSelectedIds = Array.from(selectedVideos).filter(id => {
-        const video = videos.find(v => v.id === id);
-        // Check if video is in real-time processing state but not yet reflected in DB
-        const isProcessing = videos.find(v => v.id === id)?.processingStatus === 'processing' || 
-                           processingVideos[id]?.processingStatus === 'processing';
-        // Only include truly pending videos
-        return video && video.processingStatus === 'pending' && !isProcessing;
-      });
-      
-      if (pendingSelectedIds.length === 0) {
-        alert('Please select at least one video to process. Only videos in pending state can be processed.');
+      const video = videos.find(v => v.id === videoId);
+      if (!video) {
+        logger.error(`Cannot find video with ID ${videoId}`);
         return;
       }
 
-      logger.debug(`Processing ${pendingSelectedIds.length} selected videos (only pending videos)`);
+      logger.debug(`Reprocessing video ${videoId} (current status: ${video.processingStatus})`);
+
+      const response = await authenticatedFetch(`/api/channels/${channelId}/process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoIds: [videoId] })
+      });
+
+      if (!response.ok) {
+        throw new Error(`Failed to start reprocessing: ${response.status} ${response.statusText}`);
+      }
+
+      registerProcessingVideo(videoId, {
+        videoId,
+        processingStatus: 'processing',
+        processingProgress: 0,
+        processingStage: 'initialization'
+      });
+
+      await fetchChannelDetails();
+    } catch (error: any) {
+      logger.error('Error reprocessing video', error);
+      alert('Failed to start reprocessing this video. Please try again.');
+    }
+  };
+
+  // Function to process selected videos
+  const handleProcessSelectedVideos = async () => {
+    try {
+      // Keep only videos that can actually be queued (pending or failed, not in flight)
+      const pendingSelectedIds = Array.from(selectedVideos).filter(isQueueableForProcessing);
+
+      if (pendingSelectedIds.length === 0) {
+        alert('Please select at least one video to process. Only videos in a pending or failed state can be processed.');
+        return;
+      }
+
+      logger.debug(`Processing ${pendingSelectedIds.length} selected videos (pending or failed)`);
       
       // Use the filtered array for the API request
       const videoIds = pendingSelectedIds;
@@ -1244,36 +1294,16 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         </div>
         <div className="flex flex-col sm:flex-row items-start sm:items-center gap-2">
           <Text color="subtle">
-            {/* Filter out any non-pending videos from the count, even if they're in the selectedVideos set */}
+            {/* Count only videos that can actually be queued, so the label can never
+                disagree with the checkboxes or with the Process button's enabled state */}
             {(() => {
-              const filteredCount = Array.from(selectedVideos).filter(id => {
-                const video = videos.find(v => v.id === id);
-                // Only count videos that are in 'pending' state (not processing, completed, or failed)
-                const isProcessing = video?.processingStatus === 'processing' || 
-                                    processingVideos[id]?.processingStatus === 'processing';
-                return video && video.processingStatus === 'pending' && !isProcessing;
-              }).length;
+              const filteredCount = Array.from(selectedVideos).filter(id => isQueueableForProcessing(id)).length;
               return `${filteredCount} video${filteredCount !== 1 ? 's' : ''} selected`;
             })()}
           </Text>
           <Button 
             color="blue" 
-            disabled={
-              (() => {
-                // Filter to only include pending videos
-                const pendingSelectedIds = Array.from(selectedVideos).filter(id => {
-                  const video = videos.find(v => v.id === id);
-                  // Check if video is in real-time processing state but not yet reflected in DB
-                  const isProcessing = videos.find(v => v.id === id)?.processingStatus === 'processing' || 
-                                     processingVideos[id]?.processingStatus === 'processing';
-                  // Only include truly pending videos
-                  return video && video.processingStatus === 'pending' && !isProcessing;
-                });
-                
-                // No selectable videos
-                return pendingSelectedIds.length === 0;
-              })()
-            }
+            disabled={!Array.from(selectedVideos).some(id => isQueueableForProcessing(id))}
             onClick={handleProcessSelectedVideos}
           >
             Process Selected Videos
@@ -1340,7 +1370,10 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
                       )}
                     </TableCell>
                     <TableCell>
-                      <div className="flex items-center space-x-3">
+                      {/* min-width keeps the title column from collapsing on narrow
+                          viewports, so the table scrolls horizontally (Table supplies
+                          overflow-x-auto) instead of crushing every column */}
+                      <div className="flex items-center space-x-3 min-w-[20rem]">
                         {video.thumbnailUrl && (
                           <img 
                             src={getProxiedThumbnailUrl(video.thumbnailUrl)} 
@@ -1386,9 +1419,9 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
                             Remove
                           </Button>
                         ) : realTimeStatus === 'failed' ? (
-                          <Button 
+                          <Button
                             color="blue"
-                            onClick={() => handleResetVideoProcessing(video.id)}
+                            onClick={() => handleReprocessVideo(video.id)}
                           >
                             Reprocess
                           </Button>

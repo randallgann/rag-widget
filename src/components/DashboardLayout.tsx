@@ -125,8 +125,15 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
     return location.pathname.startsWith(href);
   };
 
+  // Routes whose primary content is a wide data table and therefore should use the
+  // full viewport width rather than the default max-w-6xl reading column. The channel
+  // detail page's video table has 7 columns and was being squeezed into ~1150px.
+  const FULL_WIDTH_ROUTE_PATTERNS = [/^\/channels\/(?!new$)[^/]+$/];
+  const useFullWidth = FULL_WIDTH_ROUTE_PATTERNS.some((pattern) => pattern.test(location.pathname));
+
   return (
     <SidebarLayout
+      fullWidth={useFullWidth}
       sidebar={
         <Sidebar>
           <SidebarHeader>
