@@ -47,8 +47,14 @@ function MobileSidebar({ open, close, children }: React.PropsWithChildren<{ open
 export function SidebarLayout({
   navbar,
   sidebar,
+  fullWidth = false,
   children,
-}: React.PropsWithChildren<{ navbar: React.ReactNode; sidebar: React.ReactNode }>) {
+}: React.PropsWithChildren<{
+  navbar: React.ReactNode
+  sidebar: React.ReactNode
+  /** Opt out of the default max-w-6xl reading column for pages with wide data tables. */
+  fullWidth?: boolean
+}>) {
   const [showSidebar, setShowSidebar] = useState(false)
 
   return (
@@ -74,7 +80,7 @@ export function SidebarLayout({
       {/* Content */}
       <main className="flex flex-1 flex-col pb-2 lg:min-w-0 lg:pt-2 lg:pr-2 lg:pl-64 lg:overflow-y-auto">
         <div className="grow p-6 lg:rounded-lg lg:bg-white lg:p-10 lg:ring-1 lg:shadow-xs lg:ring-zinc-950/5 dark:lg:bg-zinc-900 dark:lg:ring-white/10">
-          <div className="mx-auto max-w-6xl">{children}</div>
+          <div className={`mx-auto ${fullWidth ? 'max-w-none' : 'max-w-6xl'}`}>{children}</div>
         </div>
       </main>
     </div>
