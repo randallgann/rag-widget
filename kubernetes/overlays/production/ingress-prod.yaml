@@ -49,9 +49,12 @@ metadata:
     nginx.ingress.kubernetes.io/upstream-keepalive-timeout: "60"
 
     # Rate Limiting
+    # Per-IP concurrent connections. Under HTTP/2 each in-flight request counts, and a
+    # channel page fetches 50+ thumbnails at once via /api/proxy/thumbnail, so 50 tripped
+    # 503s for a single user.
     nginx.ingress.kubernetes.io/limit-rps: "50"
     nginx.ingress.kubernetes.io/limit-rpm: "1000"
-    nginx.ingress.kubernetes.io/limit-connections: "50"
+    nginx.ingress.kubernetes.io/limit-connections: "200"
 
     # Security Headers (via server-snippet is also disabled; use global ConfigMap instead)
     # Headers like HSTS, X-Frame-Options are set via NGINX Ingress ConfigMap
