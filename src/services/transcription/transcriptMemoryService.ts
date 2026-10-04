@@ -22,6 +22,18 @@ import {
 /**
  * Interface for video processing completion messages
  */
+/**
+ * Publisher-supplied routing context, echoed back unchanged by the transcriptor.
+ * When present it is authoritative: completions route by these exact ids, never by
+ * a YouTube-ID lookup (the same YouTube video can exist in many tenants' channels).
+ */
+interface CompletionCorrelation {
+  video_id?: string;
+  job_id?: string;
+  cache_id?: string;
+  content_source_id?: string;
+}
+
 interface VideoCompletionMessage {
   message_id: string;
   type?: 'video';  // Optional, defaults to video for backward compatibility
@@ -34,6 +46,7 @@ interface VideoCompletionMessage {
   video_title?: string;
   error?: string;
   timestamp: string;
+  correlation?: CompletionCorrelation;
 }
 
 /**
@@ -146,6 +159,21 @@ interface ChatCopilotImportResponse {
   collectionName: string;
   segmentsImported: number;
   error?: string;
+}
+
+
+/**
+ * Returns the single row when a YouTube-ID match is unambiguous: exactly one row, or
+ * exactly one row in an in-flight state. Returns null (and logs) when ambiguous.
+ */
+function pickUnambiguous<T>(rows: T[], isInFlight: (row: T) => boolean, label: string): T | null {
+  if (rows.length === 1) return rows[0];
+  const inFlight = rows.filter(isInFlight);
+  if (inFlight.length === 1) return inFlight[0];
+  if (rows.length > 1) {
+    logger.warn(`Ambiguous YouTube-ID completion for ${label}: ${rows.length} candidates (${inFlight.length} in flight); not routing`);
+  }
+  return null;
 }
 
 /**
@@ -560,17 +588,28 @@ export class TranscriptMemoryService extends EventEmitter {
       // path. This prevents cross-tenant mis-attribution where findVideoByYouTubeId
       // could return an arbitrary tenant's row for a shared YouTube video ID.
       const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(video_id);
+      const correlation = completionData.correlation;
 
-      if (isUUID) {
+      // Exact routing from the publisher's correlation context comes first.
+      if (correlation?.video_id) {
+        video = await Video.findByPk(correlation.video_id);
+      }
+      if (!video && correlation?.content_source_id) {
+        await this.tryImportAsWidgetContent(completionData, correlation.content_source_id);
+        return;
+      }
+
+      if (!video && isUUID) {
         video = await Video.findByPk(video_id);
         if (video) {
           logger.info(`Found video by database ID: ${video_id}`);
         }
       }
 
-      // Legacy fallback: pre-deploy queued messages still carry YouTube ID
-      if (!video) {
-        video = await this.findVideoByYouTubeId(video_id);
+      // Legacy fallback for completions that carry only a YouTube ID — only when the
+      // match is unambiguous (see findUnambiguousVideoByYouTubeId).
+      if (!video && !isUUID) {
+        video = await this.findUnambiguousVideoByYouTubeId(video_id);
       }
 
       if (!video) {
@@ -670,8 +709,11 @@ export class TranscriptMemoryService extends EventEmitter {
       // completionData.video_id is frequently a DB UUID, not a YouTube ID, so re-resolving
       // here via findVideoByYouTubeId would silently miss it.
       try {
+        if (!video && completionData.correlation?.video_id) {
+          video = await Video.findByPk(completionData.correlation.video_id);
+        }
         if (!video) {
-          video = await this.findVideoByYouTubeId(completionData.video_id);
+          video = await this.findUnambiguousVideoByYouTubeId(completionData.video_id);
         }
         if (video) {
           await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', error.message);
@@ -707,7 +749,7 @@ export class TranscriptMemoryService extends EventEmitter {
    * video+channel widgets never reach this fallback. The channelId null-guard prevents
    * double-importing into a real channel widget's collection.
    */
-  private async tryImportAsWidgetContent(completionData: VideoCompletionMessage) {
+  private async tryImportAsWidgetContent(completionData: VideoCompletionMessage, contentSourceId?: string) {
     const { video_id, transcript_location, message_id, timestamp } = completionData;
 
     try {
@@ -720,22 +762,12 @@ export class TranscriptMemoryService extends EventEmitter {
         return;
       }
 
-      // 1. Find the owning content_source by metadata.youtubeVideoId (the key demo
-      //    rows actually carry). Restrict to youtube sourceType and take the latest.
-      const contentSource = await ContentSource.findOne({
-        where: {
-          sourceType: 'youtube',
-          [Op.and]: [
-            // JSONB path match on metadata.youtubeVideoId. sequelize.json() emits the
-            // postgres #>> text-extraction operator, so this is a plain string equality.
-            sequelize.where(
-              sequelize.json("metadata.youtubeVideoId") as any,
-              video_id
-            ),
-          ],
-        } as any,
-        order: [['createdAt', 'DESC']],
-      });
+      // 1. Find the owning content_source: exactly by id when the completion carried a
+      //    correlation, otherwise by metadata.youtubeVideoId — but only when that match
+      //    is unambiguous, since many tenants can hold the same YouTube video.
+      const contentSource = contentSourceId
+        ? await ContentSource.findByPk(contentSourceId)
+        : await this.findUnambiguousContentSourceByYouTubeId(video_id);
 
       if (!contentSource) {
         // Genuinely-unknown video (no videos row AND no matching content_source).
@@ -1149,16 +1181,45 @@ export class TranscriptMemoryService extends EventEmitter {
   /**
    * Find video by YouTube ID
    */
-  private async findVideoByYouTubeId(youtubeId: string): Promise<Video | null> {
+  /**
+   * Legacy routing for a completion that carries only a YouTube ID (no correlation, no DB
+   * UUID). The same YouTube video can belong to many tenants' channels, so an arbitrary
+   * match could import one tenant's transcript into another tenant's collection. Route only
+   * when the match is unambiguous: exactly one row overall, or exactly one row currently
+   * processing. Otherwise log and drop rather than guess.
+   */
+  private async findUnambiguousVideoByYouTubeId(youtubeId: string): Promise<Video | null> {
+    if (!youtubeId) return null;
     try {
-      return await Video.findOne({ 
-        where: { youtubeId },
-        include: [{ model: Channel, as: 'channel' }]
-      });
+      const rows = await Video.findAll({ where: { youtubeId }, limit: 50 });
+      return pickUnambiguous(rows, (v) => v.processingStatus === 'processing', `video ${youtubeId}`);
     } catch (error: any) {
       logger.error(`Error finding video by YouTube ID ${youtubeId}: ${error.message}`);
       return null;
     }
+  }
+
+  /** Same unambiguous-match rule as findUnambiguousVideoByYouTubeId, for content sources. */
+  private async findUnambiguousContentSourceByYouTubeId(youtubeId: string): Promise<ContentSource | null> {
+    const rows = await ContentSource.findAll({
+      where: {
+        sourceType: 'youtube',
+        [Op.and]: [
+          // JSONB path match on metadata.youtubeVideoId. sequelize.json() emits the
+          // postgres #>> text-extraction operator, so this is a plain string equality.
+          sequelize.where(
+            sequelize.json("metadata.youtubeVideoId") as any,
+            youtubeId
+          ),
+        ],
+      } as any,
+      limit: 50,
+    });
+    return pickUnambiguous(
+      rows,
+      (c) => c.processingStatus === 'pending' || c.processingStatus === 'processing',
+      `content_source ${youtubeId}`
+    );
   }
   
   /**

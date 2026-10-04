@@ -80,6 +80,7 @@ jest.mock('../../../../src/config/environment', () => ({
 jest.mock('../../../../src/db/models/Video', () => ({
   __esModule: true,
   default: {
+    findAll: jest.fn(),
     findOne: jest.fn(),
     findByPk: jest.fn(),
     update: jest.fn(),
@@ -122,6 +123,7 @@ jest.mock('../../../../src/db/models/Widget', () => ({
 jest.mock('../../../../src/db/models/ContentSource', () => ({
   __esModule: true,
   default: {
+    findAll: jest.fn(),
     findByPk: jest.fn(),
     findOne: jest.fn(),
     update: jest.fn(),
@@ -214,13 +216,13 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
   describe('channel-less is_demo widget → vectors', () => {
     it('routes a completed transcript into processWidgetContent and reaches vectorCount > 0', async () => {
       // No videos row exists for this YouTube ID
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
 
       // content_source fallback lookup + owning channel-less widget
       const contentSource = makeDemoContentSource();
       const widget = makeChannelLessDemoWidget();
-      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (ContentSource.findAll as MockFn).mockResolvedValue([contentSource]);
       (Widget.findByPk as MockFn).mockResolvedValue(widget);
 
       // After processWidgetContent imports, vectorCount is persisted via ContentSource.update;
@@ -264,12 +266,12 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
     });
 
     it('flips qdrantCollectionStatus to "created" and leaves kernelStatus not pending', async () => {
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
 
       const contentSource = makeDemoContentSource();
       const widget = makeChannelLessDemoWidget();
-      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (ContentSource.findAll as MockFn).mockResolvedValue([contentSource]);
       (Widget.findByPk as MockFn).mockResolvedValue(widget);
       (ContentSource.update as MockFn).mockResolvedValue([1]);
       (ContentSource.findByPk as MockFn).mockResolvedValue({ ...contentSource, vectorCount: 2 });
@@ -311,13 +313,13 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
     });
 
     it('imports with the channel-less contextId (widget.slug || id), proving the standalone branch', async () => {
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
 
       const contentSource = makeDemoContentSource();
       // slug is null → contextId must fall back to widget.id (NOT a channel id)
       const widget = makeChannelLessDemoWidget({ slug: null });
-      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (ContentSource.findAll as MockFn).mockResolvedValue([contentSource]);
       (Widget.findByPk as MockFn).mockResolvedValue(widget);
       (ContentSource.update as MockFn).mockResolvedValue([1]);
       (ContentSource.findByPk as MockFn).mockResolvedValue({ ...contentSource, vectorCount: 1 });
@@ -359,12 +361,12 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
     it('does not call chat-copilot import for a widget with a non-null channelId', async () => {
       // Pre-condition for the fallback: no videos row matched (so the videos path didn't run),
       // but a matching content_source points at a CHANNEL-backed widget. The guard must skip it.
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
 
       const contentSource = makeDemoContentSource();
       const channelWidget = makeChannelLessDemoWidget({ channelId: 'channel-real-123', isDemo: false });
-      (ContentSource.findOne as MockFn).mockResolvedValue(contentSource);
+      (ContentSource.findAll as MockFn).mockResolvedValue([contentSource]);
       (Widget.findByPk as MockFn).mockResolvedValue(channelWidget);
 
       const fetchMock = jest.fn();
@@ -387,9 +389,9 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
 
   describe('negative: unknown video_id with no content_source', () => {
     it('neither throws nor imports when no content_source matches', async () => {
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
-      (ContentSource.findOne as MockFn).mockResolvedValue(null);
+      (ContentSource.findAll as MockFn).mockResolvedValue([null]);
 
       const fetchMock = jest.fn();
       (global as any).fetch = fetchMock;
@@ -412,7 +414,7 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
 
   describe('CR-01 guard: empty video_id must not match extraction-failed demo rows', () => {
     it('short-circuits before any content_source lookup when video_id is empty', async () => {
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.findByPk as MockFn).mockResolvedValue(null);
       // If the guard were missing, this would match a demo row whose
       // metadata.youtubeVideoId === '' and bind the transcript to the wrong widget.
@@ -438,5 +440,118 @@ describe('GAP-01: demo transcript import via content_source fallback', () => {
       expect(Widget.findByPk).not.toHaveBeenCalled();
       expect(fetchMock).not.toHaveBeenCalled();
     });
+  });
+});
+
+/**
+ * M0 cross-tenant routing: the same YouTube video can exist in several tenants' channels or
+ * widgets. A completion must route by the publisher's correlation ids, and a bare YouTube-ID
+ * completion may only route when the match is unambiguous — never to an arbitrary tenant.
+ */
+describe('completion routing: correlation first, never guess across tenants', () => {
+  let service: TranscriptMemoryService;
+
+  const completion = (overrides: Record<string, any> = {}) => ({
+    message_id: 'msg-route-1',
+    video_id: YT_VIDEO_ID,
+    video_url: `https://www.youtube.com/watch?v=${YT_VIDEO_ID}`,
+    status: 'completed',
+    transcript_location: TRANSCRIPT_LOCATION,
+    timestamp: new Date().toISOString(),
+    ...overrides,
+  });
+
+  const importOk = () => mockResolvedValue({
+    ok: true,
+    json: () => Promise.resolve({ importId: 'imp-1', status: 'success', collectionName: 'cc-x', segmentsImported: 1 }),
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    mockTranscriptSegments(service, [{ text: 'Segment one.', start_time: 0, end_time: 10 }]);
+  });
+
+  it('routes by correlation.content_source_id with an exact lookup (no YouTube-ID search)', async () => {
+    const contentSource = makeDemoContentSource();
+    (Video.findByPk as MockFn).mockResolvedValue(null);
+    (ContentSource.findByPk as MockFn).mockResolvedValue(contentSource);
+    (Widget.findByPk as MockFn).mockResolvedValue(makeChannelLessDemoWidget());
+    (ContentSource.update as MockFn).mockResolvedValue([1]);
+    const fetchMock = importOk();
+    (global as any).fetch = fetchMock;
+
+    await (service as any).processTranscript(completion({ correlation: { content_source_id: CONTENT_SOURCE_ID } }));
+
+    expect(ContentSource.findByPk).toHaveBeenCalledWith(CONTENT_SOURCE_ID);
+    expect(ContentSource.findAll).not.toHaveBeenCalled();
+    expect(Video.findAll).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalled();
+  });
+
+  it('does NOT import when two tenants hold the same YouTube video and neither is in flight', async () => {
+    (Video.findAll as MockFn).mockResolvedValue([]);
+    const candidates = [
+      makeDemoContentSource({ id: 'cs-tenant-a', processingStatus: 'completed' }),
+      makeDemoContentSource({ id: 'cs-tenant-b', processingStatus: 'completed' }),
+    ];
+    (ContentSource.findAll as MockFn).mockResolvedValue(candidates);
+    // A single-row lookup would arbitrarily return one tenant's row — the old bug
+    (ContentSource.findOne as MockFn).mockResolvedValue(candidates[0]);
+    (Widget.findByPk as MockFn).mockResolvedValue(makeChannelLessDemoWidget());
+    const fetchMock = jest.fn();
+    (global as any).fetch = fetchMock;
+
+    await (service as any).processTranscript(completion());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it('routes a bare YouTube-ID completion to the single in-flight content source among several', async () => {
+    (Video.findAll as MockFn).mockResolvedValue([]);
+    const inFlight = makeDemoContentSource({ id: 'cs-in-flight', processingStatus: 'processing' });
+    (ContentSource.findAll as MockFn).mockResolvedValue([
+      makeDemoContentSource({ id: 'cs-done', processingStatus: 'completed' }),
+      inFlight,
+    ]);
+    (Widget.findByPk as MockFn).mockResolvedValue(makeChannelLessDemoWidget());
+    (ContentSource.update as MockFn).mockResolvedValue([1]);
+    (ContentSource.findByPk as MockFn).mockResolvedValue(inFlight);
+    (global as any).fetch = importOk();
+
+    await (service as any).processTranscript(completion());
+
+    expect(Widget.findByPk).toHaveBeenCalledWith(WIDGET_ID);
+    const statusUpdate = (ContentSource.update as MockFn).mock.calls.find((c: any) => c[1]?.where?.id === 'cs-done');
+    expect(statusUpdate).toBeUndefined();
+  });
+
+  it('does NOT pick a videos row when the YouTube ID matches several tenants\' channels', async () => {
+    const videos = [
+      { id: 'v-tenant-a', youtubeId: YT_VIDEO_ID, channelId: 'ch-a', processingStatus: 'completed' },
+      { id: 'v-tenant-b', youtubeId: YT_VIDEO_ID, channelId: 'ch-b', processingStatus: 'completed' },
+    ];
+    (Video.findAll as MockFn).mockResolvedValue(videos);
+    // A single-row lookup would arbitrarily return one tenant's row — the old bug
+    (Video.findOne as MockFn).mockResolvedValue(videos[0]);
+    (ContentSource.findAll as MockFn).mockResolvedValue([]);
+    const fetchMock = jest.fn();
+    (global as any).fetch = fetchMock;
+
+    await (service as any).processTranscript(completion());
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(Video.update).not.toHaveBeenCalled();
+  });
+
+  it('routes by correlation.video_id with findByPk before any YouTube-ID lookup', async () => {
+    (Video.findByPk as MockFn).mockResolvedValue(null);
+    (ContentSource.findAll as MockFn).mockResolvedValue([]);
+    (Video.findAll as MockFn).mockResolvedValue([]);
+    (global as any).fetch = jest.fn();
+
+    await (service as any).processTranscript(completion({ correlation: { video_id: '11111111-2222-3333-4444-555555555555' } }));
+
+    expect(Video.findByPk).toHaveBeenCalledWith('11111111-2222-3333-4444-555555555555');
   });
 });
