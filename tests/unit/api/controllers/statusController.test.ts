@@ -44,6 +44,15 @@ jest.mock('../../../../src/services/auth/auth0Service', () => ({
   }
 }));
 
+// Fake User model — maps an Auth0 sub to the local users.id the way production does.
+// Subs are deliberately DIFFERENT from local ids ('auth0|user-A' -> 'user-A') so a
+// connection tagged with the raw sub can never satisfy the ownerUserId filter.
+const fakeFindOne = jest.fn<(opts: any) => Promise<{ id: string } | null>>();
+jest.mock('../../../../src/db/models/User', () => ({
+  __esModule: true,
+  default: { findOne: fakeFindOne }
+}));
+
 // Fake logger — silence output during tests
 jest.mock('../../../../src/config/logger', () => ({
   logger: {
@@ -130,6 +139,13 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
       Promise.resolve({ sub: token })
     );
 
+    // Local user lookup: 'auth0|<id>' resolves to users.id '<id>'; 'auth0|unknown' has no row
+    fakeFindOne.mockImplementation((opts: any) => {
+      const sub: string = opts.where.auth0Id;
+      if (!sub.startsWith('auth0|') || sub === 'auth0|unknown') return Promise.resolve(null);
+      return Promise.resolve({ id: sub.slice('auth0|'.length) });
+    });
+
     // Create a minimal HTTP server (we never actually start it)
     httpServer = createServer();
 
@@ -215,7 +231,7 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
             // If a userId is provided, send an auth message so the server tags the connection
             if (opts.fakeUserId) {
               // fakeVerifyAccessToken is configured to use the token string as the sub
-              ws.send(JSON.stringify({ type: 'auth', token: opts.fakeUserId }));
+              ws.send(JSON.stringify({ type: 'auth', token: opts.fakeUserId.startsWith('auth0|') ? opts.fakeUserId : `auth0|${opts.fakeUserId}` }));
               // Small delay to allow the async auth handler to complete
               await new Promise<void>((r) => setTimeout(r, 50));
             }
@@ -326,5 +342,41 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
 
     wsUnauth.close();
     wsA.close();
+  });
+
+  it('tags the connection with the LOCAL user id, so an owner whose Auth0 sub differs still receives updates', async () => {
+    const [wsA] = await startServerAndConnect([{ fakeUserId: 'auth0|user-A' }]);
+
+    const receivedByA: any[] = [];
+    wsA.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type !== 'connection') receivedByA.push(msg);
+    });
+
+    // ownerUserId is Channel.userId (local id), never the Auth0 sub
+    fakeSubscriber.emit('statusUpdate', makeStatusUpdate({ ownerUserId: 'user-A' }));
+    await new Promise<void>((r) => setTimeout(r, 100));
+
+    expect(fakeFindOne).toHaveBeenCalledWith(expect.objectContaining({ where: { auth0Id: 'auth0|user-A' } }));
+    expect(receivedByA.length).toBe(1);
+
+    wsA.close();
+  });
+
+  it('does NOT tag a connection whose verified sub has no local user (auth_error, no updates)', async () => {
+    const [wsUnknown] = await startServerAndConnect([{ fakeUserId: 'auth0|unknown' }]);
+
+    const received: any[] = [];
+    wsUnknown.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type !== 'connection') received.push(msg);
+    });
+
+    fakeSubscriber.emit('statusUpdate', makeStatusUpdate({ ownerUserId: 'unknown' }));
+    await new Promise<void>((r) => setTimeout(r, 100));
+
+    expect(received.some((m) => m.type === 'statusUpdate' || m.ownerUserId)).toBe(false);
+
+    wsUnknown.close();
   });
 });
