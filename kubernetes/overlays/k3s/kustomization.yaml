@@ -1,0 +1,165 @@
+# Kustomize overlay for the single-node k3s server on Vultr (llmexpert.io)
+#
+# Layers on top of the production overlay and adapts it to one 4 vCPU / 8 GB VM:
+#   - No container registry: images are built locally and imported straight into
+#     the node's containerd (scripts/production/k3s-push-image.sh), so every
+#     image is renamed to llmexpert.local/* with imagePullPolicy IfNotPresent
+#     and the registry pull secret is dropped. A rollout restart after an
+#     import picks up the new image because the tag now points at it locally.
+#   - One replica of everything, HPAs pinned to 1, and smaller memory requests
+#     so the whole platform schedules on 8 GB.
+#   - PVCs use the k3s default local-path StorageClass (node disk).
+#   - postgres-secret placeholder from base is removed so applying this overlay
+#     never clobbers the real secret (created from GCP Secret Manager / backup).
+#
+# Render + apply:  kubectl kustomize kubernetes/overlays/k3s | kubectl apply -f -
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+namespace: rag-widget
+
+resources:
+  - ../production
+
+images:
+  - name: ord.vultrcr.com/ragwidgetprod/api-service
+    newName: llmexpert.local/api-service
+    newTag: latest
+  - name: ord.vultrcr.com/ragwidgetprod/frontend
+    newName: llmexpert.local/frontend
+    newTag: latest
+  - name: ord.vultrcr.com/ragwidgetprod/mcp-shim
+    newName: llmexpert.local/mcp-shim
+    newTag: latest
+  - name: ord.vultrcr.com/ragwidgetprod/chat-copilot-webapi
+    newName: llmexpert.local/chat-copilot-webapi
+    newTag: latest
+  - name: ord.vultrcr.com/ragwidgetprod/youtube-video-transcriptor
+    newName: llmexpert.local/youtube-video-transcriptor
+    newTag: optimized
+
+patches:
+  # ============== NO REGISTRY ==============
+  - target:
+      kind: Deployment
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/imagePullSecrets
+
+  - target:
+      kind: Deployment
+      name: "api-service|frontend|mcp-shim|chat-copilot-webapi|youtube-video-transcriptor"
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/imagePullPolicy
+        value: IfNotPresent
+
+  - target:
+      kind: Deployment
+      name: api-service
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/initContainers/1/imagePullPolicy
+        value: IfNotPresent
+
+  # Keep the real postgres-secret intact
+  - target:
+      kind: Secret
+      name: postgres-secret
+    patch: |-
+      $patch: delete
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: postgres-secret
+
+  # ============== SINGLE NODE SIZING ==============
+  - target:
+      kind: HorizontalPodAutoscaler
+    patch: |-
+      - op: replace
+        path: /spec/minReplicas
+        value: 1
+      - op: replace
+        path: /spec/maxReplicas
+        value: 1
+
+  - target:
+      kind: Deployment
+      name: "apisix-gateway|mcp-shim"
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 1
+
+  - target:
+      kind: Deployment
+      name: postgres
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "512Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "250m"
+
+  - target:
+      kind: Deployment
+      name: qdrant
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "512Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "250m"
+
+  - target:
+      kind: Deployment
+      name: apisix-gateway
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "256Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "100m"
+
+  # ============== TRANSCRIPTOR: cookies + proxy ==============
+  # These were applied by hand on the VKE cluster and never committed (found by
+  # diffing the 2026-07-28 shutdown backup against the rendered manifests).
+  - target:
+      kind: Deployment
+      name: youtube-video-transcriptor
+    patch: |-
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/memory
+        value: "512Mi"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/requests/cpu
+        value: "250m"
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: youtube-cookies
+          secret:
+            secretName: youtube-cookies
+            optional: true
+            items:
+              - key: cookies.txt
+                path: cookies.txt
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: youtube-cookies
+          mountPath: /var/secrets/youtube
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: YTDLP_PROXY
+          valueFrom:
+            secretKeyRef:
+              name: youtube-proxy
+              key: proxy-url
+              optional: true
