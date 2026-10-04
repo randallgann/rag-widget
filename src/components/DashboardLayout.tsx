@@ -46,8 +46,8 @@ import {
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/knowledge', label: 'Knowledge', icon: RectangleStackIcon },
-  { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
+  { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },

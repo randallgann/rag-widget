@@ -623,10 +623,16 @@ const PageComponent: React.FC<PageProps> = ({ authenticatedFetch, user: initialU
 When adding a new page/route to the dashboard (e.g., `/new-feature`), you must update **THREE** locations:
 
 ### 1. React Router Route (`src/views/App.tsx`)
-Add a new `ProtectedRoute` for the page:
+Declare the lazy page once at **module scope** (next to the other `React.lazy` pages at the top of
+`App.tsx`) — never inside the render callback. A `React.lazy` created during render is a new component
+type on every `App` re-render, so the page remounts and re-suspends and can sit on its Suspense
+fallback indefinitely (this left `/channels/:id` stuck on "Loading channel details..." until reload).
 ```tsx
-<ProtectedRoute exact path="/new-feature" component={(props: any) => {
-  const NewFeaturePage = React.lazy(() => import('./newFeature'));
+const NewFeaturePage = React.lazy(() => import('./newFeature'));
+```
+Then add a route for the page:
+```tsx
+<Route exact path="/new-feature" render={(props) => {
   return (
     <React.Suspense fallback={<div>Loading new feature page...</div>}>
       <NewFeaturePage

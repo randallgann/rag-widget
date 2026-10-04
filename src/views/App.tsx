@@ -16,6 +16,22 @@ import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
 import { getLandingPageUrl } from '../utils/urlUtils';
 
+// Route-level code splitting. Defined once at module scope: creating React.lazy inside a
+// render callback makes a new component type on every App re-render, which remounts the
+// page and re-suspends it — the page can sit on its Suspense fallback indefinitely.
+const ChannelsPage = React.lazy(() => import('./channels'));
+const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
+const ChannelChat = React.lazy(() => import('./channels/chat'));
+const BillingPage = React.lazy(() => import('./settings/billing'));
+const MyAccountPage = React.lazy(() => import('./settings/account'));
+const UploadPage = React.lazy(() => import('./upload'));
+const LibraryPage = React.lazy(() => import('./library'));
+const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
+const TelemetryPage = React.lazy(() => import('./telemetry'));
+const KnowledgePage = React.lazy(() => import('./knowledge'));
+const WidgetsPage = React.lazy(() => import('./widgets'));
+const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
+
 // Configuration interface
 interface AppConfig {
   environment: string;
@@ -936,7 +952,6 @@ const App: React.FC = () => {
                     )} />
 
                     <Route exact path="/channels" render={() => {
-                      const ChannelsPage = React.lazy(() => import('./channels'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channels">
                           <React.Suspense fallback={<ChannelsSkeleton />}>
@@ -951,7 +966,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route exact path="/channels/:channelId" render={(props) => {
-                      const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load channel details">
                           <React.Suspense fallback={<PageLoader message="Loading channel details..." />}>
@@ -966,7 +980,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route path="/channels/:channelId/chat" render={(props) => {
-                      const ChannelChat = React.lazy(() => import('./channels/chat'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load chat">
                           <React.Suspense fallback={<PageLoader message="Loading chat..." />}>
@@ -982,7 +995,6 @@ const App: React.FC = () => {
 
                     {/* Settings Routes */}
                     <Route exact path="/settings/billing" render={(props) => {
-                      const BillingPage = React.lazy(() => import('./settings/billing'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load billing">
                           <React.Suspense fallback={<PageLoader message="Loading billing..." />}>
@@ -997,7 +1009,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route exact path="/settings/account" render={(props) => {
-                      const MyAccountPage = React.lazy(() => import('./settings/account'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load account settings">
                           <React.Suspense fallback={<PageLoader message="Loading account settings..." />}>
@@ -1014,7 +1025,6 @@ const App: React.FC = () => {
                     {/* Upload & Library Routes */}
                     <Route exact path="/upload" render={(props) => {
                       if (!isAdmin) return <Redirect to="/dashboard" />;
-                      const UploadPage = React.lazy(() => import('./upload'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load upload page">
                           <React.Suspense fallback={<PageLoader message="Loading upload..." />}>
@@ -1030,7 +1040,6 @@ const App: React.FC = () => {
 
                     <Route exact path="/library" render={(props) => {
                       if (!isAdmin) return <Redirect to="/dashboard" />;
-                      const LibraryPage = React.lazy(() => import('./library'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load library">
                           <React.Suspense fallback={<LibrarySkeleton />}>
@@ -1046,7 +1055,6 @@ const App: React.FC = () => {
 
                     {/* User AI Provider API Keys Management */}
                     <Route exact path="/user-api-keys" render={(props) => {
-                      const UserApiKeysPage = React.lazy(() => import('./userApiKeys'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load AI provider keys">
                           <React.Suspense fallback={<PageLoader message="Loading AI provider keys..." />}>
@@ -1062,7 +1070,6 @@ const App: React.FC = () => {
 
                     {/* Telemetry Dashboard */}
                     <Route exact path="/telemetry" render={(props) => {
-                      const TelemetryPage = React.lazy(() => import('./telemetry'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load telemetry">
                           <React.Suspense fallback={<PageLoader message="Loading telemetry..." />}>
@@ -1078,7 +1085,6 @@ const App: React.FC = () => {
 
                     {/* Knowledge Overview — the ownership tree (KC-23) */}
                     <Route exact path="/knowledge" render={(props) => {
-                      const KnowledgePage = React.lazy(() => import('./knowledge'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load knowledge overview">
                           <React.Suspense fallback={<PageLoader message="Loading knowledge overview..." />}>
@@ -1094,7 +1100,6 @@ const App: React.FC = () => {
 
                     {/* Widgets Management */}
                     <Route exact path="/widgets" render={(props) => {
-                      const WidgetsPage = React.lazy(() => import('./widgets'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load widgets">
                           <React.Suspense fallback={<TableSkeleton rows={4} columns={5} />}>
@@ -1109,7 +1114,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route exact path="/widgets/:widgetId" render={(props) => {
-                      const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load widget details">
                           <React.Suspense fallback={<PageLoader message="Loading widget details..." />}>
