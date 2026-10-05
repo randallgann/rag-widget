@@ -166,6 +166,16 @@ if (typeof window !== 'undefined') {
 export const VideoProcessingProvider: React.FC<{ children: ReactNode; accessToken?: string | null }> = ({ children, accessToken }) => {
   // Keep a ref so reconnect callbacks always have the latest token without closure staleness
   const latestAccessToken = useRef<string | null | undefined>(accessToken);
+
+  // The /api/videos routes are guarded by validateAuth0Token, which requires a Bearer
+  // token — cookies alone are rejected with 401.
+  const jsonAuthHeaders = (): Record<string, string> => {
+    const token = latestAccessToken.current;
+    return {
+      'Content-Type': 'application/json',
+      ...(token ? { Authorization: `Bearer ${token}` } : {})
+    };
+  };
   useEffect(() => {
     latestAccessToken.current = accessToken;
   }, [accessToken]);
@@ -325,9 +335,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode; accessToke
         try {
           const response = await fetch(`/api/videos/${deselectId}/select`, {
             method: 'PUT',
-            headers: {
-              'Content-Type': 'application/json'
-            },
+            headers: jsonAuthHeaders(),
             credentials: 'include', // Important for auth cookies
             body: JSON.stringify({ selectedForProcessing: false })
           });
@@ -740,9 +748,7 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode; accessToke
       console.log(`Batch deselecting ${videoIds.length} completed videos`);
       const response = await fetch('/api/videos/select-batch', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json'
-        },
+        headers: jsonAuthHeaders(),
         credentials: 'include', // Important for auth cookies
         body: JSON.stringify({
           videoIds,
