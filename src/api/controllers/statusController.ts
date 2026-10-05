@@ -4,6 +4,7 @@ import { logger } from '../../config/logger';
 import { videoProcStatusSubscriber } from '../../services/processing/videoProcStatusSubscriber';
 import { transcriptMemoryService } from '../../services/transcription/transcriptMemoryService';
 import { auth0Service } from '../../services/auth/auth0Service';
+import User from '../../db/models/User';
 
 // Store WebSocket connections
 let connections: WebSocket[] = [];
@@ -37,8 +38,17 @@ export const setupWebSocketServer = (server: Server) => {
           try {
             const decoded = await auth0Service.verifyAccessToken(msg.token);
             if (decoded && typeof decoded === 'object' && 'sub' in decoded && decoded.sub) {
-              (ws as any).userId = decoded.sub;
-              logger.info(`WebSocket authenticated (ID: ${connectionId}) for user ${String(decoded.sub).substring(0, 8)}...`);
+              // Tag the connection with the LOCAL user id (users.id UUID), not the Auth0 sub:
+              // statusUpdate.ownerUserId is Channel.userId, so tagging with the sub meant the
+              // owner filter never matched and no progress update ever reached the browser.
+              const user = await User.findOne({ where: { auth0Id: String(decoded.sub) }, attributes: ['id'] });
+              if (!user) {
+                logger.warn(`WebSocket auth: no local user for sub ${String(decoded.sub).substring(0, 8)}... (ID: ${connectionId})`);
+                ws.send(JSON.stringify({ type: 'auth_error', message: 'User not found' }));
+                return;
+              }
+              (ws as any).userId = user.id;
+              logger.info(`WebSocket authenticated (ID: ${connectionId}) for user ${String(user.id).substring(0, 8)}...`);
             } else {
               logger.warn(`WebSocket auth token decoded but sub missing (ID: ${connectionId})`);
               ws.send(JSON.stringify({ type: 'auth_error', message: 'Token sub missing' }));

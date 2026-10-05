@@ -265,187 +265,107 @@ export const VideoProcessingProvider: React.FC<{ children: ReactNode; accessToke
 
   // Function to update the status of a processing video
   const updateProcessingStatus = (videoId: string, status: Partial<VideoProcessingStatus>) => {
-    // Log the update attempt for debugging
-    console.log(`updateProcessingStatus called for ${videoId} with:`, status);
-    
-    // Check if we have a database ID in the status update (from our enhanced WebSocket message)
+    // Messages may carry the database UUID (databaseId) and/or the YouTube ID (videoId).
+    // Videos can be registered under either, so resolve the tracked key first and run
+    // every update — including the terminal completed/failed handling — through one path.
+    // (Previously both lookups returned early, so the completed/failed branch below them was
+    // unreachable: onStatusChange never fired and the channel table row never turned green.)
     const databaseId = status.databaseId;
-    
-    // If we have a database ID, use that instead of the videoId from the message
-    // This handles the case where videoId is a YouTube ID but we track by database UUID
-    const lookupId = databaseId || videoId;
-    
-    console.log(`Using lookup ID: ${lookupId} ${databaseId ? '(from databaseId)' : '(from videoId)'}`);
-    
+    const isTerminal = status.processingStatus === 'completed' || status.processingStatus === 'failed';
+    let completedKey: string | null = null;
+
     setProcessingVideos(prev => {
-      // First try with the preferred ID (database UUID)
-      if (prev[lookupId]) {
-        console.log(`Found video in processing state with ID: ${lookupId}`);
-        
-        // Update using the database ID
-        const updatedVideo = {
-          ...prev[lookupId],
-          ...status,
-          // These properties might come from the original videoId
-          videoId: lookupId, // Keep the database ID as primary ID
-          // Store additional identifiers if available for future reference
-          youtubeId: status.youtubeId,
-          databaseId: databaseId,
-          // Make sure processingProgress is always a number
-          processingProgress: typeof status.processingProgress === 'number' ? 
-            status.processingProgress : prev[lookupId].processingProgress,
-          // Automatically update last update time if not provided
-          processingLastUpdated: status.processingLastUpdated || new Date()
-        };
-        
-        console.log(`Updating state for ${lookupId}, current:`, prev[lookupId]);
-        
-        return {
-          ...prev,
-          [lookupId]: updatedVideo
-        };
-      }
-      
-      // If not found with preferred ID, try alternative ID formats
-      // This is for backward compatibility and edge cases
-      if (!prev[lookupId]) {
-        // Check if we have any key in the state that corresponds to this video
-        // This could happen if we registered with different ID format
-        // e.g., registered with UUID but receiving updates with YouTube ID
-        
-        if (databaseId && prev[videoId]) {
-          // Case: we have prev[youtubeId] but received a message with databaseId
-          console.log(`Found video with original videoId ${videoId} instead of databaseId ${databaseId}`);
-          
-          const updatedVideo = {
-            ...prev[videoId],
-            ...status,
-            processingProgress: typeof status.processingProgress === 'number' ? 
-              status.processingProgress : prev[videoId].processingProgress,
-            processingLastUpdated: status.processingLastUpdated || new Date(),
-            youtubeId: status.youtubeId,
-            databaseId: databaseId
-          };
-          
-          return {
-            ...prev,
-            [videoId]: updatedVideo
-          };
-        }
-        
-        console.log(`Video ${lookupId} not found in processing state, ignoring update`);
+      const key = databaseId && prev[databaseId] ? databaseId : (prev[videoId] ? videoId : null);
+      if (!key) {
+        console.log(`No tracked video for ${databaseId || videoId}; ignoring status update`);
         return prev;
       }
-      
-      console.log(`Updating state for ${lookupId}, current:`, prev[lookupId]);
-      
-      // If the status is completed or failed, update state and keep it permanently
-      if (status.processingStatus === 'completed' || status.processingStatus === 'failed') {
-        console.log(`Video ${videoId} ${status.processingStatus}. Updating with final state.`);
-        
-        // Notify subscribers about the status change to completed/failed
+
+      const current = prev[key];
+
+      // Pub/Sub does not guarantee ordering: a late "processing 90%" can arrive after the
+      // completion. Never let a stale progress update regress a terminal state.
+      const currentIsTerminal = current.processingStatus === 'completed' || current.processingStatus === 'failed';
+      if (currentIsTerminal && !isTerminal) {
+        return prev;
+      }
+
+      const updatedVideo = {
+        ...current,
+        ...status,
+        videoId: key,
+        youtubeId: status.youtubeId ?? current.youtubeId,
+        databaseId: databaseId ?? current.databaseId,
+        processingProgress: typeof status.processingProgress === 'number' ?
+          status.processingProgress : current.processingProgress,
+        processingLastUpdated: status.processingLastUpdated || new Date(),
+        ...(isTerminal ? { finalState: true } : {})
+      };
+
+      if (isTerminal && current.processingStatus !== status.processingStatus) {
+        completedKey = key;
         notifyStatusChange({
-          videoId: lookupId,
-          oldStatus: prev[lookupId] ? (prev[lookupId] as VideoProcessingStatus).processingStatus : undefined,
+          videoId: key,
+          oldStatus: current.processingStatus,
           newStatus: status.processingStatus as string,
-          databaseId: databaseId,
-          youtubeId: status.youtubeId
+          databaseId: updatedVideo.databaseId,
+          youtubeId: updatedVideo.youtubeId
         });
-        
-        // Make API call to deselect the video if it completed successfully
-        if (status.processingStatus === 'completed') {
-          // Use a separate function to avoid blocking the state update
-          (async () => {
-            try {
-              console.log(`Auto-deselecting completed video ${videoId}`);
-              const response = await fetch(`/api/videos/${videoId}/select`, {
-                method: 'PUT',
-                headers: {
-                  'Content-Type': 'application/json'
-                },
-                credentials: 'include', // Important for auth cookies
-                body: JSON.stringify({ selectedForProcessing: false })
-              });
-              
-              if (response.ok) {
-                console.log(`Successfully deselected completed video ${videoId}`);
-              } else {
-                console.error(`Failed to deselect completed video ${videoId}:`, await response.text());
-              }
-            } catch (error) {
-              console.error(`Error deselecting completed video ${videoId}:`, error);
-            }
-          })();
+      }
+
+      return { ...prev, [key]: updatedVideo };
+    });
+
+    if (!isTerminal) return;
+
+    // Deselect a successfully completed video so it is not re-queued
+    if (status.processingStatus === 'completed') {
+      const deselectId = databaseId || videoId;
+      (async () => {
+        try {
+          const response = await fetch(`/api/videos/${deselectId}/select`, {
+            method: 'PUT',
+            headers: {
+              'Content-Type': 'application/json'
+            },
+            credentials: 'include', // Important for auth cookies
+            body: JSON.stringify({ selectedForProcessing: false })
+          });
+
+          if (!response.ok) {
+            console.error(`Failed to deselect completed video ${deselectId}:`, await response.text());
+          }
+        } catch (error) {
+          console.error(`Error deselecting completed video ${deselectId}:`, error);
         }
-        
-        // Update the state with the final status
-        const updatedState = {
-          ...prev,
-          [videoId]: {
-            ...prev[videoId],
-            ...status,
-            processingLastUpdated: status.processingLastUpdated || new Date(),
-            // Add a flag to indicate this is the final state (for temporary visual effects)
-            finalState: true
+      })();
+    }
+
+    // After 5 seconds, turn off the final-state animation but keep the video status
+    setTimeout(() => {
+      setProcessingVideos(current => {
+        const key = completedKey ?? (databaseId && current[databaseId] ? databaseId : videoId);
+        if (!current[key]) return current;
+
+        const newState = {
+          ...current,
+          [key]: {
+            ...current[key],
+            finalState: false
           }
         };
-        
-        // After 5 seconds, change finalState to false to stop animation, but keep the video in state
-        setTimeout(() => {
-          console.log(`Keeping ${status.processingStatus} video ${videoId} in state, removing animation`);
-          setProcessingVideos(current => {
-            // Only update if the video is still in state
-            if (!current[videoId]) return current;
-            
-            const newState = {
-              ...current,
-              [videoId]: {
-                ...current[videoId],
-                finalState: false  // Just turn off animation, but keep the video status
-              }
-            };
-            
-            // Persist the updated state to localStorage (per-user key)
-            const storageKey = getStorageKey(latestAccessToken.current);
-            try {
-              localStorage.setItem(storageKey, JSON.stringify(newState));
-            } catch (error) {
-              console.error('Error saving updated processing videos to localStorage:', error);
-            }
-            
-            return newState;
-          });
-        }, 5000); // Keep animation for 5 seconds
-        
-        return updatedState;
-      }
-      
-      // For normal updates, just update the state
-      // Explicitly handle each field to ensure consistent updates
-      const updatedVideo = {
-        ...prev[videoId],
-        ...status,
-        // Make sure processingProgress is always a number
-        processingProgress: typeof status.processingProgress === 'number' ? 
-          status.processingProgress : prev[videoId].processingProgress,
-        // Automatically update last update time if not provided
-        processingLastUpdated: status.processingLastUpdated || new Date()
-      };
-      
-      console.log(`State update for ${videoId} - Before:`, {
-        oldProgress: prev[videoId].processingProgress,
-        newProgress: updatedVideo.processingProgress,
-        oldStatus: prev[videoId].processingStatus,
-        newStatus: updatedVideo.processingStatus
+
+        // Persist the updated state to localStorage (per-user key)
+        const storageKey = getStorageKey(latestAccessToken.current);
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(newState));
+        } catch (error) {
+          console.error('Error saving updated processing videos to localStorage:', error);
+        }
+
+        return newState;
       });
-      
-      const result = {
-        ...prev,
-        [videoId]: updatedVideo
-      };
-      
-      return result;
-    });
+    }, 5000); // Keep animation for 5 seconds
   };
   
   // Function to clear stale processing videos
