@@ -57,6 +57,7 @@ jest.mock('../../../../src/config/environment', () => ({
 jest.mock('../../../../src/db/models/Video', () => ({
   __esModule: true,
   default: {
+    findAll: jest.fn(),
     findOne: jest.fn(),
     findByPk: jest.fn(),
     update: jest.fn(),
@@ -99,6 +100,7 @@ jest.mock('../../../../src/db/models/Widget', () => ({
 jest.mock('../../../../src/db/models/ContentSource', () => ({
   __esModule: true,
   default: {
+    findAll: jest.fn(),
     findByPk: jest.fn(),
     findOne: jest.fn(),
     update: jest.fn(),
@@ -305,7 +307,7 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
 
       // findVideoByYouTubeId
       const Video = (await import('../../../../src/db/models/Video')).default;
-      (Video.findOne as MockFn).mockResolvedValue(mockVideo);
+      (Video.findAll as MockFn).mockResolvedValue([mockVideo]);
       (Video.findByPk as MockFn).mockResolvedValue(mockVideo);
       (Video.update as MockFn).mockResolvedValue([1]);
 
@@ -481,7 +483,7 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
 
       // UUID path: findByPk resolves, findOne should NOT be called
       (Video.findByPk as MockFn).mockResolvedValue(mockVideo);
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
       (Video.update as MockFn).mockResolvedValue([1]);
 
       (Channel.findByPk as MockFn).mockResolvedValue(mockChannel);
@@ -536,7 +538,7 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
 
       // Both lookup paths return null → demo fallback branch
       (Video.findByPk as MockFn).mockResolvedValue(null);
-      (Video.findOne as MockFn).mockResolvedValue(null);
+      (Video.findAll as MockFn).mockResolvedValue([]);
 
       // Spy on tryImportAsWidgetContent
       const tryImportSpy = jest.spyOn(service as any, 'tryImportAsWidgetContent').mockResolvedValue(undefined);

@@ -5,6 +5,7 @@ interface TranscriptionRequest {
   video_url: string;
   model_type?: 'openai' | 'fast';
   use_wav?: boolean;
+  correlation?: Record<string, string>;
 }
 
 interface TranscriptionResponse {
@@ -33,6 +34,9 @@ class TranscriptionTriggerService {
     options: {
       modelType?: 'openai' | 'fast';
       useWav?: boolean;
+      // Routing context echoed back on the completion (e.g. { content_source_id }).
+      // Without it the completion carries only the YouTube ID and must be guessed.
+      correlation?: Record<string, string>;
     } = {}
   ): Promise<TranscriptionResponse> {
     try {
@@ -47,7 +51,8 @@ class TranscriptionTriggerService {
       const message: TranscriptionRequest = {
         video_url: videoUrl,
         model_type: options.modelType || 'openai',
-        use_wav: options.useWav !== undefined ? options.useWav : true
+        use_wav: options.useWav !== undefined ? options.useWav : true,
+        ...(options.correlation ? { correlation: options.correlation } : {})
       };
 
       // Publish to Pub/Sub topic

@@ -31,14 +31,14 @@ class FakeWebSocket {
 
 type Ctx = ReturnType<typeof useVideoProcessing>;
 
-function renderWithProvider(): { ctx: () => Ctx } {
+function renderWithProvider(accessToken: string | null = null): { ctx: () => Ctx } {
   let latest: Ctx | null = null;
   const Probe = () => {
     latest = useVideoProcessing();
     return null;
   };
   render(
-    <VideoProcessingProvider accessToken={null}>
+    <VideoProcessingProvider accessToken={accessToken}>
       <Probe />
     </VideoProcessingProvider>
   );
@@ -105,6 +105,20 @@ describe('VideoProcessingContext — terminal status handling', () => {
 
     expect(ctx().processingVideos[DB_ID].processingStatus).toBe('completed');
     expect(ctx().processingVideos[DB_ID].processingProgress).toBe(100);
+  });
+
+  it('deselects the completed video with the Bearer token (the route rejects cookie-only calls)', () => {
+    const { ctx } = renderWithProvider('test-access-token');
+    registerProcessing(ctx);
+
+    act(() => {
+      ctx().updateProcessingStatus(YT_ID, { databaseId: DB_ID, processingStatus: 'completed', processingProgress: 100 });
+    });
+
+    const fetchMock = (globalThis as any).fetch as jest.Mock<any>;
+    const selectCall = fetchMock.mock.calls.find((c: any[]) => String(c[0]).endsWith(`/api/videos/${DB_ID}/select`));
+    expect(selectCall).toBeDefined();
+    expect((selectCall as any[])[1].headers.Authorization).toBe('Bearer test-access-token');
   });
 
   it('still applies normal progress updates while processing', () => {

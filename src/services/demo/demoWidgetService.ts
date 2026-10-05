@@ -295,6 +295,7 @@ export async function adoptDemoContent(
     if (youtubeUrl) {
       await transcriptionTriggerService.triggerTranscription(youtubeUrl, {
         modelType: 'openai',
+        correlation: { content_source_id: contentSource.id },
       });
     } else {
       logger.warn('adoptDemoContent: no youtubeUrl in content source metadata', {

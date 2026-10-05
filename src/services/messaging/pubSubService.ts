@@ -109,6 +109,9 @@ export class PubSubService {
         ...videoData,
         // Set default model_type to "fast" if not provided
         model_type: videoData.model_type || "fast",
+        // Echoed back unchanged on the completion so it is routed by exact DB id,
+        // never by a cross-tenant YouTube-ID lookup.
+        correlation: { video_id: videoData.video.id, job_id: jobId },
         storage: {
           outputBucket: config.gcp.storage.bucket,
           outputPrefix: `channels/${videoData.channel.id}/videos/${videoData.video.id}/`

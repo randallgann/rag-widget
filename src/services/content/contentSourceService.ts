@@ -120,9 +120,14 @@ class ContentSourceService {
       userId,
       sourceType: 'youtube',
       youtubeVideoId: dto.youtubeVideoId,
+      // The transcriptor only reads video_url / video.url — without it the job was
+      // acked and silently dropped.
+      video_url: `https://www.youtube.com/watch?v=${dto.youtubeVideoId}`,
       // Legacy fields for transcriptor compatibility
-      video_id: dto.youtubeVideoId,  // Transcriptor uses this to download video
-      content_source_id: contentSource.id  // For status update routing
+      video_id: dto.youtubeVideoId,
+      content_source_id: contentSource.id,  // For status update routing
+      // Echoed back on the completion so it routes to this content source exactly
+      correlation: { content_source_id: contentSource.id }
     });
 
     return contentSource;
