@@ -1,0 +1,289 @@
+import { describe, it, expect, jest, beforeAll, afterAll } from '@jest/globals';
+
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+
+import {
+  parseYouTubeUrl,
+  resolveChannel,
+  resolveVideos,
+  UrlResolveError,
+  FetchFn,
+  ParsedYouTubeUrl,
+} from '../../../../src/services/youtube/urlResolver';
+
+const VID = 'dQw4w9WgXcQ';
+const CHAN = 'UCuAXFkgsw1L7xaCfnd5JJOw';
+
+describe('parseYouTubeUrl', () => {
+  const cases: Array<[string, ParsedYouTubeUrl]> = [
+    [`https://www.youtube.com/watch?v=${VID}`, { kind: 'video', videoId: VID }],
+    [`https://youtube.com/watch?v=${VID}`, { kind: 'video', videoId: VID }],
+    [`https://m.youtube.com/watch?v=${VID}&feature=share`, { kind: 'video', videoId: VID }],
+    [`http://www.youtube.com/watch?v=${VID}`, { kind: 'video', videoId: VID }],
+    [`www.youtube.com/watch?v=${VID}`, { kind: 'video', videoId: VID }],
+    [`https://youtu.be/${VID}`, { kind: 'video', videoId: VID }],
+    [`https://youtu.be/${VID}?t=30`, { kind: 'video', videoId: VID }],
+    [`https://www.youtube.com/shorts/${VID}`, { kind: 'video', videoId: VID }],
+    [`https://www.youtube.com/live/${VID}?si=abc`, { kind: 'video', videoId: VID }],
+    [`https://www.youtube.com/embed/${VID}`, { kind: 'video', videoId: VID }],
+    // v= wins over list=: a watch URL inside a playlist is ONE video, not the playlist.
+    [`https://www.youtube.com/watch?v=${VID}&list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf`, { kind: 'video', videoId: VID }],
+    [`https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf`, { kind: 'playlist', playlistId: 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf' }],
+    [`https://www.youtube.com/watch?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf`, { kind: 'playlist', playlistId: 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf' }],
+    ['https://www.youtube.com/@mkbhd', { kind: 'handle', handle: 'mkbhd' }],
+    ['https://www.youtube.com/@mkbhd/videos', { kind: 'handle', handle: 'mkbhd' }],
+    ['@Fireship', { kind: 'handle', handle: 'Fireship' }],
+    ['  @fire.ship-dev_1  ', { kind: 'handle', handle: 'fire.ship-dev_1' }],
+    [`https://www.youtube.com/channel/${CHAN}`, { kind: 'channel', channelId: CHAN }],
+    [`https://www.youtube.com/channel/${CHAN}/videos`, { kind: 'channel', channelId: CHAN }],
+    ['https://www.youtube.com/channel/UCshort', { kind: 'invalid', reason: 'invalid_channel_id' }],
+    ['https://www.youtube.com/c/SomeCustomName', { kind: 'invalid', reason: 'unsupported_channel_url' }],
+    ['https://www.youtube.com/user/SomeLegacyUser', { kind: 'invalid', reason: 'unsupported_channel_url' }],
+    [`https://evil.com/watch?v=${VID}`, { kind: 'invalid', reason: 'unsupported_host' }],
+    [`https://youtube.com.evil.com/watch?v=${VID}`, { kind: 'invalid', reason: 'unsupported_host' }],
+    [`https://music.youtube.com/watch?v=${VID}`, { kind: 'invalid', reason: 'unsupported_host' }],
+    [`ftp://youtube.com/watch?v=${VID}`, { kind: 'invalid', reason: 'not_a_url' }],
+    [`javascript:alert(1)`, { kind: 'invalid', reason: 'not_a_url' }],
+    ['not a url at all', { kind: 'invalid', reason: 'not_a_url' }],
+    ['', { kind: 'invalid', reason: 'empty' }],
+    ['   ', { kind: 'invalid', reason: 'empty' }],
+    ['https://www.youtube.com/watch?v=dQw4w9WgXc', { kind: 'invalid', reason: 'invalid_video_id' }], // 10 chars
+    ['https://www.youtube.com/watch?v=dQw4w9WgXcQQ', { kind: 'invalid', reason: 'invalid_video_id' }], // 12 chars
+    ['https://youtu.be/', { kind: 'invalid', reason: 'invalid_video_id' }],
+    ['https://www.youtube.com/watch', { kind: 'invalid', reason: 'invalid_video_id' }],
+    ['@ab', { kind: 'invalid', reason: 'invalid_handle' }],
+    ['https://www.youtube.com/feed/trending', { kind: 'invalid', reason: 'unrecognized_url' }],
+    ['https://www.youtube.com/', { kind: 'invalid', reason: 'unrecognized_url' }],
+  ];
+
+  it.each(cases)('%s', (input, expected) => {
+    expect(parseYouTubeUrl(input)).toEqual(expected);
+  });
+
+  it('never throws, even on non-string garbage', () => {
+    expect(() => parseYouTubeUrl(undefined as unknown as string)).not.toThrow();
+    expect(parseYouTubeUrl(null as unknown as string)).toEqual({ kind: 'invalid', reason: 'empty' });
+  });
+});
+
+// ---------------------------------------------------------------------------
+// Fake YouTube Data API. Routes on the request path, like the real one.
+// ---------------------------------------------------------------------------
+
+interface FakeVideo {
+  id: string;
+  privacy?: 'public' | 'unlisted' | 'private';
+  live?: 'live' | 'upcoming' | 'none';
+  duration?: string;
+}
+
+function videoItem(v: FakeVideo) {
+  return {
+    id: v.id,
+    snippet: {
+      publishedAt: '2026-01-01T00:00:00Z',
+      channelId: CHAN,
+      channelTitle: 'Fake Channel',
+      title: `Title ${v.id}`,
+      description: '',
+      thumbnails: {},
+      categoryId: '28',
+      liveBroadcastContent: v.live || 'none',
+      localized: { title: '', description: '' },
+    },
+    contentDetails: { duration: v.duration || 'PT5M', dimension: '2d', definition: 'hd', caption: 'false', licensedContent: false, projection: 'rectangular' },
+    statistics: { viewCount: '1', likeCount: '1', favoriteCount: '0', commentCount: '0' },
+    status: { uploadStatus: 'processed', privacyStatus: v.privacy || 'public', license: 'youtube', embeddable: true, publicStatsViewable: true, madeForKids: false },
+  };
+}
+
+function ok(body: unknown) {
+  return { ok: true, status: 200, statusText: 'OK', json: async () => body, text: async () => JSON.stringify(body) };
+}
+
+interface FakeApi {
+  fetch: FetchFn;
+  calls: URL[];
+}
+
+function fakeApi(opts: {
+  channelFound?: boolean;
+  channelLookupFails?: boolean;
+  uploads: string[];
+  details: FakeVideo[];
+  pageSize?: number;
+}): FakeApi {
+  const calls: URL[] = [];
+  const pageSize = opts.pageSize ?? 50;
+  const detailsById = new Map(opts.details.map(v => [v.id, v]));
+  const impl = async (raw: string) => {
+    const url = new URL(raw);
+    calls.push(url);
+    if (url.pathname.endsWith('/channels')) {
+      if (opts.channelLookupFails) return { ok: false, status: 500, statusText: 'Server Error', json: async () => ({}), text: async () => '' };
+      const items = opts.channelFound === false ? [] : [{ id: CHAN, snippet: { title: 'Fake Channel' }, statistics: { videoCount: String(opts.uploads.length) } }];
+      return ok({ items, pageInfo: { totalResults: items.length, resultsPerPage: 1 } });
+    }
+    if (url.pathname.endsWith('/playlistItems')) {
+      const start = Number(url.searchParams.get('pageToken') || 0);
+      const size = Math.min(Number(url.searchParams.get('maxResults')), pageSize);
+      const slice = opts.uploads.slice(start, start + size);
+      const next = start + size < opts.uploads.length ? String(start + size) : undefined;
+      return ok({
+        items: slice.map(id => ({ snippet: { title: id }, contentDetails: { videoId: id, videoPublishedAt: '2026-01-01T00:00:00Z' } })),
+        nextPageToken: next,
+        pageInfo: { totalResults: opts.uploads.length, resultsPerPage: size },
+      });
+    }
+    if (url.pathname.endsWith('/videos')) {
+      const ids = (url.searchParams.get('id') || '').split(',');
+      const items = ids.map(id => detailsById.get(id)).filter((v): v is FakeVideo => !!v).map(videoItem);
+      return ok({ items, pageInfo: { totalResults: items.length, resultsPerPage: items.length } });
+    }
+    throw new Error(`unexpected request ${raw}`);
+  };
+  return { fetch: jest.fn(impl) as unknown as FetchFn, calls };
+}
+
+const ids = (n: number, prefix = 'v') => Array.from({ length: n }, (_, i) => `${prefix}${String(i).padStart(10, '0')}`.slice(0, 11));
+
+// The existing fetchers log every request with console.*; keep the test output readable.
+let consoleSpies: Array<{ mockRestore: () => void }> = [];
+beforeAll(() => {
+  consoleSpies = (['log', 'warn', 'error'] as const).map(m => jest.spyOn(console, m).mockImplementation(() => undefined));
+});
+afterAll(() => consoleSpies.forEach(s => s.mockRestore()));
+
+describe('resolveChannel', () => {
+  it('stops at maxVideos across page boundaries and only asks for what it still needs', async () => {
+    const uploads = ids(120);
+    const api = fakeApi({ uploads, details: uploads.map(id => ({ id })), pageSize: 50 });
+
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, { apiKey: 'k', maxVideos: 73, fetch: api.fetch });
+
+    expect(result.channelId).toBe(CHAN);
+    expect(result.channelTitle).toBe('Fake Channel');
+    expect(result.videos.map(v => v.videoId)).toEqual(uploads.slice(0, 73));
+    expect(result.rejected).toEqual([]);
+
+    const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '23']);
+    expect(pages[0].searchParams.get('playlistId')).toBe('UU' + CHAN.substring(2));
+  });
+
+  it('batches video details by 50', async () => {
+    const uploads = ids(60);
+    const api = fakeApi({ uploads, details: uploads.map(id => ({ id })) });
+
+    await resolveChannel({ kind: 'channel', channelId: CHAN }, { apiKey: 'k', maxVideos: 60, fetch: api.fetch });
+
+    const batches = api.calls.filter(u => u.pathname.endsWith('/videos')).map(u => (u.searchParams.get('id') || '').split(',').length);
+    expect(batches).toEqual([50, 10]);
+    const channelCall = api.calls.find(u => u.pathname.endsWith('/channels'));
+    expect(channelCall?.searchParams.get('id')).toBe(CHAN);
+  });
+
+  it('stops when the uploads playlist runs out before maxVideos', async () => {
+    const uploads = ids(7);
+    const api = fakeApi({ uploads, details: uploads.map(id => ({ id })) });
+
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, { apiKey: 'k', maxVideos: 500, fetch: api.fetch });
+
+    expect(result.videos).toHaveLength(7);
+    expect(api.calls.filter(u => u.pathname.endsWith('/playlistItems'))).toHaveLength(1);
+  });
+
+  it('rejects private, live, upcoming, too-long and missing videos with the right reason', async () => {
+    const uploads = ['okVideo0001', 'private0001', 'liveVideo01', 'upcoming001', 'longVideo01', 'unlisted001', 'missing0001'];
+    const api = fakeApi({
+      uploads,
+      details: [
+        { id: 'okVideo0001', duration: 'PT59M59S' },
+        { id: 'private0001', privacy: 'private' },
+        { id: 'liveVideo01', live: 'live', duration: 'P0D' },
+        { id: 'upcoming001', live: 'upcoming', duration: 'P0D' },
+        { id: 'longVideo01', duration: 'PT1H0M1S' },
+        { id: 'unlisted001', privacy: 'unlisted' },
+      ],
+    });
+
+    const result = await resolveChannel(
+      { kind: 'handle', handle: 'fake' },
+      { apiKey: 'k', maxVideos: 10, maxDurationSeconds: 3600, fetch: api.fetch }
+    );
+
+    expect(result.videos.map(v => v.videoId)).toEqual(['okVideo0001', 'unlisted001']);
+    expect(result.videos[0]).toEqual({
+      videoId: 'okVideo0001',
+      title: 'Title okVideo0001',
+      durationSeconds: 3599,
+      publishedAt: '2026-01-01T00:00:00Z',
+      sourceChannelId: CHAN,
+      sourceChannelTitle: 'Fake Channel',
+    });
+    expect(result.rejected).toEqual([
+      { videoId: 'private0001', reason: 'private' },
+      { videoId: 'liveVideo01', reason: 'live' },
+      { videoId: 'upcoming001', reason: 'upcoming' },
+      { videoId: 'longVideo01', reason: 'too_long' },
+      { videoId: 'missing0001', reason: 'not_found' },
+    ]);
+  });
+
+  it('throws channel_not_found when the handle resolves to nothing', async () => {
+    const api = fakeApi({ channelFound: false, uploads: [], details: [] });
+
+    await expect(
+      resolveChannel({ kind: 'handle', handle: 'nobody' }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch })
+    ).rejects.toMatchObject({ name: 'UrlResolveError', code: 'channel_not_found' });
+    expect(api.calls.filter(u => u.pathname.endsWith('/playlistItems'))).toHaveLength(0);
+  });
+
+  it('throws youtube_unavailable when the channel lookup itself fails', async () => {
+    const api = fakeApi({ channelLookupFails: true, uploads: [], details: [] });
+
+    await expect(
+      resolveChannel({ kind: 'channel', channelId: CHAN }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch })
+    ).rejects.toMatchObject({ code: 'youtube_unavailable' });
+  });
+
+  it('refuses to expand anything that is not a channel or handle', async () => {
+    const api = fakeApi({ uploads: [], details: [] });
+
+    await expect(
+      resolveChannel({ kind: 'video', videoId: VID }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch })
+    ).rejects.toBeInstanceOf(UrlResolveError);
+    expect(api.calls).toHaveLength(0);
+  });
+});
+
+describe('resolveVideos', () => {
+  it('deduplicates ids, keeps order, and applies the same per-video filter', async () => {
+    const api = fakeApi({ uploads: [], details: [{ id: 'aaaaaaaaaaa' }, { id: 'bbbbbbbbbbb', live: 'upcoming' }] });
+
+    const result = await resolveVideos(['aaaaaaaaaaa', 'bbbbbbbbbbb', 'aaaaaaaaaaa', 'ccccccccccc'], { apiKey: 'k', fetch: api.fetch });
+
+    expect(result.videos.map(v => v.videoId)).toEqual(['aaaaaaaaaaa']);
+    expect(result.rejected).toEqual([
+      { videoId: 'bbbbbbbbbbb', reason: 'upcoming' },
+      { videoId: 'ccccccccccc', reason: 'not_found' },
+    ]);
+    const requested = api.calls.filter(u => u.pathname.endsWith('/videos')).map(u => u.searchParams.get('id'));
+    expect(requested).toEqual(['aaaaaaaaaaa,bbbbbbbbbbb,ccccccccccc']);
+  });
+
+  it('makes no request for an empty list', async () => {
+    const api = fakeApi({ uploads: [], details: [] });
+    expect(await resolveVideos([], { apiKey: 'k', fetch: api.fetch })).toEqual({ videos: [], rejected: [] });
+    expect(api.calls).toHaveLength(0);
+  });
+
+  it('applies no duration cap when maxDurationSeconds is omitted', async () => {
+    const api = fakeApi({ uploads: [], details: [{ id: 'ddddddddddd', duration: 'PT10H' }] });
+    const result = await resolveVideos(['ddddddddddd'], { apiKey: 'k', fetch: api.fetch });
+    expect(result.videos.map(v => v.durationSeconds)).toEqual([36000]);
+  });
+});

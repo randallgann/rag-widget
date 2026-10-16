@@ -31,7 +31,7 @@ import sequelize from '../../config/db';
  * See the header of src/services/context/knowledgeContextResolver.ts for the full rule.
  */
 
-export type KnowledgeContextOrigin = 'channel' | 'widget' | 'demo' | 'document';
+export type KnowledgeContextOrigin = 'channel' | 'widget' | 'demo' | 'document' | 'collection';
 
 export interface KnowledgeContextAttributes {
   id: string;

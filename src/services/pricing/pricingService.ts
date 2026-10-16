@@ -1,0 +1,136 @@
+/**
+ * Transcription API pricing (T1). PURE: no db, no redis, no network — only env parsing —
+ * so the ingest service (P2) can compose it inside a transaction and quote without side
+ * effects.
+ *
+ * ALL MONEY IS INTEGER USD MICROS (1 USD = 1_000_000). Env values are decimal USD strings
+ * and are parsed digit-by-digit, never through a float, so no float ever leaves this module.
+ *
+ * Defaults were decided by the owner on 2026-10-16 (docs/milestones/T1_BASELINE.md,
+ * "Pricing — RESOLVED"): standard $0.10/min, whisper $0.25/min, query $0.05 flat. The env
+ * vars override them per deployment.
+ */
+
+export type IngestQuality = 'standard' | 'whisper';
+
+export interface PricingConfig {
+  standardUsdPerMinMicros: number;
+  whisperUsdPerMinMicros: number;
+  queryUsdMicros: number;
+}
+
+export interface IngestPriceItem {
+  youtubeId: string;
+  durationSeconds: number | null | undefined;
+  /** Already a source of the target collection: listed in the quote, charged nothing. */
+  alreadyInCollection: boolean;
+}
+
+export interface IngestQuoteLine {
+  youtubeId: string;
+  /** Billable minutes for this video, reported even when the line is free. */
+  minutes: number;
+  usdMicros: number;
+  free: boolean;
+}
+
+export interface IngestQuote {
+  /** Sum of minutes over CHARGED lines only. */
+  billedMinutes: number;
+  priceUsdMicros: number;
+  /** One line per distinct youtubeId, in first-seen order. */
+  lines: IngestQuoteLine[];
+}
+
+export const MICROS_PER_USD = 1_000_000;
+
+export const DEFAULT_PRICING: Readonly<PricingConfig> = Object.freeze({
+  standardUsdPerMinMicros: 100_000, // $0.10 per minute
+  whisperUsdPerMinMicros: 250_000, // $0.25 per minute
+  queryUsdMicros: 50_000, // $0.05 per query
+});
+
+const USD_PATTERN = /^(\d+)(?:\.(\d{1,6}))?$/;
+
+/**
+ * Parse a non-negative decimal USD string ("0.10", "2", "0.000001") into integer micros.
+ * Throws on anything else: a malformed price must fail loudly, never bill a default.
+ */
+export function usdToMicros(value: string, name = 'value'): number {
+  const match = USD_PATTERN.exec(value.trim());
+  if (!match) {
+    throw new Error(`Invalid ${name}: "${value}" (expected a non-negative USD amount with at most 6 decimals)`);
+  }
+  const whole = Number(match[1]);
+  const fraction = Number((match[2] || '').padEnd(6, '0'));
+  const micros = whole * MICROS_PER_USD + fraction;
+  if (!Number.isSafeInteger(micros)) {
+    throw new Error(`Invalid ${name}: "${value}" is too large`);
+  }
+  return micros;
+}
+
+function readUsd(env: NodeJS.ProcessEnv, name: string, fallbackMicros: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallbackMicros;
+  return usdToMicros(raw, name);
+}
+
+/** Read the price list from env (call time, so an overlay change needs no rebuild). */
+export function loadPricingConfig(env: NodeJS.ProcessEnv = process.env): PricingConfig {
+  return {
+    standardUsdPerMinMicros: readUsd(env, 'PRICE_INGEST_STANDARD_USD_PER_MIN', DEFAULT_PRICING.standardUsdPerMinMicros),
+    whisperUsdPerMinMicros: readUsd(env, 'PRICE_INGEST_WHISPER_USD_PER_MIN', DEFAULT_PRICING.whisperUsdPerMinMicros),
+    queryUsdMicros: readUsd(env, 'PRICE_QUERY_USD', DEFAULT_PRICING.queryUsdMicros),
+  };
+}
+
+/** max(1, ceil(seconds / 60)). Unknown, zero or negative durations bill the 1-minute minimum. */
+export function billableMinutes(durationSeconds: number | null | undefined): number {
+  if (typeof durationSeconds !== 'number' || !Number.isFinite(durationSeconds) || durationSeconds <= 0) {
+    return 1;
+  }
+  return Math.max(1, Math.ceil(durationSeconds / 60));
+}
+
+export function ratePerMinuteMicros(quality: IngestQuality, config: PricingConfig): number {
+  return quality === 'whisper' ? config.whisperUsdPerMinMicros : config.standardUsdPerMinMicros;
+}
+
+/**
+ * Quote an ingest request. A youtubeId repeated within the request is priced once (first
+ * occurrence wins). Videos already in the collection are listed but free. Whether a
+ * transcript is cached is NOT a pricing input: cached and fresh cost the same.
+ */
+export function priceIngest(
+  items: IngestPriceItem[],
+  quality: IngestQuality,
+  config: PricingConfig
+): IngestQuote {
+  const rate = ratePerMinuteMicros(quality, config);
+  const seen = new Set<string>();
+  const lines: IngestQuoteLine[] = [];
+  let billedMinutes = 0;
+  let priceUsdMicros = 0;
+
+  for (const item of items) {
+    if (seen.has(item.youtubeId)) continue;
+    seen.add(item.youtubeId);
+
+    const minutes = billableMinutes(item.durationSeconds);
+    const free = item.alreadyInCollection;
+    const usdMicros = free ? 0 : minutes * rate;
+    lines.push({ youtubeId: item.youtubeId, minutes, usdMicros, free });
+    if (!free) {
+      billedMinutes += minutes;
+      priceUsdMicros += usdMicros;
+    }
+  }
+
+  return { billedMinutes, priceUsdMicros, lines };
+}
+
+/** Flat per-query fee in USD micros. */
+export function queryFee(config: PricingConfig): number {
+  return config.queryUsdMicros;
+}

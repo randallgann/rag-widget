@@ -1,0 +1,147 @@
+import { describe, it, expect } from '@jest/globals';
+import {
+  billableMinutes,
+  DEFAULT_PRICING,
+  loadPricingConfig,
+  priceIngest,
+  PricingConfig,
+  queryFee,
+  usdToMicros,
+} from '../../../../src/services/pricing/pricingService';
+
+// Explicit rates so these tests never depend on the defaults (which have their own tests).
+const RATES: PricingConfig = { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 };
+
+describe('billableMinutes', () => {
+  it.each([
+    [59, 1],
+    [60, 1],
+    [61, 2],
+    [119, 2],
+    [120, 2],
+    [3601, 61],
+    [0.5, 1],
+  ])('%s s -> %s min', (seconds, minutes) => {
+    expect(billableMinutes(seconds)).toBe(minutes);
+  });
+
+  it.each([0, -5, undefined, null, NaN, Infinity])('bills the 1-minute minimum for %s', (seconds) => {
+    expect(billableMinutes(seconds as number)).toBe(1);
+  });
+});
+
+describe('priceIngest', () => {
+  it('prices standard at the standard rate per billable minute', () => {
+    const quote = priceIngest(
+      [
+        { youtubeId: 'a', durationSeconds: 61, alreadyInCollection: false },
+        { youtubeId: 'b', durationSeconds: 600, alreadyInCollection: false },
+      ],
+      'standard',
+      RATES
+    );
+    expect(quote).toEqual({
+      billedMinutes: 12,
+      priceUsdMicros: 1_200_000,
+      lines: [
+        { youtubeId: 'a', minutes: 2, usdMicros: 200_000, free: false },
+        { youtubeId: 'b', minutes: 10, usdMicros: 1_000_000, free: false },
+      ],
+    });
+  });
+
+  it('prices whisper at the whisper rate', () => {
+    const quote = priceIngest([{ youtubeId: 'a', durationSeconds: 600, alreadyInCollection: false }], 'whisper', RATES);
+    expect(quote.priceUsdMicros).toBe(2_500_000);
+    expect(quote.billedMinutes).toBe(10);
+  });
+
+  it('counts a youtubeId repeated within one request once', () => {
+    const quote = priceIngest(
+      [
+        { youtubeId: 'a', durationSeconds: 300, alreadyInCollection: false },
+        { youtubeId: 'a', durationSeconds: 300, alreadyInCollection: false },
+        { youtubeId: 'b', durationSeconds: 60, alreadyInCollection: false },
+      ],
+      'standard',
+      RATES
+    );
+    expect(quote.lines.map(l => l.youtubeId)).toEqual(['a', 'b']);
+    expect(quote.billedMinutes).toBe(6);
+    expect(quote.priceUsdMicros).toBe(600_000);
+  });
+
+  it('lists videos already in the collection but charges nothing for them', () => {
+    const quote = priceIngest(
+      [
+        { youtubeId: 'old', durationSeconds: 1200, alreadyInCollection: true },
+        { youtubeId: 'new', durationSeconds: 60, alreadyInCollection: false },
+      ],
+      'standard',
+      RATES
+    );
+    expect(quote.lines[0]).toEqual({ youtubeId: 'old', minutes: 20, usdMicros: 0, free: true });
+    expect(quote.billedMinutes).toBe(1);
+    expect(quote.priceUsdMicros).toBe(100_000);
+  });
+
+  it('bills the minimum for an unknown duration', () => {
+    const quote = priceIngest([{ youtubeId: 'a', durationSeconds: undefined, alreadyInCollection: false }], 'standard', RATES);
+    expect(quote.billedMinutes).toBe(1);
+    expect(quote.priceUsdMicros).toBe(100_000);
+  });
+
+  it('returns an empty zero quote for no items', () => {
+    expect(priceIngest([], 'standard', RATES)).toEqual({ billedMinutes: 0, priceUsdMicros: 0, lines: [] });
+  });
+
+  it('only ever produces integer micros', () => {
+    const odd: PricingConfig = { standardUsdPerMinMicros: usdToMicros('0.033333'), whisperUsdPerMinMicros: 1, queryUsdMicros: 1 };
+    const quote = priceIngest(
+      Array.from({ length: 50 }, (_, i) => ({ youtubeId: `v${i}`, durationSeconds: i * 37 + 1, alreadyInCollection: i % 7 === 0 })),
+      'standard',
+      odd
+    );
+    expect(Number.isInteger(quote.priceUsdMicros)).toBe(true);
+    quote.lines.forEach(l => expect(Number.isInteger(l.usdMicros)).toBe(true));
+  });
+});
+
+describe('queryFee', () => {
+  it('is the flat query price', () => {
+    expect(queryFee(RATES)).toBe(50_000);
+  });
+});
+
+describe('loadPricingConfig', () => {
+  it('defaults to the owner-decided prices: $0.10/min standard, $0.25/min whisper, $0.05 per query', () => {
+    expect(loadPricingConfig({})).toEqual({
+      standardUsdPerMinMicros: 100_000,
+      whisperUsdPerMinMicros: 250_000,
+      queryUsdMicros: 50_000,
+    });
+    expect(DEFAULT_PRICING).toEqual(loadPricingConfig({}));
+  });
+
+  it('treats blank env values as unset', () => {
+    expect(loadPricingConfig({ PRICE_QUERY_USD: '  ' }).queryUsdMicros).toBe(50_000);
+  });
+
+  it('parses env strings into micros without float error', () => {
+    expect(
+      loadPricingConfig({
+        PRICE_INGEST_STANDARD_USD_PER_MIN: '0.07',
+        PRICE_INGEST_WHISPER_USD_PER_MIN: '1.5',
+        PRICE_QUERY_USD: '0.000001',
+      })
+    ).toEqual({ standardUsdPerMinMicros: 70_000, whisperUsdPerMinMicros: 1_500_000, queryUsdMicros: 1 });
+    // 0.1 + 0.2 style traps: digit parsing, not parseFloat * 1e6.
+    expect(usdToMicros('0.29')).toBe(290_000);
+    expect(usdToMicros('1.005')).toBe(1_005_000);
+    expect(usdToMicros('3')).toBe(3_000_000);
+  });
+
+  it.each(['abc', '-0.10', '0.1234567', '1e-3', '$0.10', '0,10'])('refuses a malformed price %p instead of billing a default', (bad) => {
+    expect(() => loadPricingConfig({ PRICE_INGEST_STANDARD_USD_PER_MIN: bad })).toThrow(/PRICE_INGEST_STANDARD_USD_PER_MIN/);
+  });
+});

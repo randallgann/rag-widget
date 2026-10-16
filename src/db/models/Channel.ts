@@ -29,6 +29,12 @@ export interface ChannelAttributes {
    * never delete the channel.
    */
   knowledgeContextId: string | null;
+  /**
+   * Façade discriminator (migration 015, T1): 'channel' = a monitored YouTube channel,
+   * 'collection' = a user-assembled set of sources from the Transcription API.
+   * NEVER a naming input — the collection name comes only from the knowledge-context resolver.
+   */
+  kind: 'channel' | 'collection';
   channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
@@ -50,7 +56,7 @@ export interface ChannelAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
-  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' |
+  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' | 'kind' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -65,6 +71,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public contextId!: string | null;
   public qdrantCollectionName!: string | null;
   public knowledgeContextId!: string | null;
+  public kind!: 'channel' | 'collection';
   public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
@@ -166,6 +173,13 @@ Channel.init(
         key: 'id'
       },
       field: 'knowledge_context_id'
+    },
+    // Migration 015. VARCHAR(20) + CHECK, not a Postgres enum — see KnowledgeContext.origin.
+    kind: {
+      type: DataTypes.STRING(20),
+      allowNull: false,
+      defaultValue: 'channel',
+      field: 'kind'
     },
     channelType: {
       type: DataTypes.ENUM('public', 'owned'),

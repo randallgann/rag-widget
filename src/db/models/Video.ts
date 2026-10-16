@@ -26,6 +26,14 @@ export interface VideoAttributes {
   processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
   folderId?: string | null;
   tags?: string[];
+  // Transcription API provenance (migration 015, T1). All nullable.
+  /** No FK until T2 creates transcript_cache. */
+  transcriptCacheId?: string | null;
+  ingestJobId?: string | null;
+  sourceYoutubeChannelId?: string | null;
+  sourceYoutubeChannelTitle?: string | null;
+  language?: string | null;
+  transcriptSource?: 'captions' | 'whisper' | null;
   createdAt: Date;
   updatedAt: Date;
   // Optional virtual association properties
@@ -37,7 +45,8 @@ export interface VideoCreationAttributes extends Optional<VideoAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'title' | 'description' | 'thumbnailUrl' |
   'duration' | 'durationSeconds' | 'viewCount' | 'likeCount' | 'publishedAt' | 'privacyStatus' |
   'selectedForProcessing' | 'processingProgress' | 'processingError' | 'processingStage' |
-  'processingLastUpdated' | 'folderId' | 'tags'> {}
+  'processingLastUpdated' | 'folderId' | 'tags' | 'transcriptCacheId' | 'ingestJobId' |
+  'sourceYoutubeChannelId' | 'sourceYoutubeChannelTitle' | 'language' | 'transcriptSource'> {}
 
 class Video extends Model<VideoAttributes, VideoCreationAttributes> implements VideoAttributes {
   public id!: string;
@@ -61,6 +70,12 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
   public processingStatus!: 'pending' | 'processing' | 'completed' | 'failed';
   public folderId!: string | null;
   public tags!: string[];
+  public transcriptCacheId!: string | null;
+  public ingestJobId!: string | null;
+  public sourceYoutubeChannelId!: string | null;
+  public sourceYoutubeChannelTitle!: string | null;
+  public language!: string | null;
+  public transcriptSource!: 'captions' | 'whisper' | null;
   public createdAt!: Date;
   public updatedAt!: Date;
   
@@ -80,6 +95,10 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
     Video.hasMany(models.Transcript, { 
       foreignKey: 'videoId',
       as: 'transcripts'
+    });
+    Video.belongsTo(models.IngestJob, {
+      foreignKey: 'ingestJobId',
+      as: 'ingestJob'
     });
   }
 }
@@ -193,6 +212,41 @@ Video.init(
     tags: {
       type: DataTypes.ARRAY(DataTypes.TEXT),
       defaultValue: [],
+    },
+    transcriptCacheId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      field: 'transcript_cache_id'
+    },
+    ingestJobId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      references: {
+        model: 'ingest_jobs',
+        key: 'id'
+      },
+      field: 'ingest_job_id'
+    },
+    sourceYoutubeChannelId: {
+      type: DataTypes.STRING(64),
+      allowNull: true,
+      field: 'source_youtube_channel_id'
+    },
+    sourceYoutubeChannelTitle: {
+      type: DataTypes.STRING(255),
+      allowNull: true,
+      field: 'source_youtube_channel_title'
+    },
+    language: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+      field: 'language'
+    },
+    // VARCHAR(16) + CHECK in migration 015, not a Postgres enum.
+    transcriptSource: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+      field: 'transcript_source'
     },
     createdAt: {
       type: DataTypes.DATE,

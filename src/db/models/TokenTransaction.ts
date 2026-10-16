@@ -1,7 +1,7 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
 
-type TransactionType = 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall' | 'subscription_grant' | 'subscription_renewal';
+export type TransactionType = 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall' | 'subscription_grant' | 'subscription_renewal' | 'ingest';
 
 interface TokenTransactionAttributes {
   id: string;
@@ -15,10 +15,11 @@ interface TokenTransactionAttributes {
   actualTokensUsed: number | null;
   multiplierApplied: number | null;
   apiKeyId: string | null;
+  ingestJobId: string | null;
   createdAt: Date;
 }
 
-interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied' | 'apiKeyId'> {}
+interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied' | 'apiKeyId' | 'ingestJobId'> {}
 
 class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactionCreationAttributes> implements TokenTransactionAttributes {
   public id!: string;
@@ -32,6 +33,7 @@ class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactio
   public actualTokensUsed!: number | null;
   public multiplierApplied!: number | null;
   public apiKeyId!: string | null;
+  public ingestJobId!: string | null;
   public createdAt!: Date;
 
   // Define associations
@@ -64,7 +66,7 @@ TokenTransaction.init(
       }
     },
     transactionType: {
-      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal'),
+      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest'),
       allowNull: false,
       field: 'transaction_type'
     },
@@ -112,6 +114,16 @@ TokenTransaction.init(
       field: 'api_key_id',
       references: {
         model: 'programmatic_api_keys',
+        key: 'id'
+      }
+    },
+    // Migration 016: the ingest job an 'ingest' debit (or its refund) belongs to.
+    ingestJobId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      field: 'ingest_job_id',
+      references: {
+        model: 'ingest_jobs',
         key: 'id'
       }
     },

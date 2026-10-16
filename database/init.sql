@@ -344,7 +344,7 @@ CREATE TABLE IF NOT EXISTS model_pricing (
 CREATE TABLE IF NOT EXISTS token_transactions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal')),
+    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest')),  -- 'ingest': migration 016
     tokens INTEGER NOT NULL,
     description TEXT,
     chat_session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
@@ -1115,7 +1115,7 @@ CREATE TABLE IF NOT EXISTS knowledge_contexts (
     context_id VARCHAR(255) NOT NULL,
     display_name VARCHAR(255),
     origin VARCHAR(20) NOT NULL DEFAULT 'channel'
-        CHECK (origin IN ('channel', 'widget', 'demo', 'document')),
+        CHECK (origin IN ('channel', 'widget', 'demo', 'document', 'collection')),  -- 'collection': migration 015
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
     -- UNIQUE ON THE PAIR: context_id is unique only WITHIN a user (two users can each
@@ -1150,3 +1150,94 @@ COMMENT ON COLUMN channels.knowledge_context_id IS
     'FK to this channel''s knowledge namespace. Nullable during rollout (the resolver keeps a fallback chain, KC-17). ON DELETE SET NULL — losing the registry row must never delete the channel.';
 COMMENT ON COLUMN widgets.knowledge_context_id IS
     'FK to this widget''s knowledge namespace. A CHANNEL-BOUND widget points at its CHANNEL''s row, never one of its own (KC-15) — which is what demotes widget.channel_id from resolution (KC-18). Nullable during rollout. ON DELETE SET NULL.';
+
+-- ============================================================================
+-- Collections + ingest jobs for the Transcription API (migrations 015 + 016, T1)
+-- ============================================================================
+--
+-- These are the SAME idempotent statements as database/migrations/015_collections_ingest_jobs.sql
+-- and 016_token_transactions_ingest.sql — keep them in sync. The two widened CHECKs
+-- (knowledge_contexts.origin += 'collection', token_transactions.transaction_type += 'ingest')
+-- are edited inline in their CREATE TABLEs above; the migrations drop and re-add them under
+-- the same auto-generated names.
+--
+-- Added via ALTER because channels, videos and token_transactions are created earlier in
+-- this file, and ingest_jobs must exist before videos/token_transactions can reference it.
+
+-- channels.kind is a façade discriminator, NEVER a naming input.
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS kind VARCHAR(20) NOT NULL DEFAULT 'channel'
+    CONSTRAINT channels_kind_check CHECK (kind IN ('channel', 'collection'));
+
+CREATE INDEX IF NOT EXISTS idx_channels_user_kind ON channels(user_id, kind);
+
+COMMENT ON COLUMN channels.kind IS
+    'Façade discriminator: ''channel'' = a monitored YouTube channel, ''collection'' = a user-assembled set of sources created through the /v1 Transcription API. NEVER a naming input — the Qdrant collection name comes only from the knowledge-context resolver.';
+
+-- channel_id is the COLLECTION. x402_payment_id has no FK until T3.
+CREATE TABLE IF NOT EXISTS ingest_jobs (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    channel_id UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    status VARCHAR(20) NOT NULL
+        CHECK (status IN ('expanding', 'queued', 'processing', 'completed', 'partial', 'failed')),
+    quality VARCHAR(10) NOT NULL DEFAULT 'standard'
+        CHECK (quality IN ('standard', 'whisper')),
+    language VARCHAR(16),
+    videos_requested INTEGER NOT NULL DEFAULT 0,
+    videos_accepted INTEGER NOT NULL DEFAULT 0,
+    videos_rejected INTEGER NOT NULL DEFAULT 0,
+    videos_completed INTEGER NOT NULL DEFAULT 0,
+    videos_failed INTEGER NOT NULL DEFAULT 0,
+    billed_minutes INTEGER NOT NULL DEFAULT 0,
+    price_usd_micros BIGINT NOT NULL DEFAULT 0,
+    credited_usd_micros BIGINT NOT NULL DEFAULT 0,
+    api_key_id UUID REFERENCES programmatic_api_keys(id) ON DELETE SET NULL,
+    x402_payment_id UUID,
+    quote_id VARCHAR(64),
+    idempotency_key VARCHAR(255),
+    rejected JSONB NOT NULL DEFAULT '[]',
+    error TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    completed_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_user_id ON ingest_jobs(user_id);
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_channel_id ON ingest_jobs(channel_id);
+CREATE INDEX IF NOT EXISTS idx_ingest_jobs_status ON ingest_jobs(status);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_ingest_jobs_user_idempotency
+    ON ingest_jobs(user_id, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+COMMENT ON TABLE ingest_jobs IS
+    'One row per Transcription API ingest request (T1). channel_id is the target collection. Money columns are integer USD micros.';
+COMMENT ON COLUMN ingest_jobs.rejected IS
+    'JSON array of {videoId, reason} for videos refused at expansion time (private, live, upcoming, too_long, not_found).';
+
+-- videos: provenance and transcript columns, all nullable. transcript_cache_id has no FK until T2.
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS transcript_cache_id UUID;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS ingest_job_id UUID
+    REFERENCES ingest_jobs(id) ON DELETE SET NULL;
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS source_youtube_channel_id VARCHAR(64);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS source_youtube_channel_title VARCHAR(255);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS language VARCHAR(16);
+ALTER TABLE videos ADD COLUMN IF NOT EXISTS transcript_source VARCHAR(16)
+    CONSTRAINT videos_transcript_source_check CHECK (transcript_source IN ('captions', 'whisper'));
+
+CREATE INDEX IF NOT EXISTS idx_videos_ingest_job_id ON videos(ingest_job_id);
+
+COMMENT ON COLUMN videos.transcript_cache_id IS
+    'Transcript cache entry this video''s text came from. No FK until T2 creates transcript_cache.';
+COMMENT ON COLUMN videos.source_youtube_channel_id IS
+    'The YouTube channel that published this video. In a collection this differs per video; for a monitored channel it is the channel itself.';
+
+-- token_transactions.ingest_job_id (migration 016).
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS ingest_job_id UUID
+    REFERENCES ingest_jobs(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_token_transactions_ingest_job_id
+    ON token_transactions(ingest_job_id)
+    WHERE ingest_job_id IS NOT NULL;
+
+COMMENT ON COLUMN token_transactions.ingest_job_id IS
+    'Ingest job this transaction debits or refunds (transaction_type ''ingest'' / ''refund''). NULL for every other transaction.';

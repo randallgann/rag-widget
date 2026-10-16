@@ -112,7 +112,7 @@ export type ContextSource =
  * widget whose slug collides with a channel's context_id sits on that channel's
  * `origin='channel'` row). Keying authority on it orphans that widget's vectors.
  */
-export type ContextOrigin = 'channel' | 'widget' | 'demo' | 'document';
+export type ContextOrigin = 'channel' | 'widget' | 'demo' | 'document' | 'collection';
 
 /** The resolved knowledge context. `(userId, contextId)` is the cross-service unit. */
 export interface KnowledgeContextRef {
