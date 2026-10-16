@@ -537,42 +537,80 @@ class IngestJobService {
       throw error;
     }
 
-    if (tokensDebited > 0) {
-      await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
-      await recordSpendInRedis(principal.keyId, tokensDebited);
-    }
+    // From here the job, its debit and its Video rows are COMMITTED. Nothing below may
+    // throw: a caller seeing an error would treat committed, charged work as rejected
+    // (transcribe would even clean up its collection). Post-commit failures are logged and
+    // the committed job is returned; the status sinks and a retry with the same
+    // Idempotency-Key see the persisted state.
+    try {
+      if (tokensDebited > 0) {
+        await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
+        await recordSpendInRedis(principal.keyId, tokensDebited);
+      }
 
-    if (createdVideoIds.length > 0) {
-      await IngestJob.update({ status: 'processing' }, { where: { id: job.id, status: 'queued' } });
-      for (const videoId of createdVideoIds) {
-        let queued = 0;
-        let reason = 'not published';
+      if (createdVideoIds.length > 0) {
+        // Cosmetic (queued -> processing); a failure here must not stop the videos from
+        // being published, or committed, charged work would never run.
         try {
-          queued = await videoProcessorService.queueVideosForProcessing([videoId]);
-        } catch (error: unknown) {
-          reason = error instanceof Error ? error.message : String(error);
+          await IngestJob.update({ status: 'processing' }, { where: { id: job.id, status: 'queued' } });
+        } catch (statusError: unknown) {
+          logger.warn(
+            `ingest job ${job.id}: could not mark processing; publishing anyway: ` +
+            `${statusError instanceof Error ? statusError.message : statusError}`
+          );
         }
-        if (queued === 0) {
-          logger.error(`ingest job ${job.id}: failed to queue video ${videoId}: ${reason}`);
-          // The job is already committed and charged: never throw out of here, or the
-          // caller would see an error for a job that exists. Refund failures are logged.
+        for (const videoId of createdVideoIds) {
+          let queued = 0;
+          let reason = 'not published';
           try {
-            await Video.update(
-              { processingStatus: 'failed', processingError: `Failed to queue for processing: ${reason}` },
-              { where: { id: videoId } }
-            );
-            await this.onVideoTerminal(videoId, 'failed', `Failed to queue for processing: ${reason}`);
-          } catch (refundError: unknown) {
-            logger.error(
-              `ingest job ${job.id}: could not fail/refund unqueued video ${videoId}: ` +
-              `${refundError instanceof Error ? refundError.message : refundError}`
-            );
+            queued = await videoProcessorService.queueVideosForProcessing([videoId]);
+          } catch (error: unknown) {
+            reason = error instanceof Error ? error.message : String(error);
+          }
+          if (queued === 0) {
+            logger.error(`ingest job ${job.id}: failed to queue video ${videoId}: ${reason}`);
+            // The job is already committed and charged: never throw out of here, or the
+            // caller would see an error for a job that exists. Refund failures are logged.
+            try {
+              await Video.update(
+                { processingStatus: 'failed', processingError: `Failed to queue for processing: ${reason}` },
+                { where: { id: videoId } }
+              );
+              await this.onVideoTerminal(videoId, 'failed', `Failed to queue for processing: ${reason}`);
+            } catch (refundError: unknown) {
+              logger.error(
+                `ingest job ${job.id}: could not fail/refund unqueued video ${videoId}: ` +
+                `${refundError instanceof Error ? refundError.message : refundError}`
+              );
+            }
           }
         }
       }
+    } catch (postCommitError: unknown) {
+      logger.error(
+        `ingest job ${job.id}: post-commit step failed (job is committed and returned): ` +
+        `${postCommitError instanceof Error ? postCommitError.message : postCommitError}`
+      );
     }
 
-    return (await IngestJob.findByPk(job.id)) || job;
+    try {
+      return (await IngestJob.findByPk(job.id)) || job;
+    } catch (readError: unknown) {
+      logger.warn(
+        `ingest job ${job.id}: could not re-read the committed job; returning the in-memory copy: ` +
+        `${readError instanceof Error ? readError.message : readError}`
+      );
+      return job;
+    }
+  }
+
+  /**
+   * The job a previous request with this Idempotency-Key created, if any (owner-scoped,
+   * like accept's own replay check). Lets POST /v1/transcribe replay without creating a
+   * second collection.
+   */
+  async findByIdempotencyKey(principal: ProgrammaticPrincipal, idempotencyKey: string): Promise<IngestJob | null> {
+    return IngestJob.findOne({ where: { userId: principal.ownerUserId, idempotencyKey } });
   }
 
   /**

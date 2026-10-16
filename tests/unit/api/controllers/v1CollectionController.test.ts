@@ -57,12 +57,22 @@ jest.mock('../../../../src/db/models/ApiKeyChannel', () => ({
   __esModule: true,
   default: { create: (...a: unknown[]) => mockApiKeyChannelCreate(...(a as [])) },
 }));
-jest.mock('../../../../src/db/models/Video', () => ({ __esModule: true, default: { findAll: () => Promise.resolve([]) } }));
+const mockVideoCount = jest.fn((): Promise<number> => Promise.resolve(0));
+const mockJobCount = jest.fn((): Promise<number> => Promise.resolve(0));
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: { findAll: () => Promise.resolve([]), count: (...a: unknown[]) => mockVideoCount(...(a as [])) },
+}));
+jest.mock('../../../../src/db/models/IngestJob', () => ({
+  __esModule: true,
+  default: { count: (...a: unknown[]) => mockJobCount(...(a as [])) },
+}));
 jest.mock('../../../../src/db/models/Folder', () => ({ __esModule: true, default: { findByPk: jest.fn() } }));
 jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: {} }));
+const TX = { id: 'tx', LOCK: { UPDATE: 'UPDATE' } };
 jest.mock('../../../../src/config/db', () => ({
   __esModule: true,
-  default: { transaction: (cb: (t: unknown) => unknown) => Promise.resolve(cb({ id: 'tx' })) },
+  default: { transaction: (cb: (t: unknown) => unknown) => Promise.resolve(cb(TX)) },
 }));
 jest.mock('../../../../src/config/logger', () => ({
   __esModule: true,
@@ -77,12 +87,14 @@ jest.mock('../../../../src/services/v1/v1IngestionService', () => ({ __esModule:
 const mockQuote = jest.fn();
 const mockAccept = jest.fn();
 const mockGetJob = jest.fn();
+const mockFindByIdem = jest.fn((): Promise<unknown> => Promise.resolve(null));
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
     quote: (...a: unknown[]) => mockQuote(...a),
     accept: (...a: unknown[]) => mockAccept(...a),
     getJob: (...a: unknown[]) => mockGetJob(...a),
+    findByIdempotencyKey: (...a: unknown[]) => mockFindByIdem(...(a as [])),
   },
 }));
 const mockQuery = jest.fn();
@@ -156,7 +168,7 @@ describe('createCollection', () => {
   it('adds the collection to an allowlist-scoped key', async () => {
     const p = principal({ allChannels: false, allowedChannelIds: ['col-1'] });
     await call(createCollection, { body: { title: 'x' }, principal: p });
-    expect(mockApiKeyChannelCreate).toHaveBeenCalledWith({ apiKeyId: 'key-1', channelId: 'col-new' }, { transaction: { id: 'tx' } });
+    expect(mockApiKeyChannelCreate).toHaveBeenCalledWith({ apiKeyId: 'key-1', channelId: 'col-new' }, { transaction: TX });
     expect(p.allowedChannelIds).toContain('col-new');
   });
 
@@ -263,9 +275,44 @@ describe('transcribe', () => {
     const out = await call(transcribe, { body: { title: 'Doomed', url: 'https://youtu.be/aaaaaaaaaaa' } });
 
     expect(out.error).toBe(problem);
+    expect(out.error).toMatchObject({ status: 402, extensions: { quote_id: null } });
     expect(channels.has('col-new')).toBe(false);
-    expect(mockChannelDestroy).toHaveBeenCalledWith({ where: { id: 'col-new' }, transaction: { id: 'tx' } });
-    expect(mockKcDestroy).toHaveBeenCalledWith({ where: { id: 'kc-1' }, transaction: { id: 'tx' } });
+    expect(mockChannelDestroy).toHaveBeenCalledWith({ where: { id: 'col-new' }, transaction: TX });
+    expect(mockKcDestroy).toHaveBeenCalledWith({ where: { id: 'kc-1' }, transaction: TX });
+  });
+
+  it('keeps the new collection when accept threw but the collection is not empty (never infer a rollback)', async () => {
+    mockAccept.mockImplementation(() => Promise.reject(new Error('connection reset')));
+    mockJobCount.mockImplementationOnce(() => Promise.resolve(1));
+
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+
+    expect(out.error).toMatchObject({ message: 'connection reset' });
+    expect(mockChannelDestroy).not.toHaveBeenCalled();
+    expect(channels.has('col-new')).toBe(true);
+  });
+
+  it('a known Idempotency-Key replays the original job and ITS collection, creating nothing', async () => {
+    mockFindByIdem.mockImplementationOnce(() => Promise.resolve({ ...JOB, id: 'job-old', channelId: 'col-1' }));
+
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+
+    expect(out.status).toBe(202);
+    expect(out.body).toMatchObject({ job_id: 'job-old', collection_id: 'col-1' });
+    expect(mockChannelCreate).not.toHaveBeenCalled();
+    expect(mockAccept).not.toHaveBeenCalled();
+  });
+
+  it("a same-key race loser answers with the winner's job and collection and removes its own empty one", async () => {
+    mockAccept.mockImplementationOnce(() => Promise.resolve({ ...JOB, id: 'job-winner', channelId: 'col-1' }));
+    const p = principal({ allChannels: false, allowedChannelIds: ['col-1'] });
+
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' }, principal: p });
+
+    expect(out.body).toMatchObject({ job_id: 'job-winner', collection_id: 'col-1' });
+    expect(channels.has('col-new')).toBe(false);
+    expect(channels.has('col-1')).toBe(true);
+    expect(p.allowedChannelIds).not.toContain('col-new');
   });
 
   it('never deletes the collection when accept succeeded', async () => {

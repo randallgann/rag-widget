@@ -2,6 +2,8 @@ import { Request, Response, NextFunction } from 'express';
 import Channel from '../../../db/models/Channel';
 import ApiKeyChannel from '../../../db/models/ApiKeyChannel';
 import KnowledgeContext from '../../../db/models/KnowledgeContext';
+import IngestJob from '../../../db/models/IngestJob';
+import Video from '../../../db/models/Video';
 import sequelize from '../../../config/db';
 import { logger } from '../../../config/logger';
 import { authorizeChannelAccess, requireScope } from '../../../services/programmaticApiKey/authorization';
@@ -82,17 +84,45 @@ async function createCollectionRow(principal: ProgrammaticPrincipal, title: stri
   });
 }
 
-/** Undo createCollectionRow for a collection that never received anything. */
-async function deleteEmptyCollection(channel: Channel): Promise<void> {
-  await sequelize.transaction(async (t) => {
+/**
+ * Undo createCollectionRow — ONLY for a collection verified, under its row lock, to hold
+ * no ingest job and no video. An exception from accept is never taken as proof that
+ * nothing committed: deleting a collection with committed work would cascade its jobs
+ * and videos away while the wallet charge remained. Returns whether it deleted.
+ */
+async function deleteCollectionIfEmpty(channel: Channel): Promise<boolean> {
+  return sequelize.transaction(async (t) => {
+    // FOR UPDATE conflicts with the FK lock an in-flight ingest insert takes on this row,
+    // so a concurrent accept either finishes first (and is counted) or fails its FK check.
+    const locked = await Channel.findOne({ where: { id: channel.id }, transaction: t, lock: t.LOCK.UPDATE });
+    if (!locked) {
+      return false;
+    }
+    const [jobs, videos] = await Promise.all([
+      IngestJob.count({ where: { channelId: channel.id }, transaction: t }),
+      Video.count({ where: { channelId: channel.id }, transaction: t }),
+    ]);
+    if (jobs > 0 || videos > 0) {
+      logger.warn(`Keeping collection ${channel.id}: it holds ${jobs} job(s) and ${videos} video(s)`);
+      return false;
+    }
     // ApiKeyChannel rows cascade with the channel; the registry row would not
     // (ON DELETE SET NULL points the other way), so remove it explicitly. Its
     // context_id is this channel's own id, so nothing else can share it.
-    const knowledgeContextId = channel.knowledgeContextId;
     await Channel.destroy({ where: { id: channel.id }, transaction: t });
-    if (knowledgeContextId) {
-      await KnowledgeContext.destroy({ where: { id: knowledgeContextId }, transaction: t });
+    if (locked.knowledgeContextId) {
+      await KnowledgeContext.destroy({ where: { id: locked.knowledgeContextId }, transaction: t });
     }
+    return true;
+  });
+}
+
+function cleanupQuietly(channel: Channel, why: string): Promise<void> {
+  return deleteCollectionIfEmpty(channel).then(() => undefined).catch(cleanupError => {
+    logger.error(
+      `transcribe: could not clean up collection ${channel.id} (${why}): ` +
+      `${cleanupError instanceof Error ? cleanupError.message : cleanupError}`
+    );
   });
 }
 
@@ -221,9 +251,16 @@ export const addSources = async (req: Request, res: Response, next: NextFunction
 
 /**
  * POST /v1/transcribe (scope: write) — one shot: create a collection, then ingest into
- * it. The two are separate transactions by design (accept commits the charge); if
- * accept throws, the empty collection is deleted so a 402 leaves nothing behind.
- * No collection_token in T1 (ruling 1; added in T3).
+ * it. The two are separate transactions by design (accept commits the charge).
+ *
+ *   - Idempotency-Key already used: return THAT job and ITS collection; create nothing.
+ *   - accept rejected (e.g. 402): delete the new collection only if it is verifiably
+ *     empty, then rethrow the original error. accept does not throw once it has committed.
+ *   - accept returned another request's job (lost a same-key race): answer with the
+ *     winner's job and collection, and remove our unused, verifiably empty one.
+ *
+ * collection_id always comes from the job, so it can never point at the wrong
+ * collection. No collection_token in T1 (ruling 1; added in T3).
  */
 export const transcribe = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -234,26 +271,34 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
       ? validateCreateChannelBody({ title: body.title }).title
       : `Transcription ${new Date().toISOString()}`;
     const input = sourceInput(body);
+    const idempotencyKey = req.header('Idempotency-Key') || undefined;
+
+    if (idempotencyKey) {
+      const prior = await ingestJobService.findByIdempotencyKey(principal, idempotencyKey);
+      if (prior) {
+        res.status(202).json(mapJob(prior));
+        return;
+      }
+    }
 
     const collection = await createCollectionRow(principal, title);
     let job;
     try {
-      job = await ingestJobService.accept(principal, collection, input, req.header('Idempotency-Key') || undefined);
+      job = await ingestJobService.accept(principal, collection, input, idempotencyKey);
     } catch (acceptError) {
-      await deleteEmptyCollection(collection).catch(cleanupError => {
-        logger.error(
-          `transcribe: could not delete empty collection ${collection.id} after a failed accept: ` +
-          `${cleanupError instanceof Error ? cleanupError.message : cleanupError}`
-        );
-      });
+      await cleanupQuietly(collection, 'accept rejected the request');
       throw acceptError;
     }
 
-    if (!principal.allChannels) {
+    if (job.channelId !== collection.id) {
+      // A concurrent request with the same Idempotency-Key won; its job lives elsewhere.
+      await cleanupQuietly(collection, 'superseded by an idempotent replay');
+    } else if (!principal.allChannels) {
       principal.allowedChannelIds.push(collection.id);
     }
+
     recordUsageQuietly(principal.keyId, req.ip);
-    res.status(202).json({ ...mapJob(job), collection_id: collection.id });
+    res.status(202).json(mapJob(job));
   } catch (error) {
     next(error);
   }
