@@ -100,3 +100,12 @@ terraform.rc
 
 # gsd planning docs
 .planning/
+CLAUDE.local.md
+AGENTS.md
+.openrig/
+.claude/settings.local.json
+.agents/
+.claude/plugins/
+.claude/skills/
+.codex/
+.mcp.json
