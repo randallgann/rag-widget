@@ -14,6 +14,7 @@ import {
   CheckIcon,
   XMarkIcon
 } from '@heroicons/react/16/solid';
+import { ProgrammaticKeyData, formatDate } from '../../shared/programmaticKeys';
 
 /**
  * Manages programmatic /v1 gateway keys (llm_live_...) for THIS widget's
@@ -23,18 +24,6 @@ import {
  * (/api/keys) is per-user; this view scopes both creation and the listing to
  * the current channel so the per-widget page stays coherent.
  */
-
-interface ProgrammaticKeyData {
-  id: string;
-  name: string;
-  keyPrefix: string;
-  scopes: string[];
-  allChannels: boolean;
-  channels: Array<{ id: string; name: string }>;
-  isActive: boolean;
-  lastUsedAt: string | null;
-  createdAt: string;
-}
 
 interface ProgrammaticApiKeysProps {
   channelId?: string;
@@ -47,15 +36,6 @@ const logger = createLogger('PROGRAMMATIC_API_KEYS');
 // Scopes minted for a channel key: query (POST /v1/chat + /v1/query) and read
 // (list channels/sources). Deliberately excludes write.
 const DEFAULT_SCOPES = ['query', 'read'];
-
-const formatDate = (dateString: string | null): string => {
-  if (!dateString) return 'Never';
-  try {
-    return new Date(dateString).toLocaleDateString();
-  } catch {
-    return 'Unknown';
-  }
-};
 
 const ProgrammaticApiKeys: React.FC<ProgrammaticApiKeysProps> = ({ channelId, channelName, authenticatedFetch }) => {
   const [apiKeys, setApiKeys] = useState<ProgrammaticKeyData[]>([]);

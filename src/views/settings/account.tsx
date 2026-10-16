@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { UserProfileResponse, LoginHistoryEntry } from '../../types/api';
 import { createLogger } from '../../utils/logger';
+import DeveloperApiKeys from './components/DeveloperApiKeys';
 import { Avatar } from '../../components/avatar';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
@@ -465,6 +466,16 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
               </div>
             </div>
           )}
+        </div>
+
+        {/* Developer API keys (T1): account-level /v1 keys. The section owns its own
+            loading/error state, so a /api/keys failure cannot blank this page. */}
+        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+          <Heading level={3} className="text-lg font-medium mb-2">Developer API keys</Heading>
+          <Text color="subtle" className="mb-4 text-sm">
+            Keys for calling the Transcription API from your own code. See the API reference.
+          </Text>
+          <DeveloperApiKeys authenticatedFetch={authenticatedFetch} />
         </div>
 
         {/* Login History */}

@@ -240,6 +240,32 @@ describe('ProgrammaticApiKeyService', () => {
         expect.anything()
       );
     });
+
+    // T1-P4: the dashboard's Developer API keys rely on this contract. A future tightening of
+    // VALID_SCOPES or of allChannels handling must fail here, not silently in the UI.
+    it('accepts a developer key: write scope + allChannels + empty channelIds', async () => {
+      mockTransaction();
+      (ProgrammaticApiKey.create as unknown as jest.Mock).mockImplementation((data: unknown) =>
+        Promise.resolve({ id: 'dev-key-id', ...(data as Record<string, unknown>) }));
+
+      const result = await programmaticApiKeyService.createKey({
+        userId: 'user-1',
+        name: 'pipeline',
+        scopes: ['query', 'read', 'write'],
+        allChannels: true,
+        channelIds: [],
+        rateLimitPerMinute: 60
+      });
+
+      expect(result.plaintextKey).toMatch(KEY_FORMAT);
+      expect(result.apiKey).toMatchObject({ scopes: ['query', 'read', 'write'], allChannels: true });
+      expect(Channel.findAll).not.toHaveBeenCalled(); // no ownership lookup for all-channels keys
+      expect(ApiKeyChannel.bulkCreate).not.toHaveBeenCalled(); // no allowlist rows
+      expect(ProgrammaticApiKeyAudit.create).toHaveBeenCalledWith(
+        expect.objectContaining({ apiKeyId: 'dev-key-id', action: 'issue' }),
+        expect.anything()
+      );
+    });
   });
 
   describe('getPeriodWindow', () => {
