@@ -17,8 +17,14 @@ const OWNER = 'user-1';
 const OTHER_OWNER = 'user-2';
 const BROKE_OWNER = 'user-3';
 
-const channels: Record<string, { id: string; userId: string; name: string; status: string;
+const channels: Record<string, { id: string; userId: string; name: string; status: string; kind?: string;
   kernelStatus: string; qdrantCollectionStatus: string; createdAt: Date; lastVideoRefresh: Date | null }> = {
+  // T1: a collection is a channels row with kind='collection'; every other fixture is kind='channel'
+  'col-a': {
+    id: 'col-a', userId: OWNER, name: 'Collection A', status: 'active', kind: 'collection',
+    kernelStatus: 'created', qdrantCollectionStatus: 'created',
+    createdAt: new Date('2026-05-01T00:00:00Z'), lastVideoRefresh: null
+  },
   'chan-a': {
     id: 'chan-a', userId: OWNER, name: 'Channel A', status: 'active',
     kernelStatus: 'created', qdrantCollectionStatus: 'created',
@@ -83,6 +89,12 @@ const principals: Record<string, object> = {
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
     rateLimitPerMinute: 1000, tokenBudgetPeriod: null
   },
+  // T1 developer key: query + read + write over all channels
+  'developer-key': {
+    keyId: 'key-dev', publicKeyId: '1111111111111111', ownerUserId: OWNER,
+    scopes: ['query', 'read', 'write'], allChannels: true, allowedChannelIds: [],
+    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+  },
   'throttled-key': {
     keyId: 'key-throttled', publicKeyId: 'eeeeeeeeeeeeeeee', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
@@ -102,7 +114,8 @@ const consumptionByKey: Record<string, number> = {
   'key-broke': 0,
   'key-read': 0,
   'key-throttled': 0,
-  'key-under-budget': 750
+  'key-under-budget': 750,
+  'key-dev': 0
 };
 
 // ---------------------------------------------------------------------------
@@ -138,9 +151,10 @@ jest.mock('../../../../src/db/models/Channel', () => ({
       return Promise.resolve(channels[options.where.id] || null);
     }),
     findAll: jest.fn().mockImplementation((...args: unknown[]) => {
-      const options = (args[0] || {}) as { where?: { userId?: string; id?: unknown }; limit?: number };
+      const options = (args[0] || {}) as { where?: { userId?: string; id?: unknown; kind?: string }; limit?: number };
       const where = options.where || {};
       let rows = Object.values(channels).filter(c => !where.userId || c.userId === where.userId);
+      if (where.kind) rows = rows.filter(c => (c.kind || 'channel') === where.kind);
       // Op.in on id — symbols are invisible to Object.keys, so probe directly
       if (where.id && typeof where.id === 'object') {
         const inList = (Object.getOwnPropertySymbols(where.id)
@@ -204,6 +218,34 @@ jest.mock('../../../../src/db/models/User', () => ({
       }
       return Promise.resolve(null);
     })
+  }
+}));
+
+// T1 ingest jobs: /v1/usage aggregates them per key
+jest.mock('../../../../src/db/models/IngestJob', () => ({
+  __esModule: true,
+  default: {
+    findAll: jest.fn().mockImplementation((...args: unknown[]) => {
+      const where = (args[0] as { where: { apiKeyId: string } }).where;
+      return Promise.resolve(where.apiKeyId === 'key-dev'
+        ? [{ jobs: '2', billedMinutes: '15', priceUsdMicros: '1500000', creditedUsdMicros: '200000' }]
+        : [{ jobs: '0', billedMinutes: '0', priceUsdMicros: '0', creditedUsdMicros: '0' }]);
+    })
+  }
+}));
+
+// T1 ingest service (P2) is unit-tested on its own; here only the HTTP surface is under test
+jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
+  __esModule: true,
+  ingestJobService: {
+    quote: jest.fn().mockImplementation(() => Promise.resolve({ quote_id: 'qt_test', price_usd: '0.10', lines: [] })),
+    accept: jest.fn().mockImplementation((...args: unknown[]) => Promise.resolve({
+      id: 'job-1', channelId: (args[1] as { id: string }).id, status: 'processing', quality: 'standard', language: null,
+      videosRequested: 1, videosAccepted: 1, videosRejected: 0, videosCompleted: 0, videosFailed: 0,
+      billedMinutes: 1, priceUsdMicros: '100000', creditedUsdMicros: '0', rejected: [], error: null,
+      createdAt: new Date('2026-07-02T00:00:00Z'), updatedAt: new Date('2026-07-02T00:00:00Z'), completedAt: null
+    })),
+    getJob: jest.fn().mockImplementation(() => Promise.resolve(null))
   }
 }));
 
@@ -625,6 +667,13 @@ describe('/v1 programmatic API', () => {
         }
       });
       expect(res.body.cost_usd).toBeCloseTo(0.237, 3);
+      expect(res.body.ingest).toEqual({ jobs: 0, billed_minutes: 0, price_usd: '0.00', credited_usd: '0.00' });
+    });
+
+    it('reports the key\'s Transcription API ingest totals (T1)', async () => {
+      const res = await request(app).get('/v1/usage').set(asKey('developer-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.ingest).toEqual({ jobs: 2, billed_minutes: 15, price_usd: '1.50', credited_usd: '0.20' });
     });
 
     it('reports payment_required when the key budget is exhausted', async () => {
@@ -657,6 +706,86 @@ describe('/v1 programmatic API', () => {
       const res = await request(app).get('/v1/definitely-not-a-thing').set(asKey('valid-key'));
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+  });
+
+  // -------------------------------------------------------------------------
+  // Transcription API collections (T1-P3): auth, scope and 404 shapes
+  // -------------------------------------------------------------------------
+
+  describe('Transcription API routes (T1)', () => {
+    it.each([
+      ['post', '/v1/quote'],
+      ['post', '/v1/transcribe'],
+      ['get', '/v1/collections'],
+      ['post', '/v1/collections'],
+      ['get', '/v1/collections/col-a'],
+      ['post', '/v1/collections/col-a/sources'],
+      ['post', '/v1/collections/col-a/query'],
+      ['get', '/v1/jobs/job-1'],
+    ])('%s %s 401s without a key, as problem+json', async (method, path) => {
+      const res = await (request(app) as unknown as Record<string, (p: string) => request.Test>)[method](path);
+      expect(res.status).toBe(401);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+
+    it.each([
+      ['post', '/v1/transcribe'],
+      ['post', '/v1/collections'],
+      ['post', '/v1/collections/col-a/sources'],
+    ])('%s %s 403s a key without the write scope', async (method, path) => {
+      const res = await (request(app) as unknown as Record<string, (p: string) => request.Test>)[method](path)
+        .set(asKey('read-only-key')).send({ title: 'x', url: 'https://youtu.be/aaaaaaaaaaa' });
+      expect(res.status).toBe(403);
+      expect(res.body.detail).toContain("'write' scope");
+    });
+
+    it('GET /v1/collections lists collections only; GET /v1/channels no longer lists them', async () => {
+      const cols = await request(app).get('/v1/collections').set(asKey('developer-key'));
+      expect(cols.status).toBe(200);
+      expect(cols.body.data.map((c: { id: string; kind: string }) => [c.id, c.kind])).toEqual([['col-a', 'collection']]);
+
+      const chans = await request(app).get('/v1/channels').set(asKey('developer-key'));
+      expect(chans.body.data.map((c: { id: string }) => c.id)).not.toContain('col-a');
+      expect(chans.body.data.map((c: { id: string }) => c.id)).toEqual(['chan-b', 'chan-a']);
+    });
+
+    it('GET /v1/collections/{id} 404s a plain channel and a foreign id; GET /v1/channels/{id} still serves a collection', async () => {
+      expect((await request(app).get('/v1/collections/chan-a').set(asKey('developer-key'))).status).toBe(404);
+      expect((await request(app).get('/v1/collections/chan-foreign').set(asKey('developer-key'))).status).toBe(404);
+      const asChannel = await request(app).get('/v1/channels/col-a').set(asKey('developer-key'));
+      expect(asChannel.status).toBe(200);
+      expect(asChannel.body.id).toBe('col-a');
+    });
+
+    it('POST /v1/quote is free and needs only read scope', async () => {
+      const res = await request(app).post('/v1/quote').set(asKey('read-only-key')).send({ url: 'https://youtu.be/aaaaaaaaaaa' });
+      expect(res.status).toBe(200);
+      expect(res.body).toMatchObject({ quote_id: 'qt_test' });
+      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
+    });
+
+    it('POST /v1/collections/{id}/sources 202s with the job; 404s a plain channel', async () => {
+      const ok = await request(app).post('/v1/collections/col-a/sources').set(asKey('developer-key'))
+        .set('Idempotency-Key', 'idem-1').send({ url: 'https://youtu.be/aaaaaaaaaaa' });
+      expect(ok.status).toBe(202);
+      expect(ok.body).toMatchObject({ job_id: 'job-1', collection_id: 'col-a', price_usd: '0.10' });
+
+      const plain = await request(app).post('/v1/collections/chan-a/sources').set(asKey('developer-key'))
+        .send({ url: 'https://youtu.be/aaaaaaaaaaa' });
+      expect(plain.status).toBe(404);
+    });
+
+    it('GET /v1/jobs/{id} 404s a job the key cannot see', async () => {
+      const res = await request(app).get('/v1/jobs/job-unknown').set(asKey('developer-key'));
+      expect(res.status).toBe(404);
+      expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+
+    it('POST /v1/collections/{id}/query 404s a plain channel and 403s a key without query scope', async () => {
+      expect((await request(app).post('/v1/collections/chan-a/query').set(asKey('developer-key')).send({ query: 'q' })).status).toBe(404);
+      const noQuery = await request(app).post('/v1/collections/col-a/query').set(asKey('read-only-key')).send({ query: 'q' });
+      expect(noQuery.status).toBe(403);
     });
   });
 });

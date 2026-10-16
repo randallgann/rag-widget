@@ -130,6 +130,13 @@ export function priceIngest(
   return { billedMinutes, priceUsdMicros, lines };
 }
 
+/** 1_250_000 -> "1.25", 100_000 -> "0.10", 1 -> "0.000001". Exact: no float division. */
+export function microsToUsdString(micros: number): string {
+  const whole = Math.floor(micros / MICROS_PER_USD);
+  const fraction = String(micros % MICROS_PER_USD).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
+  return `${whole}.${fraction}`;
+}
+
 /** Flat per-query fee in USD micros. */
 export function queryFee(config: PricingConfig): number {
   return config.queryUsdMicros;

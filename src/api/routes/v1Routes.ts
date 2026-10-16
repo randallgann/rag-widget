@@ -12,6 +12,16 @@ import {
 } from '../controllers/v1/v1ChannelController';
 import { createChannel, addSource } from '../controllers/v1/v1WriteController';
 import { getUsage } from '../controllers/v1/v1UsageController';
+import {
+  postQuote,
+  transcribe,
+  listCollections,
+  createCollection,
+  getCollection,
+  addSources,
+  queryCollection,
+  getJob
+} from '../controllers/v1/v1CollectionController';
 
 /**
  * The /v1 programmatic API surface (contract: openapi/openapi-v1.yaml).
@@ -53,6 +63,18 @@ router.post('/channels', v1Idempotency, v1EdgeSpendPreGate, createChannel);
 router.get('/channels/:channelId/sources', listChannelSources);
 router.get('/sources/:sourceId', getSource);
 router.post('/channels/:channelId/sources', v1Idempotency, v1EdgeSpendPreGate, addSource);
+
+// Transcription API (T1). Static paths before :params. /quote is free: no
+// idempotency, no spend pre-gate. The exact price check happens in the service
+// (checkIngestBudget -> 402 with the quote); the pre-gate here is the coarse one.
+router.post('/quote', postQuote);
+router.post('/transcribe', v1Idempotency, v1EdgeSpendPreGate, transcribe);
+router.get('/collections', listCollections);
+router.post('/collections', v1Idempotency, v1EdgeSpendPreGate, createCollection);
+router.get('/collections/:collectionId', getCollection);
+router.post('/collections/:collectionId/sources', v1Idempotency, v1EdgeSpendPreGate, addSources);
+router.post('/collections/:collectionId/query', v1Idempotency, v1EdgeSpendPreGate, queryCollection);
+router.get('/jobs/:jobId', getJob);
 
 // Usage
 router.get('/usage', getUsage);

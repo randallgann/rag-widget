@@ -1,0 +1,308 @@
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import type { Request, Response, NextFunction } from 'express';
+
+/**
+ * T1-P3 /v1 collections façade. Controllers are called directly with fake req/res; the
+ * models and the P2 services are mocked; the REAL authorization helper and REAL
+ * knowledge-context resolver run, so naming and ownership rules are not stubbed away.
+ */
+
+type Row = Record<string, unknown> & { id: string; userId: string; kind: string };
+const channels = new Map<string, Row>();
+const kcRows: Array<Record<string, unknown>> = [];
+
+const makeChannel = (o: Partial<Row> & { id: string }): Row => {
+  const row: Row = {
+    userId: 'user-1', kind: 'collection', name: o.id, status: 'active', kernelStatus: 'pending',
+    qdrantCollectionStatus: 'pending', createdAt: new Date('2026-10-01T00:00:00Z'), lastVideoRefresh: null,
+    folderId: null, knowledgeContextId: null, ...o,
+  };
+  row.update = (patch: Record<string, unknown>) => { Object.assign(row, patch); return Promise.resolve(row); };
+  return row;
+};
+
+const mockChannelCreate = jest.fn((data: unknown) => {
+  const row = makeChannel({ id: 'col-new', ...(data as Record<string, unknown>) } as Row);
+  channels.set(row.id, row);
+  return Promise.resolve(row);
+});
+const mockChannelDestroy = jest.fn((opts: unknown) => {
+  channels.delete((opts as { where: { id: string } }).where.id);
+  return Promise.resolve(1);
+});
+const mockChannelFindAll = jest.fn((opts: unknown) => {
+  const where = (opts as { where: Record<string, unknown> }).where;
+  return Promise.resolve([...channels.values()].filter(c => c.userId === where.userId && c.kind === where.kind));
+});
+jest.mock('../../../../src/db/models/Channel', () => ({
+  __esModule: true,
+  default: {
+    create: (...a: unknown[]) => mockChannelCreate(a[0]),
+    findOne: (opts: unknown) => Promise.resolve(channels.get((opts as { where: { id: string } }).where.id) || null),
+    findAll: (...a: unknown[]) => mockChannelFindAll(a[0]),
+    destroy: (...a: unknown[]) => mockChannelDestroy(a[0]),
+  },
+}));
+const mockKcDestroy = jest.fn(() => Promise.resolve(1));
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({
+  __esModule: true,
+  default: {
+    bulkCreate: (rows: unknown) => { kcRows.push(...(rows as Array<Record<string, unknown>>)); return Promise.resolve(rows); },
+    findOne: () => Promise.resolve({ id: 'kc-1', ...kcRows[kcRows.length - 1] }),
+    destroy: (...a: unknown[]) => mockKcDestroy(...(a as [])),
+  },
+}));
+const mockApiKeyChannelCreate = jest.fn(() => Promise.resolve({}));
+jest.mock('../../../../src/db/models/ApiKeyChannel', () => ({
+  __esModule: true,
+  default: { create: (...a: unknown[]) => mockApiKeyChannelCreate(...(a as [])) },
+}));
+jest.mock('../../../../src/db/models/Video', () => ({ __esModule: true, default: { findAll: () => Promise.resolve([]) } }));
+jest.mock('../../../../src/db/models/Folder', () => ({ __esModule: true, default: { findByPk: jest.fn() } }));
+jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: {} }));
+jest.mock('../../../../src/config/db', () => ({
+  __esModule: true,
+  default: { transaction: (cb: (t: unknown) => unknown) => Promise.resolve(cb({ id: 'tx' })) },
+}));
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService', () => ({
+  __esModule: true,
+  programmaticApiKeyService: { recordUsage: () => Promise.resolve() },
+}));
+jest.mock('../../../../src/services/v1/v1IngestionService', () => ({ __esModule: true, v1IngestionService: {} }));
+
+const mockQuote = jest.fn();
+const mockAccept = jest.fn();
+const mockGetJob = jest.fn();
+jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
+  __esModule: true,
+  ingestJobService: {
+    quote: (...a: unknown[]) => mockQuote(...a),
+    accept: (...a: unknown[]) => mockAccept(...a),
+    getJob: (...a: unknown[]) => mockGetJob(...a),
+  },
+}));
+const mockQuery = jest.fn();
+jest.mock('../../../../src/services/v1/v1QueryService', () => ({
+  __esModule: true,
+  v1QueryService: { query: (...a: unknown[]) => mockQuery(...a) },
+}));
+
+import {
+  createCollection, listCollections, getCollection, postQuote, addSources, transcribe, getJob, queryCollection,
+} from '../../../../src/api/controllers/v1/v1CollectionController';
+import { authorizeChannelAccess } from '../../../../src/services/programmaticApiKey/authorization';
+import { problems } from '../../../../src/api/middlewares/problemDetails';
+import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
+
+const principal = (o: Partial<ProgrammaticPrincipal> = {}): ProgrammaticPrincipal => ({
+  keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['query', 'read', 'write'],
+  allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null, ...o,
+});
+
+const JOB = {
+  id: 'job-1', channelId: 'col-1', status: 'processing', quality: 'standard', language: null,
+  videosRequested: 2, videosAccepted: 2, videosRejected: 0, videosCompleted: 0, videosFailed: 0,
+  billedMinutes: 12, priceUsdMicros: '1200000', creditedUsdMicros: '0', rejected: [], error: null,
+  createdAt: new Date('2026-10-16T00:00:00Z'), updatedAt: new Date('2026-10-16T00:00:00Z'), completedAt: null,
+};
+
+async function call(
+  handler: (req: Request, res: Response, next: NextFunction) => unknown,
+  o: { body?: unknown; params?: Record<string, string>; headers?: Record<string, string>; principal?: unknown; query?: unknown } = {}
+) {
+  const req = {
+    body: o.body ?? {}, params: o.params ?? {}, query: o.query ?? {}, ip: '1.2.3.4',
+    principal: o.principal ?? principal(),
+    header: (name: string) => (o.headers ?? {})[name],
+  } as unknown as Request;
+  const out: { status: number; body?: unknown; error?: unknown } = { status: 200 };
+  const res = {
+    status: (s: number) => { out.status = s; return res; },
+    json: (b: unknown) => { out.body = b; return res; },
+  } as unknown as Response;
+  await handler(req, res, ((err: unknown) => { out.error = err; }) as NextFunction);
+  return out;
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  channels.clear();
+  kcRows.length = 0;
+  channels.set('col-1', makeChannel({ id: 'col-1', kind: 'collection', name: 'My collection' }));
+  channels.set('chan-1', makeChannel({ id: 'chan-1', kind: 'channel', name: 'Plain channel' }));
+  channels.set('col-foreign', makeChannel({ id: 'col-foreign', userId: 'user-2' }));
+  // A real job belongs to the collection it was accepted into.
+  mockAccept.mockImplementation((_p: unknown, channel: unknown) => Promise.resolve({ ...JOB, channelId: (channel as { id: string }).id }));
+});
+
+describe('createCollection', () => {
+  it("201 with kind 'collection', a registry row with origin 'collection', and a resolver-built name", async () => {
+    const out = await call(createCollection, { body: { title: '  Talks  ' } });
+
+    expect(out.status).toBe(201);
+    expect(out.body).toMatchObject({ id: 'col-new', title: 'Talks', kind: 'collection', source_count: 0 });
+    expect(mockChannelCreate).toHaveBeenCalledWith(expect.objectContaining({ kind: 'collection', userId: 'user-1' }));
+    expect(kcRows).toEqual([expect.objectContaining({ userId: 'user-1', contextId: 'col-new', origin: 'collection' })]);
+    const row = channels.get('col-new');
+    expect(row?.qdrantCollectionName).toBe('cc-user-1-col-new-default'); // built by the resolver
+    expect(row?.knowledgeContextId).toBe('kc-1');
+    expect(mockApiKeyChannelCreate).not.toHaveBeenCalled(); // all-channels key
+  });
+
+  it('adds the collection to an allowlist-scoped key', async () => {
+    const p = principal({ allChannels: false, allowedChannelIds: ['col-1'] });
+    await call(createCollection, { body: { title: 'x' }, principal: p });
+    expect(mockApiKeyChannelCreate).toHaveBeenCalledWith({ apiKeyId: 'key-1', channelId: 'col-new' }, { transaction: { id: 'tx' } });
+    expect(p.allowedChannelIds).toContain('col-new');
+  });
+
+  it('403 without write scope; 400 without a title', async () => {
+    expect((await call(createCollection, { body: { title: 'x' }, principal: principal({ scopes: ['read'] }) })).error).toMatchObject({ status: 403 });
+    expect((await call(createCollection, { body: {} })).error).toMatchObject({ status: 400 });
+    expect(mockChannelCreate).not.toHaveBeenCalled();
+  });
+});
+
+describe('list / get', () => {
+  it('GET /v1/collections lists kind=collection only', async () => {
+    const out = await call(listCollections);
+    expect(mockChannelFindAll).toHaveBeenCalledWith(expect.objectContaining({ where: expect.objectContaining({ kind: 'collection', userId: 'user-1' }) }));
+    expect((out.body as { data: Array<{ id: string; kind: string }> }).data.map(c => [c.id, c.kind])).toEqual([['col-1', 'collection']]);
+  });
+
+  it('GET /v1/collections/{id} returns a collection and 404s a plain channel and a foreign one', async () => {
+    expect((await call(getCollection, { params: { collectionId: 'col-1' } })).body).toMatchObject({ id: 'col-1', kind: 'collection' });
+    expect((await call(getCollection, { params: { collectionId: 'chan-1' } })).error).toMatchObject({ status: 404 });
+    expect((await call(getCollection, { params: { collectionId: 'col-foreign' } })).error).toMatchObject({ status: 404 });
+  });
+
+  it('an allChannels principal reaches a kind=collection channel through authorizeChannelAccess (no kind filter)', async () => {
+    const channel = await authorizeChannelAccess(principal(), 'col-1', 'write');
+    expect(channel.id).toBe('col-1');
+    expect(channel.kind).toBe('collection');
+  });
+});
+
+describe('postQuote', () => {
+  it('passes the body through with no collection, and returns the quote unchanged', async () => {
+    const quote = { quote_id: 'qt_x', price_usd: '1.20' };
+    mockQuote.mockImplementation(() => Promise.resolve(quote));
+    const body = { url: 'https://youtu.be/aaaaaaaaaaa', channel_urls: ['https://www.youtube.com/@x'], max_videos_per_channel: 3, quality: 'whisper' };
+
+    const out = await call(postQuote, { body, principal: principal({ scopes: ['read'] }) });
+
+    expect(out.body).toBe(quote);
+    expect(mockQuote).toHaveBeenCalledWith(expect.objectContaining({ keyId: 'key-1' }), null, body);
+  });
+
+  it('with collection_id: authorizes write and quotes against that collection', async () => {
+    mockQuote.mockImplementation(() => Promise.resolve({}));
+    await call(postQuote, { body: { collection_id: 'col-1', url: 'https://youtu.be/aaaaaaaaaaa' } });
+    expect((mockQuote.mock.calls[0] as unknown[])[1]).toMatchObject({ id: 'col-1' });
+
+    const readOnly = await call(postQuote, { body: { collection_id: 'col-1' }, principal: principal({ scopes: ['read'] }) });
+    expect(readOnly.error).toMatchObject({ status: 403 });
+    expect((await call(postQuote, { body: { collection_id: 'chan-1' } })).error).toMatchObject({ status: 404 });
+  });
+
+  it('400 for a non-string field', async () => {
+    expect((await call(postQuote, { body: { urls: 'not-an-array' } })).error).toMatchObject({ status: 400 });
+    expect(mockQuote).not.toHaveBeenCalled();
+  });
+});
+
+describe('addSources', () => {
+  it('forwards the Idempotency-Key and maps the job (202)', async () => {
+    const out = await call(addSources, {
+      params: { collectionId: 'col-1' }, headers: { 'Idempotency-Key': 'idem-9' },
+      body: { quote_id: 'qt_x', language: 'en' },
+    });
+
+    expect(mockAccept).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'col-1' }), { quote_id: 'qt_x', language: 'en' }, 'idem-9');
+    expect(out.status).toBe(202);
+    expect(out.body).toEqual({
+      job_id: 'job-1', collection_id: 'col-1', status: 'processing', quality: 'standard', language: null,
+      videos: { requested: 2, accepted: 2, rejected: 0, completed: 0, failed: 0 },
+      billed_minutes: 12, price_usd: '1.20', price_usd_micros: 1_200_000, credited_usd: '0.00', credited_usd_micros: 0,
+      rejected: [], error: null, created_at: '2026-10-16T00:00:00.000Z', updated_at: '2026-10-16T00:00:00.000Z', completed_at: null,
+    });
+  });
+
+  it('lets the service 402 (with quote extensions) propagate untouched', async () => {
+    const problem = problems.paymentRequired('short', { quote_id: 'qt_x', price_usd: '1.20', price_usd_micros: 1_200_000, billed_minutes: 12 });
+    mockAccept.mockImplementation(() => Promise.reject(problem));
+    const out = await call(addSources, { params: { collectionId: 'col-1' }, body: { quote_id: 'qt_x' } });
+    expect(out.error).toBe(problem);
+  });
+
+  it('404 for a plain channel, without calling the service', async () => {
+    expect((await call(addSources, { params: { collectionId: 'chan-1' }, body: { url: 'x' } })).error).toMatchObject({ status: 404 });
+    expect(mockAccept).not.toHaveBeenCalled();
+  });
+});
+
+describe('transcribe', () => {
+  it('creates a collection then accepts into it; 202 with collection_id and no collection_token', async () => {
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+
+    expect(out.status).toBe(202);
+    expect(out.body).toMatchObject({ collection_id: 'col-new', job_id: 'job-1' });
+    expect(out.body).not.toHaveProperty('collection_token');
+    expect(channels.get('col-new')?.name).toMatch(/^Transcription \d{4}-\d{2}-\d{2}T/);
+    expect(mockAccept).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'col-new' }), { url: 'https://youtu.be/aaaaaaaaaaa' }, 'k1');
+  });
+
+  it('deletes the empty collection (and its registry row) when accept throws, then rethrows', async () => {
+    const problem = problems.paymentRequired('wallet short', { quote_id: null });
+    mockAccept.mockImplementation(() => Promise.reject(problem));
+
+    const out = await call(transcribe, { body: { title: 'Doomed', url: 'https://youtu.be/aaaaaaaaaaa' } });
+
+    expect(out.error).toBe(problem);
+    expect(channels.has('col-new')).toBe(false);
+    expect(mockChannelDestroy).toHaveBeenCalledWith({ where: { id: 'col-new' }, transaction: { id: 'tx' } });
+    expect(mockKcDestroy).toHaveBeenCalledWith({ where: { id: 'kc-1' }, transaction: { id: 'tx' } });
+  });
+
+  it('never deletes the collection when accept succeeded', async () => {
+    await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+    expect(mockChannelDestroy).not.toHaveBeenCalled();
+    expect(channels.has('col-new')).toBe(true);
+  });
+});
+
+describe('getJob', () => {
+  it("maps the owner's job and 404s anything else", async () => {
+    mockGetJob.mockImplementationOnce(() => Promise.resolve(JOB));
+    expect((await call(getJob, { params: { jobId: 'job-1' } })).body).toMatchObject({ job_id: 'job-1' });
+
+    mockGetJob.mockImplementationOnce(() => Promise.resolve(null)); // another owner's, or none
+    expect((await call(getJob, { params: { jobId: 'job-2' } })).error).toMatchObject({ status: 404 });
+
+    mockGetJob.mockImplementationOnce(() => Promise.reject(new Error('invalid input syntax for type uuid')));
+    expect((await call(getJob, { params: { jobId: 'not-a-uuid' } })).error).toMatchObject({ status: 404 });
+  });
+});
+
+describe('queryCollection', () => {
+  it("queries with billing 'flat' and returns the service result", async () => {
+    const result = { answer: 'a', citations: [], session_id: 's', usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0.05, fee_usd: '0.05' } };
+    mockQuery.mockImplementation(() => Promise.resolve(result));
+
+    const out = await call(queryCollection, { params: { collectionId: 'col-1' }, body: { query: 'what?', session_id: 's' } });
+
+    expect(out.body).toBe(result);
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ question: 'what?', sessionId: 's', billing: 'flat', channel: expect.objectContaining({ id: 'col-1' }) }));
+  });
+
+  it('404s a plain channel; 403 without query scope; 400 without a query', async () => {
+    expect((await call(queryCollection, { params: { collectionId: 'chan-1' }, body: { query: 'q' } })).error).toMatchObject({ status: 404 });
+    expect((await call(queryCollection, { params: { collectionId: 'col-1' }, body: { query: 'q' }, principal: principal({ scopes: ['read'] }) })).error).toMatchObject({ status: 403 });
+    expect((await call(queryCollection, { params: { collectionId: 'col-1' }, body: {} })).error).toMatchObject({ status: 400 });
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+});

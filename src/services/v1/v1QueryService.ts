@@ -1,8 +1,10 @@
 import Channel from '../../db/models/Channel';
 import Widget from '../../db/models/Widget';
 import { widgetService } from '../widget/widgetService';
-import { tokenTrackingService } from '../billing/tokenTrackingService';
+import sequelize from '../../config/db';
+import { tokenTrackingService, InsufficientTokensError } from '../billing/tokenTrackingService';
 import { tokensToUsd, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
+import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, queryFee } from '../pricing/pricingService';
 import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
 import { ProgrammaticPrincipal } from '../../types/programmaticApi';
@@ -27,6 +29,8 @@ export interface V1QueryResult {
     input_tokens: number;
     output_tokens: number;
     cost_usd: number;
+    /** Flat-fee mode only (collection query): the fee charged, as an exact decimal string. */
+    fee_usd?: string;
   };
 }
 
@@ -44,6 +48,13 @@ export interface V1QueryParams {
    */
   streaming?: boolean;
   onChunk?: (chunk: string) => void;
+  /**
+   * 'tokens' (default, /v1/query and /v1/chat): token metering with the model multiplier.
+   * 'flat' (POST /v1/collections/{id}/query, T1): one flat queryFee() per call and NO
+   * token multiplier (lead decision). Either way the answer is produced first and charged
+   * after; an overshoot completes and the pre-gate blocks the next call.
+   */
+  billing?: 'tokens' | 'flat';
 }
 
 /**
@@ -92,6 +103,21 @@ class V1QueryService {
     const outputTokens = result.usage?.completionTokens || 0;
     const actualTokens = inputTokens + outputTokens;
 
+    if (params.billing === 'flat') {
+      const feeCharged = await this.chargeFlatFee(principal, channel);
+      return {
+        answer: result.answer,
+        citations: this.mapCitations(result.sources),
+        session_id: session.id,
+        usage: {
+          input_tokens: inputTokens,
+          output_tokens: outputTokens,
+          cost_usd: feeCharged / MICROS_PER_USD,
+          fee_usd: microsToUsdString(feeCharged)
+        }
+      };
+    }
+
     // Post-consume (capture half of authorize->capture, B5) through the
     // existing token engine with per-key attribution. An overshoot here is
     // allowed to complete — the pre-check blocks the NEXT call.
@@ -131,6 +157,40 @@ class V1QueryService {
         cost_usd: tokensToUsd(tokensConsumed)
       }
     };
+  }
+
+  /**
+   * Flat-fee capture for a collection query: debit queryFee() once, as a 'consumption'
+   * row (so it counts as a query and as key spend), on its own short transaction.
+   * Returns the USD micros actually charged; 0 when the wallet could not cover it
+   * (logged, answer still returned — same overshoot policy as token metering).
+   */
+  private async chargeFlatFee(principal: ProgrammaticPrincipal, channel: Channel): Promise<number> {
+    const fee = queryFee(loadPricingConfig());
+    if (fee <= 0) {
+      return 0;
+    }
+    try {
+      const debit = await sequelize.transaction(t => tokenTrackingService.debitUsd(
+        channel.userId,
+        fee,
+        `v1 collection query ${channel.id}`,
+        principal.keyId,
+        null,
+        t,
+        'consumption'
+      ));
+      recordSpendInRedis(principal.keyId, debit.tokens).catch(() => undefined);
+      tokenTrackingService.broadcastBalanceUpdate(channel.userId).catch(() => undefined);
+      return fee;
+    } catch (error: unknown) {
+      if (error instanceof InsufficientTokensError) {
+        logger.warn(`v1 collection query answered but the flat fee could not be charged for key ${principal.keyId}: ${error.message}`);
+      } else {
+        logger.error(`v1 collection query fee capture error for key ${principal.keyId}: ${error instanceof Error ? error.message : error}`);
+      }
+      return 0;
+    }
   }
 
   /**

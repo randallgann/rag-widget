@@ -1,6 +1,8 @@
 import { Request } from 'express';
 import Channel from '../../../db/models/Channel';
 import Video from '../../../db/models/Video';
+import IngestJob from '../../../db/models/IngestJob';
+import { microsToUsdString } from '../../../services/pricing/pricingService';
 import { problems } from '../../middlewares/problemDetails';
 import { decodeCursor, CursorPayload } from '../../../utils/cursor';
 
@@ -39,6 +41,42 @@ export function mapChannel(channel: Channel, videoCount: number): Record<string,
     },
     created_at: channel.createdAt.toISOString(),
     last_sync: channel.lastVideoRefresh ? channel.lastVideoRefresh.toISOString() : null
+  };
+}
+
+/** OpenAPI Collection = Channel + kind (T1). A collection is a channels row with kind='collection'. */
+export function mapCollection(channel: Channel, videoCount: number): Record<string, unknown> {
+  return { ...mapChannel(channel, videoCount), kind: 'collection' };
+}
+
+/** OpenAPI IngestJob (T1). Money as exact decimal USD strings plus integer micros. */
+export function mapJob(job: IngestJob): Record<string, unknown> {
+  const price = Number(job.priceUsdMicros) || 0;
+  const credited = Number(job.creditedUsdMicros) || 0;
+  const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
+  return {
+    job_id: job.id,
+    collection_id: job.channelId,
+    status: job.status,
+    quality: job.quality,
+    language: job.language,
+    videos: {
+      requested: job.videosRequested,
+      accepted: job.videosAccepted,
+      rejected: job.videosRejected,
+      completed: job.videosCompleted,
+      failed: job.videosFailed
+    },
+    billed_minutes: job.billedMinutes,
+    price_usd: microsToUsdString(price),
+    price_usd_micros: price,
+    credited_usd: microsToUsdString(credited),
+    credited_usd_micros: credited,
+    rejected: job.rejected,
+    error: job.error,
+    created_at: iso(job.createdAt),
+    updated_at: iso(job.updatedAt),
+    completed_at: iso(job.completedAt)
   };
 }
 

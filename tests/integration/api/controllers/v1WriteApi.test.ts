@@ -426,6 +426,27 @@ describe('/v1 write surface (M2)', () => {
       expect(res.status).toBe(400);
     });
 
+    it('T1: accepts a single-video YouTube url instead of youtube_video_id', async () => {
+      const res = await request(app).post('/v1/channels/chan-a/sources')
+        .set(asKey('write-key')).send({ type: 'video', url: `https://youtu.be/${KNOWN_YT_ID}?t=30` });
+      expect(res.status).toBe(202);
+      expect(res.body).toMatchObject({ youtube_video_id: KNOWN_YT_ID, channel_id: 'chan-a' });
+      expect(videoProcessorService.queueVideosForProcessing).toHaveBeenCalledTimes(1);
+    });
+
+    it.each([
+      ['https://www.youtube.com/@somechannel', 'POST /v1/collections/{id}/sources'],
+      ['https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf', 'POST /v1/collections/{id}/sources'],
+      ['https://evil.com/watch?v=dQw4w9WgXcQ', 'unsupported_host'],
+    ])('T1: 400s a url that is not a single video (%s)', async (url, hint) => {
+      const res = await request(app).post('/v1/channels/chan-a/sources')
+        .set(asKey('write-key')).send({ type: 'video', url });
+      expect(res.status).toBe(400);
+      expect(res.body.detail).toContain(hint);
+      expect(res.body.errors[0].field).toBe('url');
+      expect(videoProcessorService.queueVideosForProcessing).not.toHaveBeenCalled();
+    });
+
     it('400s a malformed youtube_video_id', async () => {
       const res = await request(app).post('/v1/channels/chan-a/sources')
         .set(asKey('write-key')).send({ type: 'video', youtube_video_id: 'nope' });

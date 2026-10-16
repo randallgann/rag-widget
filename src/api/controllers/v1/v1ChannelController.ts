@@ -30,7 +30,7 @@ const emptyPage = (res: Response): void => {
   res.json({ data: [], pagination: { next_cursor: null, has_more: false } });
 };
 
-async function videoCountsByChannel(channelIds: string[]): Promise<Map<string, number>> {
+export async function videoCountsByChannel(channelIds: string[]): Promise<Map<string, number>> {
   if (channelIds.length === 0) {
     return new Map();
   }
@@ -44,9 +44,14 @@ async function videoCountsByChannel(channelIds: string[]): Promise<Map<string, n
 }
 
 /**
- * GET /v1/channels — channels the calling key is scoped to (scope: read).
+ * A keyset-paginated list of the channels rows of one kind the calling key can see
+ * (scope: read). GET /v1/channels lists kind='channel' and GET /v1/collections lists
+ * kind='collection' (T1 ruling 2), so a collection never appears as a channel.
  */
-export const listChannels = async (req: Request, res: Response, next: NextFunction) => {
+export const listChannelsOfKind = (
+  kind: 'channel' | 'collection',
+  map: (channel: Channel, videoCount: number) => Record<string, unknown>
+) => async (req: Request, res: Response, next: NextFunction) => {
   try {
     const principal = req.principal!;
     requireScope(principal, 'read');
@@ -56,7 +61,7 @@ export const listChannels = async (req: Request, res: Response, next: NextFuncti
       return emptyPage(res);
     }
 
-    const where: Record<string | symbol, unknown> = { userId: principal.ownerUserId };
+    const where: Record<string | symbol, unknown> = { userId: principal.ownerUserId, kind };
     if (!principal.allChannels) {
       where.id = { [Op.in]: principal.allowedChannelIds };
     }
@@ -76,7 +81,7 @@ export const listChannels = async (req: Request, res: Response, next: NextFuncti
 
     const last = page[page.length - 1];
     res.json({
-      data: page.map(channel => mapChannel(channel, counts.get(channel.id) || 0)),
+      data: page.map(channel => map(channel, counts.get(channel.id) || 0)),
       pagination: {
         next_cursor: hasMore && last
           ? encodeCursor({ createdAt: last.createdAt.toISOString(), id: last.id })
@@ -90,7 +95,14 @@ export const listChannels = async (req: Request, res: Response, next: NextFuncti
 };
 
 /**
- * GET /v1/channels/{channelId} (scope: read).
+ * GET /v1/channels — channels the calling key is scoped to (scope: read). Plain
+ * channels only; collections are listed by GET /v1/collections.
+ */
+export const listChannels = listChannelsOfKind('channel', mapChannel);
+
+/**
+ * GET /v1/channels/{channelId} (scope: read). Not filtered by kind: a collection id
+ * still resolves here (T1 ruling 2, contract unchanged).
  */
 export const getChannel = async (req: Request, res: Response, next: NextFunction) => {
   try {

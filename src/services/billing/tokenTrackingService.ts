@@ -375,14 +375,19 @@ export class TokenTrackingService {
    * Idempotent per job: if an 'ingest' transaction for ingestJobId already exists it is
    * returned and nothing is deducted. Throws InsufficientTokensError (the caller rolls
    * back and answers 402). Does not broadcast; call broadcastBalanceUpdate after commit.
+   *
+   * transactionType 'consumption' with ingestJobId null is the flat-fee collection query
+   * (T1-P3): a USD-priced charge that counts as a query. With no job id there is nothing
+   * to be idempotent on, so every call debits.
    */
   async debitUsd(
     userId: string,
     usdMicros: number,
     description: string,
     apiKeyId: string | null,
-    ingestJobId: string,
-    transaction: Transaction
+    ingestJobId: string | null,
+    transaction: Transaction,
+    transactionType: 'ingest' | 'consumption' = 'ingest'
   ): Promise<IngestDebitResult> {
     const tokens = usdMicrosToTokens(usdMicros);
     const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
@@ -390,10 +395,9 @@ export class TokenTrackingService {
       throw new Error(`User ${userId} not found`);
     }
 
-    const existing = await TokenTransaction.findOne({
-      where: { ingestJobId, transactionType: 'ingest' },
-      transaction
-    });
+    const existing = ingestJobId
+      ? await TokenTransaction.findOne({ where: { ingestJobId, transactionType }, transaction })
+      : null;
     if (existing) {
       return {
         tokens: -existing.tokens,
@@ -424,7 +428,7 @@ export class TokenTrackingService {
 
     const record = await TokenTransaction.create({
       userId,
-      transactionType: 'ingest',
+      transactionType,
       tokens: -tokens,
       description,
       apiKeyId: apiKeyId || null,
@@ -432,7 +436,7 @@ export class TokenTrackingService {
     }, { transaction });
 
     logger.info(
-      `Debited ingest job ${ingestJobId}: ${usdMicros} USD micros = ${tokens} tokens for user ${userId} ` +
+      `Debited ${transactionType} ${ingestJobId ?? description}: ${usdMicros} USD micros = ${tokens} tokens for user ${userId} ` +
       `(trial ${trialTokensUsed}, paid ${paidTokensUsed})`
     );
 

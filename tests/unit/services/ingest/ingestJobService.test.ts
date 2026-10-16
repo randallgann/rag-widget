@@ -495,6 +495,55 @@ describe('accept', () => {
   });
 });
 
+describe('quotes before a collection exists (T1-P3 ruling 3)', () => {
+  const store = new Map<string, string>();
+  beforeEach(() => {
+    store.clear();
+    mockRedis = {
+      get: jest.fn((k: unknown) => Promise.resolve(store.get(k as string) ?? null)),
+      set: jest.fn((k: unknown, v: unknown) => { store.set(k as string, v as string); return Promise.resolve('OK'); }),
+    };
+    mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 1200)], rejected: [] }));
+  });
+
+  it('quote(principal, null, input): nothing is "already in the collection" and the cache holds channelId null', async () => {
+    const q = await ingestJobService.quote(principal, null, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
+
+    expect(VideoMock.findAll).not.toHaveBeenCalled();
+    expect(q).toMatchObject({ videos_accepted: 2, videos_already_in_collection: 0, price_usd_micros: 3_000_000 });
+    expect(JSON.parse(store.get(`v1:quote:key-1:${q.quote_id}`) as string)).toMatchObject({ channelId: null, userId: 'user-1' });
+  });
+
+  it('accept consumes a collection-less quote into a collection the owner holds, without re-expanding', async () => {
+    const q = await ingestJobService.quote(principal, null, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
+
+    await ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string });
+
+    expect(mockResolveVideos).toHaveBeenCalledTimes(1); // only the quote expanded
+    expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 3_000_000, expect.any(String), 'key-1', 'job-1', tx);
+    expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'col-1', quoteId: q.quote_id }), { transaction: tx });
+  });
+
+  it('a quote made FOR one collection is still not accepted into another', async () => {
+    const q = await ingestJobService.quote(principal, { id: 'col-other', userId: 'user-1' } as unknown as Channel, { url: V('aaaaaaaaaaa') });
+    await expect(ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string }))
+      .rejects.toMatchObject({ status: 400 }); // unknown/expired for THIS collection, and no sources to fall back on
+    expect(mockDebitUsd).not.toHaveBeenCalled();
+  });
+
+  it('lead: consumed into a collection already holding a quoted video, it charges LESS than the quote, never more', async () => {
+    const q = await ingestJobService.quote(principal, null, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
+    VideoMock.findAll.mockImplementation(() => Promise.resolve([{ youtubeId: 'bbbbbbbbbbb' }]));
+
+    await ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string });
+
+    const charged = (mockDebitUsd.mock.calls[0] as unknown[])[1] as number;
+    expect(charged).toBe(1_000_000); // only a's 10 minutes; b is already there
+    expect(charged).toBeLessThanOrEqual(q.price_usd_micros);
+    expect((VideoMock.bulkCreate.mock.calls[0][0] as Row[]).map(r => r.youtubeId)).toEqual(['aaaaaaaaaaa']);
+  });
+});
+
 describe('onVideoTerminal', () => {
   // Job: 3 videos accepted, 6 billed minutes for $0.60 -> its own rate is $0.10/min.
   const makeJob = (o: Record<string, unknown> = {}) => {

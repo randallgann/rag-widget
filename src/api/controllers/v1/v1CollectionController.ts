@@ -1,0 +1,300 @@
+import { Request, Response, NextFunction } from 'express';
+import Channel from '../../../db/models/Channel';
+import ApiKeyChannel from '../../../db/models/ApiKeyChannel';
+import KnowledgeContext from '../../../db/models/KnowledgeContext';
+import sequelize from '../../../config/db';
+import { logger } from '../../../config/logger';
+import { authorizeChannelAccess, requireScope } from '../../../services/programmaticApiKey/authorization';
+import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
+import { ingestJobService, AcceptInput } from '../../../services/ingest/ingestJobService';
+import { v1QueryService } from '../../../services/v1/v1QueryService';
+import {
+  computeChannelRefForCreation,
+  ensureKnowledgeContext,
+  collectionName,
+} from '../../../services/context/knowledgeContextResolver';
+import { ProgrammaticPrincipal, ProgrammaticAction } from '../../../types/programmaticApi';
+import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
+import { mapCollection, mapJob } from './mappers';
+import { listChannelsOfKind, videoCountsByChannel } from './v1ChannelController';
+import { validateCreateChannelBody } from './v1WriteController';
+
+/**
+ * The /v1 collections façade (Transcription API, T1-P3). A collection is a channels row
+ * with kind='collection'; everything that costs money (expansion, pricing, budget,
+ * debit, refunds) lives in ingestJobService. This controller authorizes, validates
+ * shapes and maps responses. Collection NAMES still come only from the knowledge-context
+ * resolver (collectionName), never from here.
+ */
+
+const MAX_QUERY_LENGTH = 4000;
+
+function recordUsageQuietly(keyId: string, ip?: string): void {
+  programmaticApiKeyService.recordUsage(keyId, ip).catch(err => {
+    logger.warn(`Failed to record key usage: ${err.message}`);
+  });
+}
+
+/** authorizeChannelAccess, then 404 unless the row is a collection (ruling 2). */
+async function authorizeCollection(
+  principal: ProgrammaticPrincipal,
+  collectionId: string,
+  action: ProgrammaticAction
+): Promise<Channel> {
+  const channel = await authorizeChannelAccess(principal, collectionId, action);
+  if (channel.kind !== 'collection') {
+    throw problems.notFound(`Collection '${collectionId}' does not exist.`);
+  }
+  return channel;
+}
+
+/**
+ * Create the collection row, its knowledge_contexts registry row (origin 'collection'),
+ * the FK and the key's allowlist entry in ONE transaction, like createChannel.
+ */
+async function createCollectionRow(principal: ProgrammaticPrincipal, title: string): Promise<Channel> {
+  return sequelize.transaction(async (t) => {
+    const created = await Channel.create({
+      name: title,
+      userId: principal.ownerUserId,
+      kind: 'collection',
+      status: 'active',
+      channelType: 'public',
+      config: { createdVia: 'v1', totalProcessed: 0, processingStatus: 'idle' }
+    }, { transaction: t });
+
+    const ref = await computeChannelRefForCreation(created, t);
+    const kc = await ensureKnowledgeContext(
+      { userId: ref.userId, contextId: ref.contextId, origin: 'collection', displayName: created.name },
+      t,
+    );
+
+    await created.update({
+      contextId: ref.contextId,
+      qdrantCollectionName: collectionName(ref, 'default'),
+      knowledgeContextId: kc.id,
+    }, { transaction: t });
+
+    if (!principal.allChannels) {
+      await ApiKeyChannel.create({ apiKeyId: principal.keyId, channelId: created.id }, { transaction: t });
+    }
+    return created;
+  });
+}
+
+/** Undo createCollectionRow for a collection that never received anything. */
+async function deleteEmptyCollection(channel: Channel): Promise<void> {
+  await sequelize.transaction(async (t) => {
+    // ApiKeyChannel rows cascade with the channel; the registry row would not
+    // (ON DELETE SET NULL points the other way), so remove it explicitly. Its
+    // context_id is this channel's own id, so nothing else can share it.
+    const knowledgeContextId = channel.knowledgeContextId;
+    await Channel.destroy({ where: { id: channel.id }, transaction: t });
+    if (knowledgeContextId) {
+      await KnowledgeContext.destroy({ where: { id: knowledgeContextId }, transaction: t });
+    }
+  });
+}
+
+function sourceInput(body: unknown): AcceptInput {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const input: AcceptInput = {};
+  for (const field of ['url', 'channel_url', 'quote_id', 'language'] as const) {
+    if (b[field] !== undefined) {
+      if (typeof b[field] !== 'string') {
+        throw problems.badRequest('Request body failed validation.', [{ field, message: `${field} must be a string` }]);
+      }
+      input[field] = b[field] as string;
+    }
+  }
+  for (const field of ['urls', 'channel_urls'] as const) {
+    if (b[field] !== undefined) {
+      if (!Array.isArray(b[field]) || (b[field] as unknown[]).some(u => typeof u !== 'string')) {
+        throw problems.badRequest('Request body failed validation.', [{ field, message: `${field} must be an array of strings` }]);
+      }
+      input[field] = b[field] as string[];
+    }
+  }
+  if (b.max_videos_per_channel !== undefined) {
+    input.max_videos_per_channel = b.max_videos_per_channel as number; // range-checked by the service
+  }
+  if (b.quality !== undefined) {
+    input.quality = b.quality as AcceptInput['quality']; // checked by the service
+  }
+  return input;
+}
+
+function validateCollectionQueryBody(body: unknown): { query: string; session_id?: string } {
+  const b = (body ?? {}) as Record<string, unknown>;
+  const errors: ProblemFieldError[] = [];
+  if (typeof b.query !== 'string' || b.query.trim().length === 0) {
+    errors.push({ field: 'query', message: 'query is required' });
+  } else if (b.query.length > MAX_QUERY_LENGTH) {
+    errors.push({ field: 'query', message: `query must be at most ${MAX_QUERY_LENGTH} characters` });
+  }
+  if (b.session_id !== undefined && typeof b.session_id !== 'string') {
+    errors.push({ field: 'session_id', message: 'session_id must be a string' });
+  }
+  if (errors.length > 0) {
+    throw problems.badRequest('Request body failed validation.', errors);
+  }
+  return { query: b.query as string, ...(b.session_id !== undefined && { session_id: b.session_id as string }) };
+}
+
+/** POST /v1/collections (scope: write) — create an empty collection. */
+export const createCollection = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    requireScope(principal, 'write');
+    const { title } = validateCreateChannelBody(req.body);
+
+    const collection = await createCollectionRow(principal, title);
+    if (!principal.allChannels) {
+      principal.allowedChannelIds.push(collection.id);
+    }
+
+    recordUsageQuietly(principal.keyId, req.ip);
+    res.status(201).json(mapCollection(collection, 0));
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /v1/collections (scope: read) — collections only (ruling 2). */
+export const listCollections = listChannelsOfKind('collection', mapCollection);
+
+/** GET /v1/collections/{collectionId} (scope: read) — 404 for a plain channel. */
+export const getCollection = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const collection = await authorizeCollection(req.principal!, req.params.collectionId, 'read');
+    const counts = await videoCountsByChannel([collection.id]);
+    res.json(mapCollection(collection, counts.get(collection.id) || 0));
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /v1/quote (scope: read; free) — price an ingest without charging. With
+ * collection_id the quote is for that collection (authorized with write, since the
+ * caller is about to ingest there) and videos already in it are free.
+ */
+export const postQuote = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    requireScope(principal, 'read');
+    const collectionId = (req.body ?? {}).collection_id;
+    if (collectionId !== undefined && typeof collectionId !== 'string') {
+      throw problems.badRequest('Request body failed validation.', [
+        { field: 'collection_id', message: 'collection_id must be a string' }
+      ]);
+    }
+    const collection = collectionId ? await authorizeCollection(principal, collectionId, 'write') : null;
+
+    const quote = await ingestJobService.quote(principal, collection, sourceInput(req.body));
+    res.json(quote);
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /v1/collections/{collectionId}/sources (scope: write) — accept an ingest. 202 with
+ * the job; 402 (with the quote as problem extensions) comes from the service.
+ */
+export const addSources = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    const collection = await authorizeCollection(principal, req.params.collectionId, 'write');
+    const job = await ingestJobService.accept(
+      principal,
+      collection,
+      sourceInput(req.body),
+      req.header('Idempotency-Key') || undefined
+    );
+    recordUsageQuietly(principal.keyId, req.ip);
+    res.status(202).json(mapJob(job));
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /v1/transcribe (scope: write) — one shot: create a collection, then ingest into
+ * it. The two are separate transactions by design (accept commits the charge); if
+ * accept throws, the empty collection is deleted so a 402 leaves nothing behind.
+ * No collection_token in T1 (ruling 1; added in T3).
+ */
+export const transcribe = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    requireScope(principal, 'write');
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const title = body.title !== undefined
+      ? validateCreateChannelBody({ title: body.title }).title
+      : `Transcription ${new Date().toISOString()}`;
+    const input = sourceInput(body);
+
+    const collection = await createCollectionRow(principal, title);
+    let job;
+    try {
+      job = await ingestJobService.accept(principal, collection, input, req.header('Idempotency-Key') || undefined);
+    } catch (acceptError) {
+      await deleteEmptyCollection(collection).catch(cleanupError => {
+        logger.error(
+          `transcribe: could not delete empty collection ${collection.id} after a failed accept: ` +
+          `${cleanupError instanceof Error ? cleanupError.message : cleanupError}`
+        );
+      });
+      throw acceptError;
+    }
+
+    if (!principal.allChannels) {
+      principal.allowedChannelIds.push(collection.id);
+    }
+    recordUsageQuietly(principal.keyId, req.ip);
+    res.status(202).json({ ...mapJob(job), collection_id: collection.id });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/** GET /v1/jobs/{jobId} (scope: read) — the owner's jobs only; anything else is 404. */
+export const getJob = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    requireScope(principal, 'read');
+    const job = await ingestJobService.getJob(principal, req.params.jobId).catch(() => null);
+    if (!job) {
+      throw problems.notFound(`Job '${req.params.jobId}' does not exist.`);
+    }
+    res.json(mapJob(job));
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * POST /v1/collections/{collectionId}/query (scope: query) — same request and response
+ * as /v1/query, charged one flat fee and no token multiplier; usage gains fee_usd.
+ */
+export const queryCollection = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const principal = req.principal!;
+    const body = validateCollectionQueryBody(req.body);
+    const collection = await authorizeCollection(principal, req.params.collectionId, 'query');
+
+    const result = await v1QueryService.query({
+      principal,
+      channel: collection,
+      question: body.query,
+      sessionId: body.session_id,
+      billing: 'flat'
+    });
+
+    recordUsageQuietly(principal.keyId, req.ip);
+    res.json(result);
+  } catch (error) {
+    next(error);
+  }
+};

@@ -16,7 +16,7 @@ import {
   IngestQuality,
   IngestQuoteLine,
   loadPricingConfig,
-  MICROS_PER_USD,
+  microsToUsdString,
   priceIngest,
   PricingConfig,
 } from '../pricing/pricingService';
@@ -99,7 +99,8 @@ export interface IngestQuote {
 interface CachedQuote {
   keyId: string;
   userId: string;
-  channelId: string;
+  /** null = quoted before any collection existed (POST /v1/quote, /v1/transcribe). */
+  channelId: string | null;
   quality: IngestQuality;
   language: string | null;
   videos: ResolvedVideo[];
@@ -154,12 +155,9 @@ function quoteCacheKey(keyId: string, quoteId: string): string {
   return `v1:quote:${keyId}:${quoteId}`;
 }
 
-/** 1_250_000 -> "1.25", 100_000 -> "0.10", 1 -> "0.000001". Exact: no float division. */
-export function microsToUsdString(micros: number): string {
-  const whole = Math.floor(micros / MICROS_PER_USD);
-  const fraction = String(micros % MICROS_PER_USD).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
-  return `${whole}.${fraction}`;
-}
+// Lives in pricingService (pure) so /v1 mappers and the query service can format money
+// without loading this module's pipeline graph; re-exported for existing callers.
+export { microsToUsdString };
 
 function youtubeUnavailable(detail: string): ProblemError {
   return new ProblemError({ status: 503, title: 'YouTube unavailable', detail, typeSlug: 'upstream-unavailable' });
@@ -315,19 +313,26 @@ class IngestJobService {
   /**
    * Price a request without charging anything. The expansion is cached in Redis so accept
    * can skip YouTube; with Redis down the quote still comes back, with quote_id null.
+   *
+   * channel is null when quoting before a collection exists (POST /v1/quote without
+   * collection_id, POST /v1/transcribe): nothing is "already in the collection", and the
+   * cached quote can be accepted into any collection the same owner holds. accept
+   * re-checks what is already there, so the charge can only drop below the quote.
    */
-  async quote(principal: ProgrammaticPrincipal, channel: Channel, input: IngestSourceInput): Promise<IngestQuote> {
+  async quote(principal: ProgrammaticPrincipal, channel: Channel | null, input: IngestSourceInput): Promise<IngestQuote> {
     const lim = limits();
     const { quality } = validateInput(input, lim);
     const expanded = await this.expandSources(input, lim);
-    const existing = await this.existingInChannel(channel.id, expanded.videos.map(v => v.videoId));
+    const existing = channel
+      ? await this.existingInChannel(channel.id, expanded.videos.map(v => v.videoId))
+      : new Set<string>();
     const pricing = loadPricingConfig();
     const priced = this.price(expanded.videos, existing, quality, pricing);
 
     const quoteId = await this.cacheQuote(principal.keyId, {
       keyId: principal.keyId,
       userId: principal.ownerUserId,
-      channelId: channel.id,
+      channelId: channel ? channel.id : null,
       quality,
       language: input.language ?? null,
       videos: expanded.videos,
@@ -369,9 +374,14 @@ class IngestJobService {
       const raw = await redis.get(quoteCacheKey(principal.keyId, quoteId));
       if (!raw) return null;
       const entry = JSON.parse(raw) as CachedQuote;
-      // The key in the cache key already scopes it to this API key; also pin the
-      // collection and the owner so a quote cannot be replayed against another target.
-      if (entry.keyId !== principal.keyId || entry.channelId !== channel.id || entry.userId !== principal.ownerUserId) {
+      // The key in the cache key already scopes it to this API key; also pin the owner,
+      // and the collection when the quote named one, so it cannot be replayed against
+      // another target. A collection-less quote (channelId null) may land in any
+      // collection of the same owner; accept() has already checked channel ownership.
+      if (entry.keyId !== principal.keyId || entry.userId !== principal.ownerUserId) {
+        return null;
+      }
+      if (entry.channelId !== null && entry.channelId !== channel.id) {
         return null;
       }
       // A quote without its price list cannot be honoured exactly; re-quote instead.

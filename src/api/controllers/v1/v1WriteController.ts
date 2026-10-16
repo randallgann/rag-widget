@@ -13,6 +13,7 @@ import {
   collectionName,
 } from '../../../services/context/knowledgeContextResolver';
 import sequelize from '../../../config/db';
+import { parseYouTubeUrl } from '../../../services/youtube/urlResolver';
 
 const MAX_TITLE_LENGTH = 255;
 
@@ -22,7 +23,7 @@ function recordUsageQuietly(keyId: string, ip?: string): void {
   });
 }
 
-function validateCreateChannelBody(body: unknown): { title: string } {
+export function validateCreateChannelBody(body: unknown): { title: string } {
   const b = (body ?? {}) as Record<string, unknown>;
   const errors: ProblemFieldError[] = [];
 
@@ -60,9 +61,24 @@ function validateCreateSourceBody(body: unknown): CreateVideoSourceBody {
     );
   }
 
+  // T1: a single video may also be given as a YouTube URL. Channel, handle and playlist
+  // URLs expand into many videos and are priced, so they go through the collections API.
+  if ((typeof b.youtube_video_id !== 'string' || b.youtube_video_id.length === 0) && typeof b.url === 'string') {
+    const parsed = parseYouTubeUrl(b.url);
+    if (parsed.kind === 'video') {
+      return { type: 'video', youtube_video_id: parsed.videoId };
+    }
+    throw problems.badRequest(
+      parsed.kind === 'invalid'
+        ? `url is not a supported YouTube video URL (${parsed.reason}).`
+        : 'channel, handle and playlist URLs are ingested through POST /v1/collections/{id}/sources.',
+      [{ field: 'url', message: parsed.kind === 'invalid' ? parsed.reason : `a ${parsed.kind} URL is not a single video` }]
+    );
+  }
+
   if (typeof b.youtube_video_id !== 'string' || b.youtube_video_id.length === 0) {
     throw problems.badRequest('Request body failed validation.', [
-      { field: 'youtube_video_id', message: 'youtube_video_id is required for type video' }
+      { field: 'youtube_video_id', message: 'youtube_video_id (or url) is required for type video' }
     ]);
   }
 

@@ -971,6 +971,19 @@ describe('TokenTrackingService ingest metering (T1)', () => {
       expect(ttCreate).not.toHaveBeenCalled();
     });
 
+    it("T1-P3 flat fee: transactionType 'consumption' with no job always debits, no idempotency lookup", async () => {
+      walletUser(1000, 0);
+
+      const result = await service.debitUsd('u1', 50_000, 'v1 collection query col-1', 'key-1', null, tx, 'consumption');
+
+      expect(ttFindOne).not.toHaveBeenCalled(); // nothing to be idempotent on without a job
+      expect(result).toMatchObject({ tokens: 159, alreadyDebited: false });
+      expect(ttCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionType: 'consumption', tokens: -159, ingestJobId: null, apiKeyId: 'key-1' }),
+        { transaction: tx }
+      );
+    });
+
     it('throws for a payment_required owner', async () => {
       walletUser(100_000, 0, 'payment_required');
       ttFindOne.mockResolvedValue(null);
