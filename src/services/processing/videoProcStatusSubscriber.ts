@@ -1,5 +1,6 @@
 import { PubSub, Subscription, Message } from '@google-cloud/pubsub';
 import { EventEmitter } from 'events';
+import { Op } from 'sequelize';
 import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Upload from '../../db/models/Upload';
@@ -440,21 +441,29 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // terminal (the memory import still has to load it into Qdrant), so it is stored as
       // 'processing'. Only transcriptMemoryService ever stores 'completed' for these rows,
       // which makes that status the durable "imported" marker the job recount relies on.
-      // Once imported, a late or duplicate transcriptor message must not overwrite it.
-      // Videos outside an ingest job keep their existing behaviour.
+      //
+      // Once imported, a late, duplicate or IN-FLIGHT transcriptor message must not
+      // overwrite it. The memory import runs independently and can commit between our
+      // read above and this write, so the guard is the write's own predicate
+      // (status <> 'completed'), evaluated by Postgres atomically. If no row matched,
+      // the message is stale: no failure accounting, no broadcast.
+      // Videos outside an ingest job keep their existing behaviour (instance update).
       if (video.ingestJobId) {
-        if (video.processingStatus === 'completed') {
-          logger.info(`Ignoring transcriptor status '${status}' for imported ingest video ${video.id}`);
-          return;
-        }
         if (processingStatus === 'completed') {
           processingStatus = 'processing';
           updateData.processingStatus = 'processing';
           updateData.processingStage = stage || 'transcription_completed';
         }
+        const [affected] = await Video.update(updateData, {
+          where: { id: video.id, processingStatus: { [Op.ne]: 'completed' } }
+        });
+        if (affected === 0) {
+          logger.info(`Ignoring transcriptor status '${status}' for imported ingest video ${video.id}`);
+          return;
+        }
+      } else {
+        await video.update(updateData);
       }
-      
-      await video.update(updateData);
 
       // Transcription API job accounting (T1). Only FAILURE is terminal from here: a
       // transcriptor 'completed' still has the memory import ahead of it, and only

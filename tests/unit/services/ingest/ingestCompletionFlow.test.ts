@@ -1,4 +1,5 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import { Op } from 'sequelize';
 
 /**
  * End-to-end completion accounting for Transcription API jobs (T1-P2 rework, finding 1).
@@ -25,11 +26,39 @@ type Row = {
 };
 const rows = new Map<string, Row>();
 
+/**
+ * One-shot hook run at the start of the NEXT write, before it applies. It models a second,
+ * independent DB client committing between a handler's read and its write (the race the
+ * reviewer reproduced). It is cleared before it runs, so writes it makes itself proceed.
+ */
+let beforeNextWrite: (() => Promise<unknown>) | null = null;
+async function interleave() {
+  if (beforeNextWrite) {
+    const hook = beforeNextWrite;
+    beforeNextWrite = null;
+    await hook();
+  }
+}
+
+/** A WHERE predicate evaluated against the row AT WRITE TIME, as Postgres does. */
+function rowMatches(r: Row, where: Record<string | symbol, unknown>): boolean {
+  return Object.entries(where).every(([k, cond]) => {
+    const value = (r as unknown as Record<string, unknown>)[k];
+    if (cond !== null && typeof cond === 'object') {
+      const ops = cond as Record<symbol, unknown>;
+      if (Op.ne in ops) return value !== ops[Op.ne];
+      throw new Error(`unsupported operator in fake WHERE for ${k}`);
+    }
+    return value === cond;
+  });
+}
+
 const asInstance = (r: Row) => ({
   ...r,
-  update: (patch: Partial<Row>) => {
+  // Instance update writes by primary key only: it does NOT re-check stored state.
+  update: async (patch: Partial<Row>) => {
+    await interleave();
     Object.assign(r, patch);
-    return Promise.resolve();
   },
 });
 
@@ -37,10 +66,13 @@ jest.mock('../../../../src/db/models/Video', () => ({
   __esModule: true,
   default: {
     findByPk: (id: unknown) => Promise.resolve(rows.has(id as string) ? asInstance(rows.get(id as string) as Row) : null),
-    update: (patch: unknown, opts: unknown) => {
-      const r = rows.get((opts as { where: { id: string } }).where.id);
-      if (r) Object.assign(r, patch);
-      return Promise.resolve([r ? 1 : 0]);
+    update: async (patch: unknown, opts: unknown) => {
+      await interleave();
+      const where = (opts as { where: Record<string, unknown> }).where;
+      const r = rows.get(where.id as string);
+      const hit = r && rowMatches(r, where);
+      if (hit) Object.assign(r, patch);
+      return [hit ? 1 : 0];
     },
     count: (q: unknown) => {
       const where = (q as { where: Record<string, unknown> }).where;
@@ -147,6 +179,7 @@ beforeEach(() => {
   jest.clearAllMocks();
   rows.clear();
   refunded.clear();
+  beforeNextWrite = null;
   job = {
     id: 'job-1', userId: 'user-1', status: 'processing', videosAccepted: 0, videosCompleted: 0, videosFailed: 0,
     billedMinutes: 4, priceUsdMicros: '400000', creditedUsdMicros: '0', completedAt: null, error: null,
@@ -222,5 +255,32 @@ describe('ingest job completion waits for the memory import', () => {
 
     expect(rows.get(LEGACY)?.processingStatus).toBe('completed');
     expect(mockRefundIngest).not.toHaveBeenCalled();
+  });
+});
+
+describe('an in-flight transcriptor message cannot overwrite an import that commits after its read', () => {
+  it.each([
+    ['completed', undefined],
+    ['processing', undefined],
+    ['failed', 'late failure'],
+  ])('%s message, import commits between the handler read and its write', async (status, error) => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+    const emitted: unknown[] = [];
+    const onEmit = (payload: unknown) => emitted.push(payload);
+    subscriber.on('statusUpdate', onEmit);
+    // The memory import completes A (and settles the job) after the transcriptor
+    // handler has read the row but before its write reaches the database.
+    beforeNextWrite = () => memoryImport(A, 'completed');
+
+    await transcriptor(A, status, 'transcription_completed', error);
+    subscriber.off('statusUpdate', onEmit);
+
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job.status).toBe('completed');
+    expect(job.videosFailed).toBe(0);
+    expect(refunded.size).toBe(0);
+    expect(Number(job.creditedUsdMicros)).toBe(0);
+    expect(emitted).toHaveLength(0); // no stale broadcast
   });
 });
