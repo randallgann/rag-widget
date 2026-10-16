@@ -77,7 +77,7 @@ export interface ResolveChannelOptions extends ResolveOptions {
   maxVideos: number;
 }
 
-export type ResolveErrorCode = 'channel_not_found' | 'youtube_unavailable' | 'unsupported_kind';
+export type ResolveErrorCode = 'channel_not_found' | 'playlist_not_found' | 'youtube_unavailable' | 'unsupported_kind';
 
 export class UrlResolveError extends Error {
   constructor(public readonly code: ResolveErrorCode, message: string) {
@@ -183,10 +183,14 @@ function classify(item: YouTubeVideo, maxDurationSeconds?: number): RejectionRea
  * recorded. fetchVideoDetails swallows those per batch for its existing callers; the
  * resolver must not, or an outage would read as "video not found" and under-quote.
  */
-function failureRecordingFetch(base: FetchFn): { fetch: FetchFn; failure: () => string | null } {
+function failureRecordingFetch(base: FetchFn): { fetch: FetchFn; failure: () => string | null; status: () => number | null } {
   let failure: string | null = null;
-  const record = (reason: string) => {
-    if (failure === null) failure = reason;
+  let failedStatus: number | null = null;
+  const record = (reason: string, status: number | null = null) => {
+    if (failure === null) {
+      failure = reason;
+      failedStatus = status;
+    }
   };
   const wrapped = async (...args: Parameters<FetchFn>) => {
     let response: Awaited<ReturnType<FetchFn>>;
@@ -197,7 +201,7 @@ function failureRecordingFetch(base: FetchFn): { fetch: FetchFn; failure: () => 
       throw error;
     }
     if (!response.ok) {
-      record(`HTTP ${response.status}`);
+      record(`HTTP ${response.status}`, response.status);
       return response;
     }
     const json = response.json.bind(response);
@@ -211,7 +215,7 @@ function failureRecordingFetch(base: FetchFn): { fetch: FetchFn; failure: () => 
     };
     return response;
   };
-  return { fetch: wrapped as FetchFn, failure: () => failure };
+  return { fetch: wrapped as FetchFn, failure: () => failure, status: () => failedStatus };
 }
 
 /**
@@ -248,6 +252,60 @@ export async function resolveVideos(videoIds: string[], opts: ResolveOptions): P
 }
 
 /**
+ * Page through a playlist until maxVideos distinct video ids are collected or the
+ * playlist ends. A failed page throws youtube_unavailable: a silently short list would
+ * under-quote.
+ */
+async function collectPlaylistIds(
+  playlistId: string,
+  opts: ResolveChannelOptions,
+  label: string,
+  onNotFound: 'empty' | 'throw'
+): Promise<string[]> {
+  const ids: string[] = [];
+  let pageToken: string | undefined;
+  while (ids.length < opts.maxVideos) {
+    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, opts.maxVideos - ids.length);
+    const recorder = failureRecordingFetch(opts.fetch || nodeFetch);
+    const page = await fetchPlaylistVideos(playlistId, opts.apiKey, pageSize, pageToken, recorder.fetch);
+    if (!page) {
+      // YouTube answers 404 playlistNotFound for a bad id (and for some empty uploads
+      // lists). That is the caller's problem, not an outage.
+      if (recorder.status() === 404 && ids.length === 0) {
+        if (onNotFound === 'empty') return [];
+        throw new UrlResolveError('playlist_not_found', `No YouTube playlist found for ${label}`);
+      }
+      throw new UrlResolveError('youtube_unavailable', `Could not list ${label}`);
+    }
+    for (const item of page.items || []) {
+      const id = item.contentDetails?.videoId;
+      if (id && !ids.includes(id)) ids.push(id);
+      if (ids.length >= opts.maxVideos) break;
+    }
+    pageToken = page.nextPageToken;
+    if (!pageToken) break;
+  }
+  return ids;
+}
+
+/**
+ * Expand a playlist into up to maxVideos of its videos, in playlist order, with the same
+ * per-video filter as resolveChannel. Each video keeps its OWN channel as source, since
+ * a playlist can mix channels. A nonexistent playlist throws playlist_not_found.
+ */
+export async function resolvePlaylist(parsed: ParsedYouTubeUrl, opts: ResolveChannelOptions): Promise<ResolvedVideos> {
+  if (parsed.kind !== 'playlist') {
+    throw new UrlResolveError('unsupported_kind', `resolvePlaylist cannot expand a ${parsed.kind}`);
+  }
+  const ids = await collectPlaylistIds(parsed.playlistId, opts, `playlist ${parsed.playlistId}`, 'throw');
+  const result = await resolveVideos(ids, opts);
+  logger.info(
+    `[urlResolver] playlist ${parsed.playlistId}: ${ids.length} video(s) collected, ${result.videos.length} accepted, ${result.rejected.length} rejected`
+  );
+  return result;
+}
+
+/**
  * Expand a channel (by handle or UC… id) into its newest uploads, up to maxVideos,
  * filtered per video. Throws UrlResolveError when the channel cannot be found or
  * YouTube cannot be reached — a silently truncated expansion would under-quote.
@@ -264,22 +322,7 @@ export async function resolveChannel(parsed: ParsedYouTubeUrl, opts: ResolveChan
   const channel = response.items?.[0];
   if (!channel) throw new UrlResolveError('channel_not_found', `No YouTube channel found for ${target}`);
 
-  const uploads = getUploadsPlaylistId(channel.id);
-  const ids: string[] = [];
-  let pageToken: string | undefined;
-  while (ids.length < opts.maxVideos) {
-    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, opts.maxVideos - ids.length);
-    const page = await fetchPlaylistVideos(uploads, opts.apiKey, pageSize, pageToken, opts.fetch);
-    if (!page) throw new UrlResolveError('youtube_unavailable', `Could not list uploads for ${target}`);
-    for (const item of page.items || []) {
-      const id = item.contentDetails?.videoId;
-      if (id && !ids.includes(id)) ids.push(id);
-      if (ids.length >= opts.maxVideos) break;
-    }
-    pageToken = page.nextPageToken;
-    if (!pageToken) break;
-  }
-
+  const ids = await collectPlaylistIds(getUploadsPlaylistId(channel.id), opts, `uploads for ${target}`, 'empty');
   const { videos, rejected } = await resolveVideos(ids, opts);
   logger.info(
     `[urlResolver] ${target} -> ${channel.id}: ${ids.length} upload(s) collected, ${videos.length} accepted, ${rejected.length} rejected`

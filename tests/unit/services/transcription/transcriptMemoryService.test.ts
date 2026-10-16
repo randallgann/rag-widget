@@ -119,6 +119,13 @@ jest.mock('../../../../src/config/db', () => ({
 }));
 
 // Now import after mocks
+// Transcription API job accounting (T1): loaded lazily by updateVideoStatus.
+const mockOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
+jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
+  __esModule: true,
+  ingestJobService: { onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args) },
+}));
+
 import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
 import Video from '../../../../src/db/models/Video';
 import Widget from '../../../../src/db/models/Widget';
@@ -558,5 +565,40 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
         expect.objectContaining({ video_id: nonUUID })
       );
     });
+  });
+});
+
+describe('TranscriptMemoryService - ingest job accounting hook (T1)', () => {
+  let service: TranscriptMemoryService;
+  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?];
+  const updateVideoStatus = (...args: StatusArgs) =>
+    (service as unknown as { updateVideoStatus(...a: StatusArgs): Promise<void> }).updateVideoStatus(...args);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    (Video.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+    (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'vid-1', youtubeId: 'yt-1' }));
+  });
+
+  it.each(['completed', 'failed'] as const)('reports %s to the ingest job service', async (status) => {
+    await updateVideoStatus('vid-1', status, 100, 'done', status === 'failed' ? 'boom' : undefined);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', status, status === 'failed' ? 'boom' : undefined);
+  });
+
+  it('does not report processing updates', async () => {
+    await updateVideoStatus('vid-1', 'processing', 90, 'memory_import');
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
+  it('a failing ingest hook never blocks the WebSocket broadcast', async () => {
+    mockOnVideoTerminal.mockImplementationOnce(() => Promise.reject(new Error('db down')));
+    const emitted: unknown[] = [];
+    service.on('statusUpdate', (payload: unknown) => emitted.push(payload));
+
+    await updateVideoStatus('vid-1', 'completed', 100, 'completed');
+
+    expect(emitted).toHaveLength(1);
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Ingest job accounting failed'));
   });
 });

@@ -53,6 +53,22 @@ export function tokensToUsd(tokens: number): number {
   return Math.round(tokens * USD_PER_1K_TOKENS) / 1000;
 }
 
+/**
+ * Exact inverse of tokensToUsd for the Transcription API (T1): integer USD micros
+ * -> whole native tokens, rounded UP so the wallet is never undercharged.
+ * ingest_jobs.price_usd_micros is the source of truth; tokens are derived from it
+ * at debit (and refund) time and never stored as the price. At the default
+ * 0.316 USD / 1k tokens, $0.10 (100_000 micros) = 317 tokens.
+ */
+export function usdMicrosToTokens(usdMicros: number): number {
+  if (usdMicros <= 0) {
+    return 0;
+  }
+  const microsPerToken = USD_PER_1K_TOKENS * 1000;
+  // The epsilon keeps an exact multiple (e.g. 316 micros) from rounding up on float noise.
+  return Math.ceil(usdMicros / microsPerToken - 1e-9);
+}
+
 /** Redis key for a key's period spend counter, e.g. v1:spend:<keyId>:202607 */
 function spendCounterKey(keyId: string, window: PeriodWindow): string {
   const start = window.start;
@@ -148,6 +164,61 @@ export async function checkQueryBudget(principal: ProgrammaticPrincipal): Promis
         allowed: false,
         reason: 'key_budget_exhausted',
         detail: `This key's token budget for the current period (${principal.tokenBudgetPeriod} tokens) is exhausted.`
+      };
+    }
+  }
+
+  return { allowed: true };
+}
+
+/**
+ * Exact budget check for a priced ingest job (T1). Second stage of a two-stage gate:
+ * the gateway pre-gate (v1ForwardAuthController -> checkQueryBudget) cannot know
+ * the price, so it only rejects accounts that are already blocked or empty; this
+ * runs in the service once the quote exists, and a denial becomes 402 with the
+ * quote in the problem body.
+ *
+ * Same layers as checkQueryBudget, but against the actual cost: the wallet must
+ * cover the whole job, and the per-key period budget must have room for it.
+ */
+export async function checkIngestBudget(
+  principal: ProgrammaticPrincipal,
+  usdMicros: number
+): Promise<BudgetCheckResult> {
+  const tokens = usdMicrosToTokens(usdMicros);
+  const user = await User.findByPk(principal.ownerUserId, {
+    attributes: ['id', 'tokenBalance', 'trialTokensRemaining', 'subscriptionStatus']
+  });
+
+  if (!user) {
+    return { allowed: false, reason: 'payment_required', detail: 'Key owner account not found.' };
+  }
+
+  if (user.subscriptionStatus === 'payment_required') {
+    return {
+      allowed: false,
+      reason: 'payment_required',
+      detail: 'Account is in payment_required state. Purchase tokens to continue.'
+    };
+  }
+
+  const available = user.tokenBalance + user.trialTokensRemaining;
+  if (available < tokens || available <= 0) {
+    return {
+      allowed: false,
+      reason: 'wallet_exhausted',
+      detail: `This job costs ${tokens} tokens but the wallet holds ${available}; ${tokens - available} more needed. Purchase tokens to continue.`
+    };
+  }
+
+  if (principal.tokenBudgetPeriod !== null) {
+    const window = programmaticApiKeyService.getPeriodWindow('current');
+    const consumed = await getPeriodConsumptionCached(principal.keyId, window);
+    if (consumed + tokens > principal.tokenBudgetPeriod) {
+      return {
+        allowed: false,
+        reason: 'key_budget_exhausted',
+        detail: `This job costs ${tokens} tokens; this key has ${Math.max(0, principal.tokenBudgetPeriod - consumed)} of its ${principal.tokenBudgetPeriod}-token period budget left.`
       };
     }
   }

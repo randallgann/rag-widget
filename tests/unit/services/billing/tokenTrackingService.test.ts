@@ -25,6 +25,7 @@ jest.mock('../../../../src/db/models/TokenTransaction', () => ({
   default: {
     findOne: jest.fn(),
     create: jest.fn(),
+    sum: jest.fn(),
   },
 }));
 
@@ -52,6 +53,13 @@ jest.mock('../../../../src/config/logger', () => ({
     warn: jest.fn(),
     error: jest.fn(),
   },
+}));
+
+// costGovernance (usdMicrosToTokens) is loaded for real; only its key-service
+// dependency is stubbed, since that would initialise more Sequelize models.
+jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService', () => ({
+  __esModule: true,
+  programmaticApiKeyService: {},
 }));
 
 // Now import the service after mocks are set up
@@ -903,6 +911,134 @@ describe('TokenTrackingService', () => {
         expect(TokenTransaction.create).toHaveBeenCalled();
         expect(mockTransaction.commit).toHaveBeenCalled();
       });
+    });
+  });
+});
+
+describe('TokenTrackingService ingest metering (T1)', () => {
+  let service: TokenTrackingService;
+  type Row = Record<string, unknown>;
+  type Query = { where: Row };
+  const tx = { LOCK: { UPDATE: 'UPDATE', SHARE: 'SHARE' } } as unknown as Parameters<TokenTrackingService['debitUsd']>[5];
+  const JOB = 'job-1';
+  const findByPk = User.findByPk as MockFn;
+  const ttFindOne = TokenTransaction.findOne as MockFn;
+  const ttCreate = TokenTransaction.create as MockFn;
+  const ttSum = TokenTransaction.sum as MockFn;
+
+  const walletUser = (tokenBalance: number, trialTokensRemaining: number, subscriptionStatus = 'active') => {
+    const user: Row & { update?: jest.Mock } = { id: 'u1', tokenBalance, trialTokensRemaining, subscriptionStatus };
+    user.update = jest.fn().mockImplementation((patch: unknown) => { Object.assign(user, patch); return Promise.resolve(user); });
+    findByPk.mockResolvedValue(user);
+    return user;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TokenTrackingService();
+    ttCreate.mockImplementation((row: unknown) => Promise.resolve({ id: 'tt-new', ...(row as Row) }));
+  });
+
+  describe('debitUsd', () => {
+    it('locks the user row on the CALLER transaction, spends trial first, records an ingest row', async () => {
+      const user = walletUser(1000, 200);
+      ttFindOne.mockResolvedValue(null);
+
+      // $0.10 = 317 tokens: 200 from trial, 117 paid
+      const result = await service.debitUsd('u1', 100_000, 'ingest:job-1', 'key-1', JOB, tx);
+
+      expect(findByPk).toHaveBeenCalledWith('u1', { transaction: tx, lock: 'UPDATE' });
+      expect(result).toMatchObject({ tokens: 317, trialTokensUsed: 200, paidTokensUsed: 117, alreadyDebited: false });
+      expect(user.update).toHaveBeenCalledWith({ trialTokensRemaining: 0, tokenBalance: 883 }, { transaction: tx });
+      expect(ttCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionType: 'ingest', tokens: -317, apiKeyId: 'key-1', ingestJobId: JOB, userId: 'u1' }),
+        { transaction: tx }
+      );
+      // never opens or commits its own transaction
+      expect(sequelize.transaction).not.toHaveBeenCalled();
+    });
+
+    it('throws InsufficientTokensError and changes nothing when the wallet is short', async () => {
+      const user = walletUser(100, 200);
+      ttFindOne.mockResolvedValue(null);
+
+      await expect(service.debitUsd('u1', 100_000, 'd', null, JOB, tx)).rejects.toMatchObject({
+        name: 'InsufficientTokensError',
+        required: 317,
+        available: 300,
+      });
+      expect(user.update).not.toHaveBeenCalled();
+      expect(ttCreate).not.toHaveBeenCalled();
+    });
+
+    it('throws for a payment_required owner', async () => {
+      walletUser(100_000, 0, 'payment_required');
+      ttFindOne.mockResolvedValue(null);
+      await expect(service.debitUsd('u1', 100_000, 'd', null, JOB, tx)).rejects.toMatchObject({ name: 'InsufficientTokensError' });
+    });
+
+    it('is idempotent per job: an existing ingest row is returned and nothing is deducted', async () => {
+      const user = walletUser(1000, 0);
+      ttFindOne.mockResolvedValue({ id: 'tt-old', tokens: -317 });
+
+      const result = await service.debitUsd('u1', 100_000, 'd', null, JOB, tx);
+
+      expect(ttFindOne).toHaveBeenCalledWith({ where: { ingestJobId: JOB, transactionType: 'ingest' }, transaction: tx });
+      expect(result).toEqual({ tokens: 317, trialTokensUsed: 0, paidTokensUsed: 0, alreadyDebited: true, tokenTransactionId: 'tt-old' });
+      expect(user.update).not.toHaveBeenCalled();
+      expect(ttCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('refundIngest', () => {
+    const debitRow = { id: 'tt-debit', tokens: -634, apiKeyId: 'key-1' };
+
+    it('credits the paid balance with a refund row tagged ingest-refund:<videoId>', async () => {
+      const user = walletUser(10, 0);
+      ttFindOne.mockImplementation((q: unknown) =>
+        Promise.resolve((q as Query).where.transactionType === 'ingest' ? debitRow : null));
+      ttSum.mockResolvedValue(0);
+
+      const result = await service.refundIngest('u1', 100_000, JOB, 'vid-1', tx);
+
+      expect(result).toEqual({ tokens: 317, tokenTransactionId: 'tt-new' });
+      expect(user.update).toHaveBeenCalledWith({ tokenBalance: 327 }, { transaction: tx });
+      expect(ttCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ transactionType: 'refund', tokens: 317, description: 'ingest-refund:vid-1', ingestJobId: JOB, apiKeyId: 'key-1' }),
+        { transaction: tx }
+      );
+    });
+
+    it('refunds a video exactly once', async () => {
+      const user = walletUser(10, 0);
+      ttFindOne.mockImplementation((q: unknown) =>
+        Promise.resolve((q as Query).where.transactionType === 'refund' ? { id: 'tt-refund' } : debitRow));
+
+      expect(await service.refundIngest('u1', 100_000, JOB, 'vid-1', tx)).toBeNull();
+      expect(ttFindOne).toHaveBeenCalledWith({
+        where: { ingestJobId: JOB, transactionType: 'refund', description: 'ingest-refund:vid-1' },
+        transaction: tx,
+      });
+      expect(user.update).not.toHaveBeenCalled();
+      expect(ttCreate).not.toHaveBeenCalled();
+    });
+
+    it('never refunds more than the job was debited (per-video round-up cap)', async () => {
+      walletUser(0, 0);
+      ttFindOne.mockImplementation((q: unknown) =>
+        Promise.resolve((q as Query).where.transactionType === 'ingest' ? debitRow : null));
+      ttSum.mockResolvedValue(500); // 634 debited, 500 already refunded -> at most 134 left
+
+      const result = await service.refundIngest('u1', 100_000, JOB, 'vid-2', tx);
+
+      expect(result?.tokens).toBe(134);
+    });
+
+    it('does nothing for a job that was never debited', async () => {
+      const user = walletUser(0, 0);
+      ttFindOne.mockResolvedValue(null);
+      expect(await service.refundIngest('u1', 100_000, JOB, 'vid-1', tx)).toBeNull();
+      expect(user.update).not.toHaveBeenCalled();
     });
   });
 });

@@ -1245,6 +1245,18 @@ export class TranscriptMemoryService extends EventEmitter {
 
       logger.debug(`Updated video ${databaseId} status: ${status} (${progress}%) - ${stage}`);
 
+      // Transcription API job accounting (T1). Never let it block the pipeline or the
+      // WebSocket broadcast below.
+      if (status === 'completed' || status === 'failed') {
+        try {
+          // Imported lazily so the pipeline module does not load the billing/ingest graph.
+          const { ingestJobService } = await import('../ingest/ingestJobService');
+          await ingestJobService.onVideoTerminal(databaseId, status, error);
+        } catch (ingestError: unknown) {
+          logger.error(`Ingest job accounting failed for video ${databaseId}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
+        }
+      }
+
       // Fetch the video to get the youtubeId for the WebSocket event
       // This ensures the frontend can match the update to tracked videos
       let youtubeId: string | undefined;

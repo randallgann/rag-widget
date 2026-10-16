@@ -1,0 +1,624 @@
+import crypto from 'crypto';
+import { UniqueConstraintError } from 'sequelize';
+import sequelize from '../../config/db';
+import { config } from '../../config/environment';
+import { logger } from '../../config/logger';
+import { getRedisClient } from '../../config/redis';
+import Channel from '../../db/models/Channel';
+import IngestJob, { IngestJobStatus, IngestRejection } from '../../db/models/IngestJob';
+import Video from '../../db/models/Video';
+import { problems, ProblemError } from '../../api/middlewares/problemDetails';
+import { ProgrammaticPrincipal } from '../../types/programmaticApi';
+import { InsufficientTokensError, tokenTrackingService } from '../billing/tokenTrackingService';
+import { checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
+import {
+  billableMinutes,
+  IngestQuality,
+  IngestQuoteLine,
+  loadPricingConfig,
+  MICROS_PER_USD,
+  priceIngest,
+} from '../pricing/pricingService';
+import { videoProcessorService } from '../processing/videoProcessor';
+import {
+  InvalidUrlReason,
+  parseYouTubeUrl,
+  RejectedVideo,
+  resolveChannel,
+  resolvePlaylist,
+  ResolveErrorCode,
+  ResolvedVideo,
+  resolveVideos,
+  UrlResolveError,
+} from '../youtube/urlResolver';
+
+/**
+ * Transcription API ingest jobs (T1-P2). No HTTP here: P3's controllers call this.
+ *
+ *   expandSources  URLs -> accepted videos + per-video / per-source rejections, capped
+ *   quote          expansion + price, cached in Redis for INGEST_QUOTE_TTL_SECONDS
+ *   accept         budget check, then ONE transaction: job + wallet debit + Video rows;
+ *                  after commit, each video goes through the existing pipeline
+ *                  (queueVideosForProcessing), and anything that fails to queue is refunded
+ *   onVideoTerminal  called by the pipeline's status sinks; recounts the job, refunds a
+ *                  failed video exactly once, settles completed / partial / failed
+ *
+ * Money is integer USD micros (ingest_jobs.price_usd_micros is the source of truth);
+ * wallet tokens are derived at debit time by usdMicrosToTokens.
+ *
+ * Collection naming is NOT done here: a collection is a channels row, and its Qdrant
+ * collection name comes only from the knowledge-context resolver.
+ */
+
+export interface IngestSourceInput {
+  url?: string;
+  urls?: string[];
+  channel_url?: string;
+  channel_urls?: string[];
+  max_videos_per_channel?: number;
+  quality?: IngestQuality;
+  language?: string;
+}
+
+export type JobRejectionReason = RejectedVideo['reason'] | 'job_video_cap' | 'job_minute_cap';
+
+export type RejectedSource =
+  | { videoId: string; reason: JobRejectionReason }
+  | { source: string; reason: InvalidUrlReason | ResolveErrorCode | 'too_many_channels' };
+
+export interface ExpandedSources {
+  videos: ResolvedVideo[];
+  rejected: RejectedSource[];
+}
+
+export interface IngestLimits {
+  maxVideoSeconds: number;
+  defaultVideosPerChannel: number;
+  maxVideosPerChannel: number;
+  maxChannelsPerJob: number;
+  maxVideosPerJob: number;
+  maxMinutesPerJob: number;
+  quoteTtlSeconds: number;
+}
+
+export interface IngestQuote {
+  quote_id: string | null;
+  videos_accepted: number;
+  videos_already_in_collection: number;
+  videos_rejected: number;
+  billed_minutes: number;
+  price_usd_micros: number;
+  price_usd: string;
+  lines: IngestQuoteLine[];
+  rejected: RejectedSource[];
+  expires_at: string | null;
+}
+
+/** What the quote cache holds: enough to accept without re-calling YouTube. */
+interface CachedQuote {
+  keyId: string;
+  userId: string;
+  channelId: string;
+  quality: IngestQuality;
+  language: string | null;
+  videos: ResolvedVideo[];
+  rejected: RejectedSource[];
+}
+
+export interface AcceptInput extends IngestSourceInput {
+  quote_id?: string;
+}
+
+const LIMIT_DEFAULTS: IngestLimits = {
+  maxVideoSeconds: 14400,
+  defaultVideosPerChannel: 25,
+  maxVideosPerChannel: 200,
+  maxChannelsPerJob: 10,
+  maxVideosPerJob: 500,
+  maxMinutesPerJob: 3000,
+  quoteTtlSeconds: 900,
+};
+
+const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
+  return Number.isInteger(n) && n > 0 ? n : fallback;
+}
+
+/** Job limits from env, falling back to the plan's defaults for unset or invalid values. */
+export function limits(env: NodeJS.ProcessEnv = process.env): IngestLimits {
+  return {
+    maxVideoSeconds: positiveInt(env.INGEST_MAX_VIDEO_SECONDS, LIMIT_DEFAULTS.maxVideoSeconds),
+    defaultVideosPerChannel: positiveInt(env.INGEST_DEFAULT_VIDEOS_PER_CHANNEL, LIMIT_DEFAULTS.defaultVideosPerChannel),
+    maxVideosPerChannel: positiveInt(env.INGEST_MAX_VIDEOS_PER_CHANNEL, LIMIT_DEFAULTS.maxVideosPerChannel),
+    maxChannelsPerJob: positiveInt(env.INGEST_MAX_CHANNELS_PER_JOB, LIMIT_DEFAULTS.maxChannelsPerJob),
+    maxVideosPerJob: positiveInt(env.INGEST_MAX_VIDEOS_PER_JOB, LIMIT_DEFAULTS.maxVideosPerJob),
+    maxMinutesPerJob: positiveInt(env.INGEST_MAX_MINUTES_PER_JOB, LIMIT_DEFAULTS.maxMinutesPerJob),
+    quoteTtlSeconds: positiveInt(env.INGEST_QUOTE_TTL_SECONDS, LIMIT_DEFAULTS.quoteTtlSeconds),
+  };
+}
+
+export function newQuoteId(): string {
+  const bytes = crypto.randomBytes(24);
+  let id = 'qt_';
+  for (let i = 0; i < 24; i++) id += BASE62[bytes[i] % 62];
+  return id;
+}
+
+function quoteCacheKey(keyId: string, quoteId: string): string {
+  return `v1:quote:${keyId}:${quoteId}`;
+}
+
+/** 1_250_000 -> "1.25", 100_000 -> "0.10", 1 -> "0.000001". Exact: no float division. */
+export function microsToUsdString(micros: number): string {
+  const whole = Math.floor(micros / MICROS_PER_USD);
+  const fraction = String(micros % MICROS_PER_USD).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
+  return `${whole}.${fraction}`;
+}
+
+function youtubeUnavailable(detail: string): ProblemError {
+  return new ProblemError({ status: 503, title: 'YouTube unavailable', detail, typeSlug: 'upstream-unavailable' });
+}
+
+function validateInput(input: IngestSourceInput, lim: IngestLimits): { sources: string[]; perChannel: number; quality: IngestQuality } {
+  const sources = [
+    input.url,
+    ...(Array.isArray(input.urls) ? input.urls : []),
+    input.channel_url,
+    ...(Array.isArray(input.channel_urls) ? input.channel_urls : []),
+  ]
+    .filter((s): s is string => typeof s === 'string')
+    .map(s => s.trim())
+    .filter(s => s.length > 0);
+  const unique = Array.from(new Set(sources));
+  if (unique.length === 0) {
+    throw problems.badRequest('At least one of url, urls, channel_url or channel_urls is required.', [
+      { field: 'url', message: 'no source given' },
+    ]);
+  }
+
+  const quality = input.quality ?? 'standard';
+  if (quality !== 'standard' && quality !== 'whisper') {
+    throw problems.badRequest(`quality must be 'standard' or 'whisper'.`, [{ field: 'quality', message: 'invalid value' }]);
+  }
+
+  const perChannel = input.max_videos_per_channel ?? lim.defaultVideosPerChannel;
+  if (!Number.isInteger(perChannel) || perChannel < 1 || perChannel > lim.maxVideosPerChannel) {
+    throw problems.badRequest(`max_videos_per_channel must be an integer from 1 to ${lim.maxVideosPerChannel}.`, [
+      { field: 'max_videos_per_channel', message: 'out of range' },
+    ]);
+  }
+
+  return { sources: unique, perChannel, quality };
+}
+
+class IngestJobService {
+  /**
+   * Turn the request's URLs into videos. Never throws on a bad URL (it becomes a rejected
+   * source); throws 400 on a malformed request and 503 when YouTube itself fails, since a
+   * partial expansion would under-quote.
+   */
+  async expandSources(input: IngestSourceInput, lim: IngestLimits = limits()): Promise<ExpandedSources> {
+    const { sources, perChannel } = validateInput(input, lim);
+    const apiKey = config.youtube.apiKey;
+    const rejected: RejectedSource[] = [];
+    const explicitIds: string[] = [];
+    const expansions: ResolvedVideo[][] = [];
+    const expansionRejections: RejectedVideo[] = [];
+    let expandable = 0;
+
+    try {
+      for (const source of sources) {
+        const parsed = parseYouTubeUrl(source);
+        if (parsed.kind === 'invalid') {
+          rejected.push({ source, reason: parsed.reason });
+          continue;
+        }
+        if (parsed.kind === 'video') {
+          explicitIds.push(parsed.videoId);
+          continue;
+        }
+        if (expandable >= lim.maxChannelsPerJob) {
+          rejected.push({ source, reason: 'too_many_channels' });
+          continue;
+        }
+        expandable++;
+        const opts = { apiKey, maxVideos: perChannel, maxDurationSeconds: lim.maxVideoSeconds };
+        try {
+          const result = parsed.kind === 'playlist'
+            ? await resolvePlaylist(parsed, opts)
+            : await resolveChannel(parsed, opts);
+          expansions.push(result.videos);
+          expansionRejections.push(...result.rejected);
+        } catch (error: unknown) {
+          if (error instanceof UrlResolveError && error.code !== 'youtube_unavailable') {
+            rejected.push({ source, reason: error.code });
+            continue;
+          }
+          throw error;
+        }
+      }
+
+      const explicit = explicitIds.length
+        ? await resolveVideos(explicitIds, { apiKey, maxDurationSeconds: lim.maxVideoSeconds })
+        : { videos: [], rejected: [] };
+
+      // Explicit videos first, then each channel/playlist in request order; first wins.
+      const seen = new Set<string>();
+      const ordered: ResolvedVideo[] = [];
+      for (const v of [...explicit.videos, ...expansions.flat()]) {
+        if (!seen.has(v.videoId)) {
+          seen.add(v.videoId);
+          ordered.push(v);
+        }
+      }
+
+      const rejectedIds = new Set<string>();
+      for (const r of [...explicit.rejected, ...expansionRejections]) {
+        if (!seen.has(r.videoId) && !rejectedIds.has(r.videoId)) {
+          rejectedIds.add(r.videoId);
+          rejected.push({ videoId: r.videoId, reason: r.reason });
+        }
+      }
+
+      // Job caps: video count, then billable minutes. Both drop from the end of the list.
+      const videos: ResolvedVideo[] = [];
+      let minutes = 0;
+      let minuteCapHit = false;
+      for (const v of ordered) {
+        if (videos.length >= lim.maxVideosPerJob) {
+          rejected.push({ videoId: v.videoId, reason: 'job_video_cap' });
+          continue;
+        }
+        const m = billableMinutes(v.durationSeconds);
+        if (minuteCapHit || minutes + m > lim.maxMinutesPerJob) {
+          minuteCapHit = true;
+          rejected.push({ videoId: v.videoId, reason: 'job_minute_cap' });
+          continue;
+        }
+        minutes += m;
+        videos.push(v);
+      }
+
+      return { videos, rejected };
+    } catch (error: unknown) {
+      if (error instanceof UrlResolveError) {
+        throw youtubeUnavailable(error.message);
+      }
+      throw error;
+    }
+  }
+
+  /** youtubeIds from `ids` that already exist in this channel (free in the quote, not re-created). */
+  private async existingInChannel(channelId: string, ids: string[]): Promise<Set<string>> {
+    if (ids.length === 0) return new Set();
+    const rows = await Video.findAll({
+      where: { channelId, youtubeId: ids },
+      attributes: ['youtubeId'],
+    });
+    return new Set(rows.map(r => r.youtubeId));
+  }
+
+  private price(videos: ResolvedVideo[], existing: Set<string>, quality: IngestQuality) {
+    return priceIngest(
+      videos.map(v => ({ youtubeId: v.videoId, durationSeconds: v.durationSeconds, alreadyInCollection: existing.has(v.videoId) })),
+      quality,
+      loadPricingConfig()
+    );
+  }
+
+  /**
+   * Price a request without charging anything. The expansion is cached in Redis so accept
+   * can skip YouTube; with Redis down the quote still comes back, with quote_id null.
+   */
+  async quote(principal: ProgrammaticPrincipal, channel: Channel, input: IngestSourceInput): Promise<IngestQuote> {
+    const lim = limits();
+    const { quality } = validateInput(input, lim);
+    const expanded = await this.expandSources(input, lim);
+    const existing = await this.existingInChannel(channel.id, expanded.videos.map(v => v.videoId));
+    const priced = this.price(expanded.videos, existing, quality);
+
+    const quoteId = await this.cacheQuote(principal.keyId, {
+      keyId: principal.keyId,
+      userId: principal.ownerUserId,
+      channelId: channel.id,
+      quality,
+      language: input.language ?? null,
+      videos: expanded.videos,
+      rejected: expanded.rejected,
+    }, lim.quoteTtlSeconds);
+
+    return {
+      quote_id: quoteId,
+      videos_accepted: priced.lines.filter(l => !l.free).length,
+      videos_already_in_collection: priced.lines.filter(l => l.free).length,
+      videos_rejected: expanded.rejected.length,
+      billed_minutes: priced.billedMinutes,
+      price_usd_micros: priced.priceUsdMicros,
+      price_usd: microsToUsdString(priced.priceUsdMicros),
+      lines: priced.lines,
+      rejected: expanded.rejected,
+      expires_at: quoteId ? new Date(Date.now() + lim.quoteTtlSeconds * 1000).toISOString() : null,
+    };
+  }
+
+  private async cacheQuote(keyId: string, entry: CachedQuote, ttlSeconds: number): Promise<string | null> {
+    const redis = getRedisClient();
+    if (!redis) return null;
+    const quoteId = newQuoteId();
+    try {
+      await redis.set(quoteCacheKey(keyId, quoteId), JSON.stringify(entry), 'EX', ttlSeconds);
+      return quoteId;
+    } catch (error: unknown) {
+      logger.warn(`ingest quote cache unavailable; returning quote_id null: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  private async readQuote(principal: ProgrammaticPrincipal, channel: Channel, quoteId: string): Promise<CachedQuote | null> {
+    const redis = getRedisClient();
+    if (!redis) return null;
+    try {
+      const raw = await redis.get(quoteCacheKey(principal.keyId, quoteId));
+      if (!raw) return null;
+      const entry = JSON.parse(raw) as CachedQuote;
+      // The key in the cache key already scopes it to this API key; also pin the
+      // collection and the owner so a quote cannot be replayed against another target.
+      if (entry.keyId !== principal.keyId || entry.channelId !== channel.id || entry.userId !== principal.ownerUserId) {
+        return null;
+      }
+      return entry;
+    } catch (error: unknown) {
+      logger.warn(`ingest quote cache read failed; re-expanding: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  /**
+   * Charge for and start an ingest job. Order matters:
+   *   1. same idempotencyKey -> the existing job, unchanged
+   *   2. expansion from the quote cache, or a fresh expansion + price
+   *   3. checkIngestBudget -> 402 with the quote (nothing persisted)
+   *   4. ONE transaction: IngestJob + debitUsd + Video rows
+   *   5. after commit: queue each video; any that fail to queue are failed + refunded
+   */
+  async accept(
+    principal: ProgrammaticPrincipal,
+    channel: Channel,
+    input: AcceptInput,
+    idempotencyKey?: string
+  ): Promise<IngestJob> {
+    if (channel.userId !== principal.ownerUserId) {
+      throw problems.forbidden('This API key cannot ingest into that collection.');
+    }
+
+    if (idempotencyKey) {
+      const prior = await IngestJob.findOne({ where: { userId: principal.ownerUserId, idempotencyKey } });
+      if (prior) return prior;
+    }
+
+    const lim = limits();
+    let expansion: CachedQuote | null = input.quote_id ? await this.readQuote(principal, channel, input.quote_id) : null;
+    if (!expansion) {
+      const hasSources = Boolean(input.url || input.urls?.length || input.channel_url || input.channel_urls?.length);
+      if (input.quote_id && !hasSources) {
+        throw problems.badRequest('quote_id is unknown or has expired; resend the sources to re-quote.', [
+          { field: 'quote_id', message: 'unknown or expired' },
+        ]);
+      }
+      const { quality } = validateInput(input, lim);
+      const expanded = await this.expandSources(input, lim);
+      expansion = {
+        keyId: principal.keyId,
+        userId: principal.ownerUserId,
+        channelId: channel.id,
+        quality,
+        language: input.language ?? null,
+        videos: expanded.videos,
+        rejected: expanded.rejected,
+      };
+    }
+
+    // Re-check what is already in the collection now, not at quote time: the price can
+    // only go down, and a duplicate would violate videos_channel_youtube_unique.
+    const existing = await this.existingInChannel(channel.id, expansion.videos.map(v => v.videoId));
+    const priced = this.price(expansion.videos, existing, expansion.quality);
+    const newVideos = expansion.videos.filter(v => !existing.has(v.videoId));
+    const quoteBody = {
+      quote_id: input.quote_id ?? null,
+      price_usd: microsToUsdString(priced.priceUsdMicros),
+      price_usd_micros: priced.priceUsdMicros,
+      billed_minutes: priced.billedMinutes,
+    };
+
+    if (newVideos.length > 0) {
+      const budget = await checkIngestBudget(principal, priced.priceUsdMicros);
+      if (!budget.allowed) {
+        throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.', quoteBody);
+      }
+    }
+
+    const transaction = await sequelize.transaction();
+    let job: IngestJob;
+    let tokensDebited = 0;
+    let createdVideoIds: string[] = [];
+    try {
+      job = await IngestJob.create({
+        userId: principal.ownerUserId,
+        channelId: channel.id,
+        // Nothing new to process: settle immediately (all rejected -> failed,
+        // all already in the collection -> completed).
+        status: newVideos.length > 0 ? 'queued' : expansion.videos.length > 0 ? 'completed' : 'failed',
+        quality: expansion.quality,
+        language: expansion.language,
+        videosRequested: expansion.videos.length + expansion.rejected.length,
+        videosAccepted: newVideos.length,
+        videosRejected: expansion.rejected.length,
+        billedMinutes: priced.billedMinutes,
+        priceUsdMicros: priced.priceUsdMicros,
+        apiKeyId: principal.keyId,
+        quoteId: input.quote_id ?? null,
+        idempotencyKey: idempotencyKey ?? null,
+        // RejectedSource is a superset of the model's {videoId, reason}: source-level
+        // rejections carry {source, reason}. The column is JSONB, so both shapes store.
+        rejected: expansion.rejected as unknown as IngestRejection[],
+        error: newVideos.length > 0 ? null : expansion.videos.length > 0 ? null : 'No acceptable videos in the request.',
+        completedAt: newVideos.length > 0 ? null : new Date(),
+      }, { transaction });
+
+      if (newVideos.length > 0) {
+        const debit = await tokenTrackingService.debitUsd(
+          principal.ownerUserId,
+          priced.priceUsdMicros,
+          `ingest:${job.id} (${priced.billedMinutes} min, ${expansion.quality})`,
+          principal.keyId,
+          job.id,
+          transaction
+        );
+        tokensDebited = debit.alreadyDebited ? 0 : debit.tokens;
+
+        const rows = await Video.bulkCreate(newVideos.map(v => ({
+          youtubeId: v.videoId,
+          title: v.title,
+          channelId: channel.id,
+          status: 'active' as const,
+          processingStatus: 'pending' as const,
+          selectedForProcessing: true,
+          processingProgress: 0,
+          duration: `PT${v.durationSeconds}S`,
+          durationSeconds: v.durationSeconds,
+          publishedAt: v.publishedAt ? new Date(v.publishedAt) : undefined,
+          ingestJobId: job.id,
+          sourceYoutubeChannelId: v.sourceChannelId,
+          sourceYoutubeChannelTitle: v.sourceChannelTitle,
+          language: expansion!.language,
+        })), { transaction, returning: true });
+        createdVideoIds = rows.map(r => r.id);
+      }
+
+      await transaction.commit();
+    } catch (error: unknown) {
+      await transaction.rollback();
+      if (error instanceof InsufficientTokensError) {
+        throw problems.paymentRequired(error.message, quoteBody);
+      }
+      if (error instanceof UniqueConstraintError && idempotencyKey) {
+        // Lost a race on the same idempotency key: the partial UNIQUE index from 015
+        // stopped the duplicate; return the winner's job.
+        const winner = await IngestJob.findOne({ where: { userId: principal.ownerUserId, idempotencyKey } });
+        if (winner) return winner;
+      }
+      throw error;
+    }
+
+    if (tokensDebited > 0) {
+      await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
+      await recordSpendInRedis(principal.keyId, tokensDebited);
+    }
+
+    if (createdVideoIds.length > 0) {
+      await IngestJob.update({ status: 'processing' }, { where: { id: job.id, status: 'queued' } });
+      for (const videoId of createdVideoIds) {
+        let queued = 0;
+        let reason = 'not published';
+        try {
+          queued = await videoProcessorService.queueVideosForProcessing([videoId]);
+        } catch (error: unknown) {
+          reason = error instanceof Error ? error.message : String(error);
+        }
+        if (queued === 0) {
+          logger.error(`ingest job ${job.id}: failed to queue video ${videoId}: ${reason}`);
+          // The job is already committed and charged: never throw out of here, or the
+          // caller would see an error for a job that exists. Refund failures are logged.
+          try {
+            await Video.update(
+              { processingStatus: 'failed', processingError: `Failed to queue for processing: ${reason}` },
+              { where: { id: videoId } }
+            );
+            await this.onVideoTerminal(videoId, 'failed', `Failed to queue for processing: ${reason}`);
+          } catch (refundError: unknown) {
+            logger.error(
+              `ingest job ${job.id}: could not fail/refund unqueued video ${videoId}: ` +
+              `${refundError instanceof Error ? refundError.message : refundError}`
+            );
+          }
+        }
+      }
+    }
+
+    return (await IngestJob.findByPk(job.id)) || job;
+  }
+
+  /**
+   * Status-sink hook: a video reached completed or failed. No-op for videos that are not
+   * part of an ingest job. Under the job row lock it (1) refunds a failed video exactly
+   * once and (2) RECOUNTS completed/failed from the Video rows rather than incrementing,
+   * because the pipeline can report the same video terminal more than once (the
+   * transcriptor's completion, then the memory import's). Recounting makes repeats
+   * harmless and lets a later failure correct an earlier completion.
+   */
+  async onVideoTerminal(videoId: string, status: 'completed' | 'failed', error?: string): Promise<void> {
+    const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId', 'durationSeconds'] });
+    if (!video || !video.ingestJobId) return;
+
+    const transaction = await sequelize.transaction();
+    let refunded = false;
+    let ownerUserId: string | null = null;
+    try {
+      const job = await IngestJob.findByPk(video.ingestJobId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!job) {
+        await transaction.commit();
+        return;
+      }
+      ownerUserId = job.userId;
+
+      if (status === 'failed') {
+        // The job's own rate (price / billed minutes), not today's env price list.
+        const price = Number(job.priceUsdMicros);
+        const rate = job.billedMinutes > 0 ? Math.round(price / job.billedMinutes) : 0;
+        const lineMicros = billableMinutes(video.durationSeconds) * rate;
+        if (lineMicros > 0) {
+          const refund = await tokenTrackingService.refundIngest(job.userId, lineMicros, job.id, video.id, transaction);
+          if (refund) {
+            refunded = true;
+            job.creditedUsdMicros = Number(job.creditedUsdMicros) + lineMicros;
+          }
+        }
+      }
+
+      const [completed, failed] = await Promise.all([
+        Video.count({ where: { ingestJobId: job.id, processingStatus: 'completed' }, transaction }),
+        Video.count({ where: { ingestJobId: job.id, processingStatus: 'failed' }, transaction }),
+      ]);
+      job.videosCompleted = completed;
+      job.videosFailed = failed;
+      if (job.videosAccepted > 0 && completed + failed >= job.videosAccepted) {
+        const settled: IngestJobStatus = failed === 0 ? 'completed' : completed === 0 ? 'failed' : 'partial';
+        job.status = settled;
+        job.completedAt = job.completedAt || new Date();
+      }
+      if (status === 'failed' && error && !job.error) {
+        job.error = error.slice(0, 2000);
+      }
+      await job.save({ transaction });
+      await transaction.commit();
+    } catch (err: unknown) {
+      await transaction.rollback();
+      throw err;
+    }
+
+    if (refunded && ownerUserId) {
+      await tokenTrackingService.broadcastBalanceUpdate(ownerUserId);
+    }
+  }
+
+  /** A job, only if it belongs to the principal's owner (P3's GET /v1/jobs/{id}). */
+  async getJob(principal: ProgrammaticPrincipal, jobId: string): Promise<IngestJob | null> {
+    const job = await IngestJob.findByPk(jobId);
+    if (!job || job.userId !== principal.ownerUserId) return null;
+    return job;
+  }
+}
+
+export const ingestJobService = new IngestJobService();

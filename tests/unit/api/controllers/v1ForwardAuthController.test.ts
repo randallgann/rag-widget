@@ -1,0 +1,124 @@
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import type { Request, Response } from 'express';
+
+const mockVerifyKey = jest.fn();
+const mockRequireScope = jest.fn();
+const mockCheckQueryBudget = jest.fn();
+const mockConsumeRateLimit = jest.fn();
+
+jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService', () => ({
+  __esModule: true,
+  programmaticApiKeyService: { verifyKey: (...args: unknown[]) => mockVerifyKey(...args) },
+}));
+jest.mock('../../../../src/services/programmaticApiKey/authorization', () => ({
+  __esModule: true,
+  requireScope: (...args: unknown[]) => mockRequireScope(...args),
+}));
+jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
+  __esModule: true,
+  checkQueryBudget: (...args: unknown[]) => mockCheckQueryBudget(...args),
+}));
+jest.mock('../../../../src/services/programmaticApiKey/rateLimit', () => ({
+  __esModule: true,
+  consumeRateLimit: (...args: unknown[]) => mockConsumeRateLimit(...args),
+  rateLimitExceededDetail: () => 'over rate',
+}));
+jest.mock('../../../../src/api/middlewares/v1GatewayTrust', () => ({
+  __esModule: true,
+  verifyGatewaySecret: () => true,
+  PRINCIPAL_HEADERS: {
+    keyId: 'X-LLM-Key-Id', publicKeyId: 'X-LLM-Public-Key-Id', owner: 'X-LLM-Owner', scopes: 'X-LLM-Scopes',
+    channels: 'X-LLM-Channels', rateLimit: 'X-LLM-Rate-Limit', budget: 'X-LLM-Budget',
+  },
+  ALL_CHANNELS_MARKER: '*',
+}));
+
+import {
+  authenticateGatewayRequest,
+  isSpendingRoute,
+  requiredScopeFor,
+} from '../../../../src/api/controllers/v1/v1ForwardAuthController';
+
+describe('requiredScopeFor', () => {
+  it.each([
+    ['POST', '/v1/query', 'query'],
+    ['POST', '/v1/chat', 'query'],
+    ['POST', '/v1/collections/col-1/query', 'query'],
+    ['POST', '/v1/quote', 'read'],
+    ['POST', '/v1/collections', 'write'],
+    ['POST', '/v1/collections/col-1/sources', 'write'],
+    ['POST', '/v1/transcribe', 'write'],
+    ['POST', '/v1/channels', 'write'],
+    ['DELETE', '/v1/collections/col-1', 'write'],
+    ['GET', '/v1/jobs/job-1', 'read'],
+    ['GET', '/v1/collections', 'read'],
+    // a nested path must not be mistaken for a collection query
+    ['POST', '/v1/collections/col-1/query/extra', 'write'],
+  ])('%s %s -> %s', (method, path, scope) => {
+    expect(requiredScopeFor(method, path)).toBe(scope);
+  });
+});
+
+describe('isSpendingRoute', () => {
+  it.each([
+    ['POST', '/v1/query', true],
+    ['POST', '/v1/chat', true],
+    ['POST', '/v1/channels', true],
+    ['POST', '/v1/channels/ch-1/sources', true],
+    ['POST', '/v1/collections', true],
+    ['POST', '/v1/collections/col-1/sources', true],
+    ['POST', '/v1/transcribe', true],
+    ['POST', '/v1/collections/col-1/query', true],
+    // free: a quote and a job status read
+    ['POST', '/v1/quote', false],
+    ['GET', '/v1/jobs/job-1', false],
+    ['GET', '/v1/collections/col-1/sources', false],
+    ['POST', '/v1/collections/col-1/sources/extra', false],
+  ])('%s %s -> %s', (method, path, spending) => {
+    expect(isSpendingRoute(method, path)).toBe(spending);
+  });
+});
+
+describe('authenticateGatewayRequest pre-gate on the new routes', () => {
+  const principal = {
+    keyId: 'k', publicKeyId: 'p', ownerUserId: 'u', scopes: ['write', 'read', 'query'], allChannels: true,
+    allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  };
+
+  const run = async (method: string, uri: string) => {
+    const headers: Record<string, string> = { 'X-API-Key': 'llm_live_x_y', 'X-Forwarded-Method': method, 'X-Forwarded-Uri': uri };
+    const req = { header: (name: string) => headers[name] } as unknown as Request;
+    const res = { setHeader: jest.fn(), set: jest.fn(), status: jest.fn(), end: jest.fn() };
+    res.status.mockReturnValue(res);
+    const next = jest.fn();
+    await authenticateGatewayRequest(req, res as unknown as Response, next);
+    return { res, next };
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockVerifyKey.mockImplementation(() => Promise.resolve({ principal }));
+    mockConsumeRateLimit.mockImplementation(() => Promise.resolve({ allowed: true, remaining: 59 }));
+    mockCheckQueryBudget.mockImplementation(() => Promise.resolve({ allowed: true }));
+  });
+
+  it('runs the coarse budget pre-gate on POST /v1/transcribe', async () => {
+    const { res } = await run('POST', '/v1/transcribe');
+    expect(mockRequireScope).toHaveBeenCalledWith(principal, 'write');
+    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal);
+    expect(res.status).toHaveBeenCalledWith(204);
+  });
+
+  it('does not budget-check POST /v1/quote, and asks only for read scope', async () => {
+    await run('POST', '/v1/quote?x=1');
+    expect(mockRequireScope).toHaveBeenCalledWith(principal, 'read');
+    expect(mockCheckQueryBudget).not.toHaveBeenCalled();
+  });
+
+  it('answers 402 at the edge for a collection query when the wallet is empty', async () => {
+    mockCheckQueryBudget.mockImplementation(() => Promise.resolve({ allowed: false, reason: 'wallet_exhausted', detail: 'empty' }));
+    const { next, res } = await run('POST', '/v1/collections/col-1/query/');
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
+    expect(res.status).not.toHaveBeenCalled();
+  });
+});

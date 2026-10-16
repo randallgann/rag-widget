@@ -21,6 +21,8 @@ export class ProblemError extends Error {
   public typeSlug: string;
   public errors?: ProblemFieldError[];
   public retryAfterSeconds?: number;
+  /** RFC 9457 extension members, rendered alongside the standard fields. */
+  public extensions?: Record<string, unknown>;
 
   constructor(options: {
     status: number;
@@ -29,6 +31,7 @@ export class ProblemError extends Error {
     typeSlug?: string;
     errors?: ProblemFieldError[];
     retryAfterSeconds?: number;
+    extensions?: Record<string, unknown>;
   }) {
     super(options.detail || options.title);
     this.name = 'ProblemError';
@@ -38,6 +41,7 @@ export class ProblemError extends Error {
     this.typeSlug = options.typeSlug || 'about:blank';
     this.errors = options.errors;
     this.retryAfterSeconds = options.retryAfterSeconds;
+    this.extensions = options.extensions;
   }
 }
 
@@ -46,8 +50,8 @@ export const problems = {
     new ProblemError({ status: 400, title: 'Validation failed', detail, typeSlug: 'validation', errors }),
   unauthorized: (detail: string) =>
     new ProblemError({ status: 401, title: 'Unauthorized', detail, typeSlug: 'unauthorized' }),
-  paymentRequired: (detail: string) =>
-    new ProblemError({ status: 402, title: 'Spend cap exceeded', detail, typeSlug: 'spend-cap-exceeded' }),
+  paymentRequired: (detail: string, extensions?: Record<string, unknown>) =>
+    new ProblemError({ status: 402, title: 'Spend cap exceeded', detail, typeSlug: 'spend-cap-exceeded', extensions }),
   forbidden: (detail: string) =>
     new ProblemError({ status: 403, title: 'Forbidden', detail, typeSlug: 'forbidden' }),
   notFound: (detail: string) =>
@@ -89,6 +93,8 @@ export const sendProblem = (res: Response, problem: ProblemError): void => {
   res.status(problem.status)
     .type('application/problem+json')
     .json({
+      // Extensions first so they can never overwrite a standard member.
+      ...(problem.extensions || {}),
       type: problemTypeUri(problem.typeSlug),
       title: problem.title,
       status: problem.status,

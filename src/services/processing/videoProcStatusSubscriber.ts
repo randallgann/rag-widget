@@ -438,6 +438,18 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       
       await video.update(updateData);
 
+      // Transcription API job accounting (T1). Never let it block the pipeline or the
+      // WebSocket broadcast below.
+      if (processingStatus === 'completed' || processingStatus === 'failed') {
+        try {
+          // Imported lazily so the pipeline module does not load the billing/ingest graph.
+          const { ingestJobService } = await import('../ingest/ingestJobService');
+          await ingestJobService.onVideoTerminal(video.id, processingStatus, error);
+        } catch (ingestError: unknown) {
+          logger.error(`Ingest job accounting failed for video ${video.id}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
+        }
+      }
+
       // Resolve owning userId from video.channelId -> Channel.userId for per-user WS delivery
       let ownerUserId: string | null = null;
       if (video.channelId) {

@@ -8,6 +8,7 @@ jest.mock('../../../../src/config/logger', () => ({
 import {
   parseYouTubeUrl,
   resolveChannel,
+  resolvePlaylist,
   resolveVideos,
   UrlResolveError,
   FetchFn,
@@ -120,6 +121,8 @@ function fakeApi(opts: {
   uploads: string[];
   details: FakeVideo[];
   pageSize?: number;
+  /** HTTP status every /playlistItems request answers with instead of a page. */
+  playlistStatus?: number;
   /** Per /videos request (0-based): an HTTP status, 'throw' (network error) or 'badJson'. */
   detailsFailure?: (batchIndex: number) => number | 'throw' | 'badJson' | undefined;
 }): FakeApi {
@@ -136,6 +139,9 @@ function fakeApi(opts: {
       return ok({ items, pageInfo: { totalResults: items.length, resultsPerPage: 1 } });
     }
     if (url.pathname.endsWith('/playlistItems')) {
+      if (opts.playlistStatus) {
+        return { ok: false, status: opts.playlistStatus, statusText: 'Error', json: async () => ({}), text: async () => '' };
+      }
       const start = Number(url.searchParams.get('pageToken') || 0);
       const size = Math.min(Number(url.searchParams.get('maxResults')), pageSize);
       const slice = opts.uploads.slice(start, start + size);
@@ -341,5 +347,52 @@ describe('resolveVideos', () => {
     const api = fakeApi({ uploads: [], details: [{ id: 'ddddddddddd', duration: 'PT10H' }] });
     const result = await resolveVideos(['ddddddddddd'], { apiKey: 'k', fetch: api.fetch });
     expect(result.videos.map(v => v.durationSeconds)).toEqual([36000]);
+  });
+});
+
+describe('resolvePlaylist', () => {
+  const PL = 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf';
+
+  it('pages the given playlist to maxVideos and applies the per-video filter', async () => {
+    const items = ids(80, 'p');
+    const api = fakeApi({
+      uploads: items,
+      details: items.map((id, i) => ({ id, privacy: i === 0 ? 'private' as const : 'public' as const })),
+    });
+
+    const result = await resolvePlaylist({ kind: 'playlist', playlistId: PL }, { apiKey: 'k', maxVideos: 60, fetch: api.fetch });
+
+    const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
+    expect(pages.every(u => u.searchParams.get('playlistId') === PL)).toBe(true);
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '10']);
+    expect(result.videos.map(v => v.videoId)).toEqual(items.slice(1, 60));
+    expect(result.rejected).toEqual([{ videoId: items[0], reason: 'private' }]);
+    // Each video keeps its own channel as source (a playlist can mix channels).
+    expect(result.videos[0].sourceChannelId).toBe(CHAN);
+    expect(api.calls.some(u => u.pathname.endsWith('/channels'))).toBe(false);
+  });
+
+  it('throws playlist_not_found when YouTube answers 404 for the playlist', async () => {
+    const api = fakeApi({ uploads: [], details: [], playlistStatus: 404 });
+    await expect(resolvePlaylist({ kind: 'playlist', playlistId: PL }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'playlist_not_found' });
+  });
+
+  it('throws youtube_unavailable when the playlist listing fails otherwise', async () => {
+    const api = fakeApi({ uploads: [], details: [], playlistStatus: 500 });
+    await expect(resolvePlaylist({ kind: 'playlist', playlistId: PL }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'youtube_unavailable' });
+  });
+
+  it('refuses anything that is not a playlist', async () => {
+    const api = fakeApi({ uploads: [], details: [] });
+    await expect(resolvePlaylist({ kind: 'video', videoId: VID }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'unsupported_kind' });
+  });
+
+  it('a channel whose uploads list 404s resolves to no videos, not an error', async () => {
+    const api = fakeApi({ uploads: [], details: [], playlistStatus: 404 });
+    const result = await resolveChannel({ kind: 'channel', channelId: CHAN }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch });
+    expect(result).toEqual({ channelId: CHAN, channelTitle: 'Fake Channel', videos: [], rejected: [] });
   });
 });

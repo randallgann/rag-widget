@@ -5,6 +5,7 @@ import TokenTransaction from '../../db/models/TokenTransaction';
 import ChatMessage from '../../db/models/ChatMessage';
 import ModelPricing from '../../db/models/ModelPricing';
 import { logger } from '../../config/logger';
+import { usdMicrosToTokens } from '../programmaticApiKey/costGovernance';
 import {
   ActualTokenUsage,
   ReconciliationResult,
@@ -44,6 +45,21 @@ export class InsufficientTokensError extends Error {
     this.trialTokens = details.trialTokens;
     this.paidTokens = details.paidTokens;
   }
+}
+
+export interface IngestDebitResult {
+  /** Wallet tokens deducted (derived from usdMicros, rounded up). */
+  tokens: number;
+  trialTokensUsed: number;
+  paidTokensUsed: number;
+  /** True when this job was already debited; nothing was deducted this time. */
+  alreadyDebited: boolean;
+  tokenTransactionId: string;
+}
+
+export interface IngestRefundResult {
+  tokens: number;
+  tokenTransactionId: string;
 }
 
 export class TokenTrackingService {
@@ -350,6 +366,137 @@ export class TokenTrackingService {
     }
   }
   
+  /**
+   * Debit a Transcription API ingest job (T1) on the CALLER's transaction, so the job
+   * row, the debit and the Video rows commit or roll back together. Locks the user row
+   * (SELECT ... FOR UPDATE), converts USD micros to tokens (rounded up), and spends
+   * trial tokens first, then paid — the same order as consumeTokensWithMultiplier.
+   *
+   * Idempotent per job: if an 'ingest' transaction for ingestJobId already exists it is
+   * returned and nothing is deducted. Throws InsufficientTokensError (the caller rolls
+   * back and answers 402). Does not broadcast; call broadcastBalanceUpdate after commit.
+   */
+  async debitUsd(
+    userId: string,
+    usdMicros: number,
+    description: string,
+    apiKeyId: string | null,
+    ingestJobId: string,
+    transaction: Transaction
+  ): Promise<IngestDebitResult> {
+    const tokens = usdMicrosToTokens(usdMicros);
+    const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!user) {
+      throw new Error(`User ${userId} not found`);
+    }
+
+    const existing = await TokenTransaction.findOne({
+      where: { ingestJobId, transactionType: 'ingest' },
+      transaction
+    });
+    if (existing) {
+      return {
+        tokens: -existing.tokens,
+        trialTokensUsed: 0,
+        paidTokensUsed: 0,
+        alreadyDebited: true,
+        tokenTransactionId: existing.id
+      };
+    }
+
+    const available = user.trialTokensRemaining + user.tokenBalance;
+    if (user.subscriptionStatus === 'payment_required' || available < tokens) {
+      throw new InsufficientTokensError(
+        user.subscriptionStatus === 'payment_required'
+          ? 'Payment required: please purchase tokens to continue'
+          : `Insufficient tokens: ingest needs ${tokens}, wallet holds ${available}`,
+        { required: tokens, available, trialTokens: user.trialTokensRemaining, paidTokens: user.tokenBalance }
+      );
+    }
+
+    const trialTokensUsed = Math.min(tokens, user.trialTokensRemaining);
+    const paidTokensUsed = tokens - trialTokensUsed;
+
+    await user.update({
+      trialTokensRemaining: user.trialTokensRemaining - trialTokensUsed,
+      tokenBalance: user.tokenBalance - paidTokensUsed
+    }, { transaction });
+
+    const record = await TokenTransaction.create({
+      userId,
+      transactionType: 'ingest',
+      tokens: -tokens,
+      description,
+      apiKeyId: apiKeyId || null,
+      ingestJobId
+    }, { transaction });
+
+    logger.info(
+      `Debited ingest job ${ingestJobId}: ${usdMicros} USD micros = ${tokens} tokens for user ${userId} ` +
+      `(trial ${trialTokensUsed}, paid ${paidTokensUsed})`
+    );
+
+    return { tokens, trialTokensUsed, paidTokensUsed, alreadyDebited: false, tokenTransactionId: record.id };
+  }
+
+  /**
+   * Refund one failed video of an ingest job, on the caller's transaction. Exactly once
+   * per (job, video): a second call finds the 'ingest-refund:<videoId>' row and returns
+   * null. The tokens use the same conversion as the debit, capped so a job's refunds can
+   * never exceed what the job was debited (per-video round-up could otherwise overshoot).
+   * Credits the paid balance, like refundTokens.
+   */
+  async refundIngest(
+    userId: string,
+    usdMicros: number,
+    ingestJobId: string,
+    videoId: string,
+    transaction: Transaction
+  ): Promise<IngestRefundResult | null> {
+    const description = `ingest-refund:${videoId}`;
+    const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!user) {
+      throw new Error(`User ${userId} not found`);
+    }
+
+    const already = await TokenTransaction.findOne({
+      where: { ingestJobId, transactionType: 'refund', description },
+      transaction
+    });
+    if (already) {
+      return null;
+    }
+
+    const debit = await TokenTransaction.findOne({
+      where: { ingestJobId, transactionType: 'ingest' },
+      transaction
+    });
+    if (!debit) {
+      return null;
+    }
+    const refundedSoFar = Number(await TokenTransaction.sum('tokens', {
+      where: { ingestJobId, transactionType: 'refund' },
+      transaction
+    })) || 0;
+    const tokens = Math.min(usdMicrosToTokens(usdMicros), Math.max(0, -debit.tokens - refundedSoFar));
+    if (tokens <= 0) {
+      return null;
+    }
+
+    await user.update({ tokenBalance: user.tokenBalance + tokens }, { transaction });
+    const record = await TokenTransaction.create({
+      userId,
+      transactionType: 'refund',
+      tokens,
+      description,
+      apiKeyId: debit.apiKeyId,
+      ingestJobId
+    }, { transaction });
+
+    logger.info(`Refunded ${tokens} tokens to user ${userId} for failed video ${videoId} of ingest job ${ingestJobId}`);
+    return { tokens, tokenTransactionId: record.id };
+  }
+
   /**
    * Get current token balance for a user
    */
@@ -733,7 +880,7 @@ export class TokenTrackingService {
   /**
    * Broadcast balance update via WebSocket (placeholder for now)
    */
-  private async broadcastBalanceUpdate(userId: string): Promise<void> {
+  async broadcastBalanceUpdate(userId: string): Promise<void> {
     try {
       const balance = await this.getTokenBalance(userId);
       if (!balance) return;

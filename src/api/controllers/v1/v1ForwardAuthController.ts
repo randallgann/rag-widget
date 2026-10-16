@@ -34,10 +34,18 @@ import { ProgrammaticApiKeyScope } from '../../../db/models/ProgrammaticApiKey';
  */
 
 /** Coarse action scope demanded at the edge (B4 enforcement split). */
-function requiredScopeFor(method: string, path: string): ProgrammaticApiKeyScope {
-  // /query and /chat are both generative READ operations (scope: query), not writes.
-  if (method === 'POST' && (path === '/v1/query' || path === '/v1/chat')) {
+export function requiredScopeFor(method: string, path: string): ProgrammaticApiKeyScope {
+  // /query, /chat and a collection query are generative READ operations (scope: query), not writes.
+  if (method === 'POST' && (
+    path === '/v1/query' ||
+    path === '/v1/chat' ||
+    /^\/v1\/collections\/[^/]+\/query$/.test(path)
+  )) {
     return 'query';
+  }
+  // A price quote changes nothing and costs nothing (T1).
+  if (method === 'POST' && path === '/v1/quote') {
+    return 'read';
   }
   if (method === 'POST' || method === 'PUT' || method === 'PATCH' || method === 'DELETE') {
     return 'write';
@@ -45,13 +53,25 @@ function requiredScopeFor(method: string, path: string): ProgrammaticApiKeyScope
   return 'read';
 }
 
-/** The routes that spend tokens — mirror of where v1SpendPreGate is mounted. */
-function isSpendingRoute(method: string, path: string): boolean {
+/**
+ * The routes that spend tokens — mirror of where v1SpendPreGate is mounted.
+ *
+ * Transcription API routes (T1) use a TWO-STAGE gate. Here, at the edge, the price is
+ * not known yet, so a spending route only gets the coarse checkQueryBudget pre-gate
+ * (owner not blocked, wallet not empty, key budget not exhausted). The exact
+ * checkIngestBudget runs in the service after the quote and answers 402 with the quote
+ * in the problem body. So a nearly empty wallet passes here and is refused there.
+ * POST /v1/quote and GET /v1/jobs/{id} are free and deliberately not listed.
+ */
+export function isSpendingRoute(method: string, path: string): boolean {
   return method === 'POST' && (
     path === '/v1/query' ||
     path === '/v1/chat' ||
     path === '/v1/channels' ||
-    /^\/v1\/channels\/[^/]+\/sources$/.test(path)
+    /^\/v1\/channels\/[^/]+\/sources$/.test(path) ||
+    path === '/v1/collections' ||
+    path === '/v1/transcribe' ||
+    /^\/v1\/collections\/[^/]+\/(sources|query)$/.test(path)
   );
 }
 
