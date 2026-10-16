@@ -313,18 +313,27 @@ export class ProgrammaticApiKeyService {
   }
 
   /**
-   * Native tokens consumed by a key within a window (per-key attribution, B5).
-   * Consumption transactions store negative token amounts.
+   * Native tokens a key spent within a window (per-key attribution, B5) — the
+   * authoritative figure behind the per-key period budget and the Redis counter seed.
+   *
+   * Spend = query consumption + Transcription API ingest debits (T1), net of ingest
+   * refunds (a failed video's refund carries the job's apiKeyId and ingestJobId, so the
+   * key gets that budget back). Debits store negative amounts, refunds positive; the net
+   * is floored at zero. Other refunds/adjustments are not key spend. Query COUNTS stay
+   * consumption-only (getPeriodQueryCount).
    */
   async getPeriodConsumption(apiKeyId: string, window: PeriodWindow): Promise<number> {
-    const consumed = await TokenTransaction.sum('tokens', {
+    const net = await TokenTransaction.sum('tokens', {
       where: {
         apiKeyId,
-        transactionType: 'consumption',
-        createdAt: { [Op.gte]: window.start, [Op.lt]: window.end }
+        createdAt: { [Op.gte]: window.start, [Op.lt]: window.end },
+        [Op.or]: [
+          { transactionType: { [Op.in]: ['consumption', 'ingest'] } },
+          { transactionType: 'refund', ingestJobId: { [Op.ne]: null } }
+        ]
       }
     });
-    return Math.abs(consumed || 0);
+    return Math.max(0, -(Number(net) || 0));
   }
 
   /**

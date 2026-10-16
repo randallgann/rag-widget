@@ -246,30 +246,59 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
   const handle = (msg: unknown) =>
     (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(msg);
   const uuid = 'b1b2c3d4-e5f6-7890-abcd-ef1234567890';
+  const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-done01'), ...o });
 
   beforeEach(() => {
     jest.clearAllMocks();
     mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
     mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
-    mockVideoFindByPk.mockImplementation(() => Promise.resolve(makeFakeVideo(uuid, 'yt-done01')));
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'processing' })));
     subscriber = new VideoProcStatusSubscriber();
   });
 
-  it('reports a completed video to the ingest job service after the row update', async () => {
+  it('stores a transcriptor completion of an INGEST video as processing and does not report it', async () => {
     const msg = makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' });
 
     await handle(msg);
 
-    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'completed' }));
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'completed', undefined);
+    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      processingStatus: 'processing', processingStage: 'completed',
+    }));
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
     expect(msg.ack).toHaveBeenCalled();
   });
 
+  it('labels a stageless transcriptor completion transcription_completed', async () => {
+    await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100 }));
+    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({
+      processingStatus: 'processing', processingStage: 'transcription_completed',
+    }));
+  });
+
+  it('never overwrites an ingest video the memory import already completed (late/duplicate delivery)', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'completed' })));
+    for (const status of ['processing', 'completed', 'failed']) {
+      await handle(makeMessage({ video_id: uuid, status, progress_percent: 90, current_stage: 'transcription_completed' }));
+    }
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
+  it('reports a transcriptor FAILURE (terminal: the import will never run)', async () => {
+    await handle(makeMessage({ video_id: uuid, status: 'failed', progress_percent: 30, current_stage: 'error', error: 'yt-dlp 403' }));
+    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }));
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp 403');
+  });
+
+  it('leaves videos outside an ingest job exactly as before (completed is stored as completed)', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: null })));
+    await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' }));
+    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'completed' }));
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
   it('does not report non-terminal progress', async () => {
-    const msg = makeMessage({ video_id: uuid, status: 'processing', progress_percent: 40, current_stage: 'transcription' });
-
-    await handle(msg);
-
+    await handle(makeMessage({ video_id: uuid, status: 'processing', progress_percent: 40, current_stage: 'transcription' }));
     expect(mockOnVideoTerminal).not.toHaveBeenCalled();
   });
 
@@ -277,7 +306,7 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
     mockOnVideoTerminal.mockImplementationOnce(() => Promise.reject(new Error('db down')));
     const emitted: unknown[] = [];
     subscriber.on('statusUpdate', (payload: unknown) => emitted.push(payload));
-    const msg = makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' });
+    const msg = makeMessage({ video_id: uuid, status: 'failed', progress_percent: 10, current_stage: 'error' });
 
     await handle(msg);
 

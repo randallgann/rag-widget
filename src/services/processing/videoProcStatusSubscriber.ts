@@ -435,12 +435,32 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       }
       
       updateData.processingLastUpdated = new Date();
+
+      // Transcription API (T1): for an ingest video the transcriptor's 'completed' is NOT
+      // terminal (the memory import still has to load it into Qdrant), so it is stored as
+      // 'processing'. Only transcriptMemoryService ever stores 'completed' for these rows,
+      // which makes that status the durable "imported" marker the job recount relies on.
+      // Once imported, a late or duplicate transcriptor message must not overwrite it.
+      // Videos outside an ingest job keep their existing behaviour.
+      if (video.ingestJobId) {
+        if (video.processingStatus === 'completed') {
+          logger.info(`Ignoring transcriptor status '${status}' for imported ingest video ${video.id}`);
+          return;
+        }
+        if (processingStatus === 'completed') {
+          processingStatus = 'processing';
+          updateData.processingStatus = 'processing';
+          updateData.processingStage = stage || 'transcription_completed';
+        }
+      }
       
       await video.update(updateData);
 
-      // Transcription API job accounting (T1). Never let it block the pipeline or the
-      // WebSocket broadcast below.
-      if (processingStatus === 'completed' || processingStatus === 'failed') {
+      // Transcription API job accounting (T1). Only FAILURE is terminal from here: a
+      // transcriptor 'completed' still has the memory import ahead of it, and only
+      // transcriptMemoryService reports a video completed. Never let this block the
+      // pipeline or the WebSocket broadcast below.
+      if (processingStatus === 'failed') {
         try {
           // Imported lazily so the pipeline module does not load the billing/ingest graph.
           const { ingestJobService } = await import('../ingest/ingestJobService');

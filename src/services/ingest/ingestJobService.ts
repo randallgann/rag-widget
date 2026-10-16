@@ -18,6 +18,7 @@ import {
   loadPricingConfig,
   MICROS_PER_USD,
   priceIngest,
+  PricingConfig,
 } from '../pricing/pricingService';
 import { videoProcessorService } from '../processing/videoProcessor';
 import {
@@ -103,6 +104,8 @@ interface CachedQuote {
   language: string | null;
   videos: ResolvedVideo[];
   rejected: RejectedSource[];
+  /** The price list the quote was computed with. Accepting the quote charges THIS, never the live rates. */
+  pricing: PricingConfig;
 }
 
 export interface AcceptInput extends IngestSourceInput {
@@ -120,6 +123,7 @@ const LIMIT_DEFAULTS: IngestLimits = {
 };
 
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
+
 
 function positiveInt(raw: string | undefined, fallback: number): number {
   const n = raw === undefined || raw.trim() === '' ? NaN : Number(raw);
@@ -300,11 +304,11 @@ class IngestJobService {
     return new Set(rows.map(r => r.youtubeId));
   }
 
-  private price(videos: ResolvedVideo[], existing: Set<string>, quality: IngestQuality) {
+  private price(videos: ResolvedVideo[], existing: Set<string>, quality: IngestQuality, pricing: PricingConfig) {
     return priceIngest(
       videos.map(v => ({ youtubeId: v.videoId, durationSeconds: v.durationSeconds, alreadyInCollection: existing.has(v.videoId) })),
       quality,
-      loadPricingConfig()
+      pricing
     );
   }
 
@@ -317,7 +321,8 @@ class IngestJobService {
     const { quality } = validateInput(input, lim);
     const expanded = await this.expandSources(input, lim);
     const existing = await this.existingInChannel(channel.id, expanded.videos.map(v => v.videoId));
-    const priced = this.price(expanded.videos, existing, quality);
+    const pricing = loadPricingConfig();
+    const priced = this.price(expanded.videos, existing, quality, pricing);
 
     const quoteId = await this.cacheQuote(principal.keyId, {
       keyId: principal.keyId,
@@ -327,6 +332,7 @@ class IngestJobService {
       language: input.language ?? null,
       videos: expanded.videos,
       rejected: expanded.rejected,
+      pricing,
     }, lim.quoteTtlSeconds);
 
     return {
@@ -366,6 +372,10 @@ class IngestJobService {
       // The key in the cache key already scopes it to this API key; also pin the
       // collection and the owner so a quote cannot be replayed against another target.
       if (entry.keyId !== principal.keyId || entry.channelId !== channel.id || entry.userId !== principal.ownerUserId) {
+        return null;
+      }
+      // A quote without its price list cannot be honoured exactly; re-quote instead.
+      if (!entry.pricing) {
         return null;
       }
       return entry;
@@ -417,13 +427,18 @@ class IngestJobService {
         language: input.language ?? null,
         videos: expanded.videos,
         rejected: expanded.rejected,
+        // A fresh expansion (no usable quote) is priced at today's rates.
+        pricing: loadPricingConfig(),
       };
     }
 
-    // Re-check what is already in the collection now, not at quote time: the price can
-    // only go down, and a duplicate would violate videos_channel_youtube_unique.
+    // Price at the QUOTE's rates (or today's, for a fresh expansion), never the live rates
+    // on a cache hit. Re-check what is already in the collection now, not at quote time:
+    // those lines become free at their quoted charge, so the total can only go down, and a
+    // duplicate row would violate videos_channel_youtube_unique. Refunds later use the
+    // job's own rate (price / billed minutes), i.e. this same pricing basis.
     const existing = await this.existingInChannel(channel.id, expansion.videos.map(v => v.videoId));
-    const priced = this.price(expansion.videos, existing, expansion.quality);
+    const priced = this.price(expansion.videos, existing, expansion.quality, expansion.pricing);
     const newVideos = expansion.videos.filter(v => !existing.has(v.videoId));
     const quoteBody = {
       quote_id: input.quote_id ?? null,
@@ -551,12 +566,14 @@ class IngestJobService {
   }
 
   /**
-   * Status-sink hook: a video reached completed or failed. No-op for videos that are not
-   * part of an ingest job. Under the job row lock it (1) refunds a failed video exactly
-   * once and (2) RECOUNTS completed/failed from the Video rows rather than incrementing,
-   * because the pipeline can report the same video terminal more than once (the
-   * transcriptor's completion, then the memory import's). Recounting makes repeats
-   * harmless and lets a later failure correct an earlier completion.
+   * Status-sink hook: a video reached completed (memory import only) or failed (either
+   * sink). No-op for videos that are not part of an ingest job. Under the job row lock it
+   * (1) refunds a failed video exactly once and (2) RECOUNTS completed/failed from the
+   * Video rows rather than incrementing, so a repeated report is harmless. For an ingest
+   * video, processingStatus 'completed' is written ONLY by the memory import:
+   * videoProcStatusSubscriber stores a transcriptor completion as 'processing' and never
+   * overwrites an imported row. So the count of 'completed' rows is the count of
+   * imported videos, and a job cannot settle before every import has finished.
    */
   async onVideoTerminal(videoId: string, status: 'completed' | 'failed', error?: string): Promise<void> {
     const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId', 'durationSeconds'] });

@@ -1,4 +1,4 @@
-import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import { describe, it, expect, jest, beforeEach, afterEach } from '@jest/globals';
 import { UniqueConstraintError } from 'sequelize';
 
 // ---------------------------------------------------------------------------
@@ -279,7 +279,8 @@ describe('quote', () => {
 describe('accept', () => {
   const cached = (o: Record<string, unknown> = {}) => JSON.stringify({
     keyId: 'key-1', userId: 'user-1', channelId: 'col-1', quality: 'standard', language: 'en',
-    videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 1200)], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }], ...o,
+    videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 1200)], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }],
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 }, ...o,
   });
 
   it('happy path from a cached quote: one transaction with job + debit + videos, then queue each', async () => {
@@ -319,6 +320,53 @@ describe('accept', () => {
 
     expect(mockCheckIngestBudget).toHaveBeenCalledWith(principal, 1_000_000);
     expect((VideoMock.bulkCreate.mock.calls[0][0] as Row[]).map(r => r.youtubeId)).toEqual(['aaaaaaaaaaa']);
+  });
+
+  describe('honours the cached quote price, never the live rate (finding 3)', () => {
+    const saved = process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
+    afterEach(() => {
+      if (saved === undefined) delete process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
+      else process.env.PRICE_INGEST_STANDARD_USD_PER_MIN = saved;
+    });
+
+    it('quote at $0.10/min -> price config changes to $0.25 -> accept charges the quoted $0.10', async () => {
+      const store = new Map<string, string>();
+      mockRedis = {
+        get: jest.fn((k: unknown) => Promise.resolve(store.get(k as string) ?? null)),
+        set: jest.fn((k: unknown, v: unknown) => { store.set(k as string, v as string); return Promise.resolve('OK'); }),
+      };
+      mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 60), vid('bbbbbbbbbbb', 120)], rejected: [] }));
+      delete process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
+
+      const q = await ingestJobService.quote(principal, collection, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
+      expect(q.price_usd_micros).toBe(300_000); // 3 min x $0.10
+
+      process.env.PRICE_INGEST_STANDARD_USD_PER_MIN = '0.25';
+      // ... and meanwhile one of the two videos was added to the collection
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([{ youtubeId: 'bbbbbbbbbbb' }]));
+
+      await ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string });
+
+      expect(mockResolveVideos).toHaveBeenCalledTimes(1); // only the quote expanded
+      // 1 remaining minute at the QUOTED $0.10, not the live $0.25
+      expect(mockCheckIngestBudget).toHaveBeenCalledWith(principal, 100_000);
+      expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 100_000, expect.any(String), 'key-1', 'job-1', tx);
+      expect(IngestJobMock.create).toHaveBeenCalledWith(
+        expect.objectContaining({ priceUsdMicros: 100_000, billedMinutes: 1 }), { transaction: tx });
+    });
+
+    it('a fresh expansion (no usable quote) is priced at the live rate', async () => {
+      process.env.PRICE_INGEST_STANDARD_USD_PER_MIN = '0.25';
+      mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 60)], rejected: [] }));
+      await ingestJobService.accept(principal, collection, { url: V('aaaaaaaaaaa') });
+      expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 250_000, expect.any(String), 'key-1', 'job-1', tx);
+    });
+
+    it('a cached quote without its price list is not honoured blindly: re-expand from sources', async () => {
+      mockRedis = { get: jest.fn(() => Promise.resolve(cached({ pricing: undefined }))), set: jest.fn() };
+      await ingestJobService.accept(principal, collection, { quote_id: 'qt_abc', url: V('aaaaaaaaaaa') });
+      expect(mockResolveVideos).toHaveBeenCalled();
+    });
   });
 
   it('402 with the quote in the body when the budget check denies, and persists nothing', async () => {

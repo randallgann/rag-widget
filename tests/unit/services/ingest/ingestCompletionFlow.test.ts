@@ -1,0 +1,226 @@
+import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+
+/**
+ * End-to-end completion accounting for Transcription API jobs (T1-P2 rework, finding 1).
+ *
+ * Drives the REAL status sinks (VideoProcStatusSubscriber for transcriptor messages,
+ * TranscriptMemoryService.updateVideoStatus for the memory import) and the REAL
+ * ingestJobService.onVideoTerminal over ONE shared in-memory videos table. Only the
+ * boundaries are faked: the DB rows, Pub/Sub, Storage, and the wallet refund.
+ *
+ * The rule under test: a job reads 'completed' only once every accepted video has
+ * finished its memory import; an unfinished sibling never counts as imported.
+ */
+
+type Row = {
+  id: string;
+  youtubeId: string;
+  channelId: string;
+  ingestJobId: string | null;
+  durationSeconds: number;
+  processingStatus: string;
+  processingStage: string | null;
+  processingProgress: number;
+  processingLastUpdated: Date | null;
+};
+const rows = new Map<string, Row>();
+
+const asInstance = (r: Row) => ({
+  ...r,
+  update: (patch: Partial<Row>) => {
+    Object.assign(r, patch);
+    return Promise.resolve();
+  },
+});
+
+jest.mock('../../../../src/db/models/Video', () => ({
+  __esModule: true,
+  default: {
+    findByPk: (id: unknown) => Promise.resolve(rows.has(id as string) ? asInstance(rows.get(id as string) as Row) : null),
+    update: (patch: unknown, opts: unknown) => {
+      const r = rows.get((opts as { where: { id: string } }).where.id);
+      if (r) Object.assign(r, patch);
+      return Promise.resolve([r ? 1 : 0]);
+    },
+    count: (q: unknown) => {
+      const where = (q as { where: Record<string, unknown> }).where;
+      return Promise.resolve([...rows.values()].filter(r =>
+        Object.entries(where).every(([k, v]) => (r as unknown as Record<string, unknown>)[k] === v)).length);
+    },
+    findAll: () => Promise.resolve([]),
+    findOne: () => Promise.resolve(null),
+  },
+}));
+
+interface Job {
+  id: string; userId: string; status: string; videosAccepted: number; videosCompleted: number; videosFailed: number;
+  billedMinutes: number; priceUsdMicros: string; creditedUsdMicros: string | number; completedAt: Date | null;
+  error: string | null; save: () => Promise<void>;
+}
+let job: Job;
+jest.mock('../../../../src/db/models/IngestJob', () => ({
+  __esModule: true,
+  default: { findByPk: () => Promise.resolve(job) },
+}));
+
+const refunded = new Set<string>();
+const mockRefundIngest = jest.fn((_u: unknown, _m: unknown, _j: unknown, videoId: unknown) => {
+  if (refunded.has(videoId as string)) return Promise.resolve(null);
+  refunded.add(videoId as string);
+  return Promise.resolve({ tokens: 317, tokenTransactionId: `tt-${videoId}` });
+});
+jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
+  __esModule: true,
+  InsufficientTokensError: class extends Error {},
+  tokenTrackingService: {
+    refundIngest: (...a: unknown[]) => mockRefundIngest(...(a as [unknown, unknown, unknown, unknown])),
+    broadcastBalanceUpdate: () => Promise.resolve(),
+  },
+}));
+jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({ __esModule: true }));
+jest.mock('../../../../src/services/processing/videoProcessor', () => ({ __esModule: true, videoProcessorService: {} }));
+jest.mock('../../../../src/config/redis', () => ({ __esModule: true, getRedisClient: () => null }));
+
+jest.mock('../../../../src/config/db', () => ({
+  __esModule: true,
+  default: {
+    transaction: () => Promise.resolve({ commit: () => Promise.resolve(), rollback: () => Promise.resolve(), LOCK: { UPDATE: 'UPDATE' } }),
+    where: jest.fn(),
+    json: jest.fn(),
+  },
+}));
+jest.mock('../../../../src/config/logger', () => ({
+  __esModule: true,
+  logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
+}));
+jest.mock('../../../../src/config/environment', () => ({
+  __esModule: true,
+  config: {
+    gcp: { projectId: 'p', pubsub: { videoProcessingStatusSubscription: 's', videoProcessingResultsTopic: 't', videoProcessingResultsSubscription: 'r' } },
+    kernelApi: { baseUrl: 'http://kernel:3080' },
+    youtube: { apiKey: 'k' },
+  },
+}));
+jest.mock('@google-cloud/pubsub', () => ({
+  PubSub: jest.fn().mockImplementation(() => ({ subscription: jest.fn().mockReturnValue({ on: jest.fn(), close: jest.fn() }) })),
+}));
+jest.mock('@google-cloud/storage', () => ({ Storage: jest.fn().mockImplementation(() => ({})) }));
+jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: { findByPk: () => Promise.resolve(null), findOne: jest.fn(), findAll: jest.fn() } }));
+jest.mock('../../../../src/db/models/Upload', () => ({ __esModule: true, default: { findByPk: jest.fn(), update: jest.fn() } }));
+jest.mock('../../../../src/db/models/ContentSource', () => ({ __esModule: true, default: { findAll: () => Promise.resolve([]), findByPk: jest.fn(), findOne: jest.fn(), update: jest.fn() } }));
+jest.mock('../../../../src/db/models/Folder', () => ({ __esModule: true, default: { findByPk: jest.fn() } }));
+jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), update: jest.fn() } }));
+jest.mock('../../../../src/db/models/KnowledgeContext', () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), bulkCreate: jest.fn() } }));
+
+import { VideoProcStatusSubscriber } from '../../../../src/services/processing/videoProcStatusSubscriber';
+import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
+
+const A = 'aaaaaaaa-0000-4000-8000-00000000000a';
+const B = 'bbbbbbbb-0000-4000-8000-00000000000b';
+const LEGACY = 'cccccccc-0000-4000-8000-00000000000c';
+
+const subscriber = new VideoProcStatusSubscriber();
+const memory = new TranscriptMemoryService();
+
+/** A transcriptor message on the progress topic (real shape: video_id, status, current_stage). */
+const transcriptor = (videoId: string, status: string, stage: string, error?: string) =>
+  (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
+    data: Buffer.from(JSON.stringify({ video_id: videoId, status, progress_percent: status === 'failed' ? 30 : 90, current_stage: stage, error })),
+    ack: jest.fn(),
+  });
+
+/** The memory import's own status writes (transcriptMemoryService lines ~628-719). */
+const memoryImport = (videoId: string, status: 'processing' | 'completed' | 'failed', error?: string) =>
+  (memory as unknown as { updateVideoStatus(...a: unknown[]): Promise<void> })
+    .updateVideoStatus(videoId, status, status === 'completed' ? 100 : 90, status === 'completed' ? 'completed' : 'memory_import', error);
+
+function seed(ids: string[], ingestJobId: string | null) {
+  for (const id of ids) {
+    rows.set(id, {
+      id, youtubeId: `yt-${id.slice(0, 4)}`, channelId: 'col-1', ingestJobId, durationSeconds: 61,
+      processingStatus: 'processing', processingStage: 'queued', processingProgress: 0, processingLastUpdated: null,
+    });
+  }
+}
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  rows.clear();
+  refunded.clear();
+  job = {
+    id: 'job-1', userId: 'user-1', status: 'processing', videosAccepted: 0, videosCompleted: 0, videosFailed: 0,
+    billedMinutes: 4, priceUsdMicros: '400000', creditedUsdMicros: '0', completedAt: null, error: null,
+    save: () => Promise.resolve(),
+  };
+});
+
+describe('ingest job completion waits for the memory import', () => {
+  it('one video: transcriptor completed -> job processing; import completed -> job completed', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+
+    await transcriptor(A, 'completed', 'completed');
+    expect(rows.get(A)?.processingStatus).toBe('processing');
+    expect(job.status).toBe('processing');
+    expect(job.completedAt).toBeNull();
+
+    await memoryImport(A, 'processing');
+    expect(job.status).toBe('processing');
+
+    await memoryImport(A, 'completed');
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job).toMatchObject({ status: 'completed', videosCompleted: 1, videosFailed: 0 });
+    expect(job.completedAt).not.toBeNull();
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+  });
+
+  it('two overlapping videos: A imported while B is only transcribed -> still processing; then B import fails -> partial + ONE refund', async () => {
+    seed([A, B], 'job-1');
+    job.videosAccepted = 2;
+
+    // Both finish transcription; A's import completes first.
+    await transcriptor(A, 'processing', 'transcription_completed');
+    await transcriptor(B, 'completed', 'completed');
+    await memoryImport(A, 'completed');
+
+    // B has only been transcribed: it must NOT count as imported.
+    expect(job).toMatchObject({ status: 'processing', videosCompleted: 1, videosFailed: 0 });
+    expect(job.completedAt).toBeNull();
+
+    // Duplicate deliveries: A's import again, and a late transcriptor message for A.
+    await memoryImport(A, 'completed');
+    await transcriptor(A, 'completed', 'transcription_completed');
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job).toMatchObject({ status: 'processing', videosCompleted: 1 });
+
+    // B's import fails (twice: redelivery).
+    await memoryImport(B, 'failed', 'Failed to download transcript from GCS');
+    await memoryImport(B, 'failed', 'Failed to download transcript from GCS');
+
+    expect(job).toMatchObject({ status: 'partial', videosCompleted: 1, videosFailed: 1 });
+    expect(job.completedAt).not.toBeNull();
+    // 61 s -> 2 min at the job's own $0.10/min = 200_000 micros, refunded once
+    expect(mockRefundIngest).toHaveBeenCalledWith('user-1', 200_000, 'job-1', B, expect.anything());
+    expect(refunded).toEqual(new Set([B]));
+    expect(Number(job.creditedUsdMicros)).toBe(200_000);
+  });
+
+  it('a transcriptor failure is terminal on its own: failed + refund without any import', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+
+    await transcriptor(A, 'failed', 'error', 'yt-dlp 403');
+
+    expect(job).toMatchObject({ status: 'failed', videosFailed: 1, error: 'yt-dlp 403' });
+    expect(refunded).toEqual(new Set([A]));
+  });
+
+  it('videos outside an ingest job keep the legacy behaviour', async () => {
+    seed([LEGACY], null);
+
+    await transcriptor(LEGACY, 'completed', 'completed');
+
+    expect(rows.get(LEGACY)?.processingStatus).toBe('completed');
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+  });
+});
