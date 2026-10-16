@@ -1,4 +1,4 @@
-import type nodeFetch from 'node-fetch';
+import nodeFetch from 'node-fetch';
 import { logger } from '../../config/logger';
 import { parseDuration } from '../../utils/helpers';
 import { fetchChannelByHandle, fetchChannelById } from './fetcher';
@@ -142,7 +142,14 @@ export function parseYouTubeUrl(input: string): ParsedYouTubeUrl {
   }
   if (first === 'shorts' || first === 'live') return video(segments[1]);
   if (first === 'embed' || first === 'v') return video(extractVideoId(url.toString()));
-  if (first.startsWith('@')) return handle(decodeURIComponent(first));
+  if (first.startsWith('@')) {
+    // A path like /@abc% or /@abc%FF survives new URL() but is not decodable.
+    try {
+      return handle(decodeURIComponent(first));
+    } catch {
+      return { kind: 'invalid', reason: 'invalid_handle' };
+    }
+  }
   if (first === 'channel') {
     const id = segments[1] || '';
     return CHANNEL_ID.test(id) ? { kind: 'channel', channelId: id } : { kind: 'invalid', reason: 'invalid_channel_id' };
@@ -172,15 +179,56 @@ function classify(item: YouTubeVideo, maxDurationSeconds?: number): RejectionRea
 }
 
 /**
+ * Wrap a fetch so any failed request (network error, non-2xx, unparsable body) is
+ * recorded. fetchVideoDetails swallows those per batch for its existing callers; the
+ * resolver must not, or an outage would read as "video not found" and under-quote.
+ */
+function failureRecordingFetch(base: FetchFn): { fetch: FetchFn; failure: () => string | null } {
+  let failure: string | null = null;
+  const record = (reason: string) => {
+    if (failure === null) failure = reason;
+  };
+  const wrapped = async (...args: Parameters<FetchFn>) => {
+    let response: Awaited<ReturnType<FetchFn>>;
+    try {
+      response = await base(...args);
+    } catch (error: unknown) {
+      record(error instanceof Error ? error.message : 'network error');
+      throw error;
+    }
+    if (!response.ok) {
+      record(`HTTP ${response.status}`);
+      return response;
+    }
+    const json = response.json.bind(response);
+    response.json = async () => {
+      try {
+        return await json();
+      } catch (error: unknown) {
+        record(`unparsable response: ${error instanceof Error ? error.message : 'invalid JSON'}`);
+        throw error;
+      }
+    };
+    return response;
+  };
+  return { fetch: wrapped as FetchFn, failure: () => failure };
+}
+
+/**
  * Fetch details for explicit video ids (deduplicated, order kept) and split them into
- * accepted videos and per-video rejections.
+ * accepted videos and per-video rejections. not_found means a SUCCESSFUL details
+ * response omitted the id; any failed details request throws youtube_unavailable.
  */
 export async function resolveVideos(videoIds: string[], opts: ResolveOptions): Promise<ResolvedVideos> {
   const ids = Array.from(new Set(videoIds));
   if (ids.length === 0) return { videos: [], rejected: [] };
 
-  // An undefined fetch falls through to each fetcher's node-fetch default.
-  const details = await fetchVideoDetails(ids, opts.apiKey, opts.fetch, DETAILS_BATCH_SIZE);
+  const strict = failureRecordingFetch(opts.fetch || nodeFetch);
+  const details = await fetchVideoDetails(ids, opts.apiKey, strict.fetch, DETAILS_BATCH_SIZE);
+  const failure = strict.failure();
+  if (failure) {
+    throw new UrlResolveError('youtube_unavailable', `YouTube video details request failed (${failure})`);
+  }
   const byId = new Map<string, YouTubeVideo>();
   for (const item of details?.items || []) byId.set(item.id, item);
 

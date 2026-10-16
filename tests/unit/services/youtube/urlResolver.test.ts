@@ -55,6 +55,11 @@ describe('parseYouTubeUrl', () => {
     ['https://youtu.be/', { kind: 'invalid', reason: 'invalid_video_id' }],
     ['https://www.youtube.com/watch', { kind: 'invalid', reason: 'invalid_video_id' }],
     ['@ab', { kind: 'invalid', reason: 'invalid_handle' }],
+    // Accepted by new URL() but not decodable: must be invalid, never a URIError.
+    ['https://youtube.com/@abc%', { kind: 'invalid', reason: 'invalid_handle' }],
+    ['https://youtube.com/@abc%FF', { kind: 'invalid', reason: 'invalid_handle' }],
+    ['https://www.youtube.com/@abc%E0%A4%A/videos', { kind: 'invalid', reason: 'invalid_handle' }],
+    ['@abc%FF', { kind: 'invalid', reason: 'invalid_handle' }],
     ['https://www.youtube.com/feed/trending', { kind: 'invalid', reason: 'unrecognized_url' }],
     ['https://www.youtube.com/', { kind: 'invalid', reason: 'unrecognized_url' }],
   ];
@@ -115,7 +120,10 @@ function fakeApi(opts: {
   uploads: string[];
   details: FakeVideo[];
   pageSize?: number;
+  /** Per /videos request (0-based): an HTTP status, 'throw' (network error) or 'badJson'. */
+  detailsFailure?: (batchIndex: number) => number | 'throw' | 'badJson' | undefined;
 }): FakeApi {
+  let detailsBatch = 0;
   const calls: URL[] = [];
   const pageSize = opts.pageSize ?? 50;
   const detailsById = new Map(opts.details.map(v => [v.id, v]));
@@ -139,6 +147,14 @@ function fakeApi(opts: {
       });
     }
     if (url.pathname.endsWith('/videos')) {
+      const failure = opts.detailsFailure?.(detailsBatch++);
+      if (failure === 'throw') throw new Error('ECONNRESET');
+      if (failure === 'badJson') {
+        return { ok: true, status: 200, statusText: 'OK', json: async () => { throw new SyntaxError('Unexpected token <'); }, text: async () => '<html>' };
+      }
+      if (typeof failure === 'number') {
+        return { ok: false, status: failure, statusText: 'Service Unavailable', json: async () => ({}), text: async () => '' };
+      }
       const ids = (url.searchParams.get('id') || '').split(',');
       const items = ids.map(id => detailsById.get(id)).filter((v): v is FakeVideo => !!v).map(videoItem);
       return ok({ items, pageInfo: { totalResults: items.length, resultsPerPage: items.length } });
@@ -250,6 +266,13 @@ describe('resolveChannel', () => {
     ).rejects.toMatchObject({ code: 'youtube_unavailable' });
   });
 
+  it('throws youtube_unavailable when uploads list but details return 503 (no truncated result)', async () => {
+    const api = fakeApi({ uploads: [VID], details: [{ id: VID }], detailsFailure: () => 503 });
+    await expect(
+      resolveChannel({ kind: 'channel', channelId: CHAN }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch })
+    ).rejects.toMatchObject({ code: 'youtube_unavailable' });
+  });
+
   it('refuses to expand anything that is not a channel or handle', async () => {
     const api = fakeApi({ uploads: [], details: [] });
 
@@ -279,6 +302,39 @@ describe('resolveVideos', () => {
     const api = fakeApi({ uploads: [], details: [] });
     expect(await resolveVideos([], { apiKey: 'k', fetch: api.fetch })).toEqual({ videos: [], rejected: [] });
     expect(api.calls).toHaveLength(0);
+  });
+
+  it('keeps not_found for an id a SUCCESSFUL details response omits', async () => {
+    const api = fakeApi({ uploads: [], details: [{ id: 'aaaaaaaaaaa' }] });
+    const result = await resolveVideos(['aaaaaaaaaaa', 'omitted0001'], { apiKey: 'k', fetch: api.fetch });
+    expect(result.videos.map(v => v.videoId)).toEqual(['aaaaaaaaaaa']);
+    expect(result.rejected).toEqual([{ videoId: 'omitted0001', reason: 'not_found' }]);
+  });
+
+  it('throws youtube_unavailable when every details batch fails (never a not_found)', async () => {
+    const api = fakeApi({ uploads: [], details: [{ id: 'aaaaaaaaaaa' }], detailsFailure: () => 503 });
+    await expect(resolveVideos(['aaaaaaaaaaa'], { apiKey: 'k', fetch: api.fetch }))
+      .rejects.toMatchObject({ name: 'UrlResolveError', code: 'youtube_unavailable' });
+  });
+
+  it('throws youtube_unavailable when ONE batch of a >50-id request fails', async () => {
+    const all = ids(60);
+    const api = fakeApi({ uploads: [], details: all.map(id => ({ id })), detailsFailure: i => (i === 1 ? 503 : undefined) });
+    await expect(resolveVideos(all, { apiKey: 'k', fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'youtube_unavailable', message: expect.stringContaining('HTTP 503') });
+    expect(api.calls.filter(u => u.pathname.endsWith('/videos'))).toHaveLength(2);
+  });
+
+  it('throws youtube_unavailable on a network error', async () => {
+    const api = fakeApi({ uploads: [], details: [], detailsFailure: () => 'throw' });
+    await expect(resolveVideos(['aaaaaaaaaaa'], { apiKey: 'k', fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'youtube_unavailable', message: expect.stringContaining('ECONNRESET') });
+  });
+
+  it('throws youtube_unavailable on an unparsable 200 body', async () => {
+    const api = fakeApi({ uploads: [], details: [], detailsFailure: () => 'badJson' });
+    await expect(resolveVideos(['aaaaaaaaaaa'], { apiKey: 'k', fetch: api.fetch }))
+      .rejects.toMatchObject({ code: 'youtube_unavailable', message: expect.stringContaining('unparsable') });
   });
 
   it('applies no duration cap when maxDurationSeconds is omitted', async () => {
