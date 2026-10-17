@@ -89,6 +89,10 @@ export class PubSubService {
       id: string;
     };
     model_type?: string;
+    /** T2 worker contract: absent means 'standard' (captions first, Whisper fallback). */
+    quality?: 'standard' | 'whisper';
+    /** Caption language for the worker; absent means 'en'. */
+    language?: string;
   }): Promise<string> {
     try {
       // Ensure client is initialized
@@ -102,11 +106,15 @@ export class PubSubService {
 
       const jobId = uuidv4();
       const timestamp = new Date().toISOString();
+      const { quality, language, ...request } = videoData;
 
       const message = {
         jobId,
         timestamp,
-        ...videoData,
+        ...request,
+        // Sent only when known, so dashboard requests keep their exact legacy shape.
+        ...(quality ? { quality } : {}),
+        ...(language ? { language } : {}),
         // Set default model_type to "fast" if not provided
         model_type: videoData.model_type || "fast",
         // Echoed back unchanged on the completion so it is routed by exact DB id,
@@ -114,7 +122,7 @@ export class PubSubService {
         correlation: { video_id: videoData.video.id, job_id: jobId },
         storage: {
           outputBucket: config.gcp.storage.bucket,
-          outputPrefix: `channels/${videoData.channel.id}/videos/${videoData.video.id}/`
+          outputPrefix: `channels/${request.channel.id}/videos/${request.video.id}/`
         }
       };
 

@@ -34,7 +34,7 @@ interface CompletionCorrelation {
   content_source_id?: string;
 }
 
-interface VideoCompletionMessage {
+export interface VideoCompletionMessage {
   message_id: string;
   type?: 'video';  // Optional, defaults to video for backward compatibility
   video_id: string; // DB UUID (primary, post-Option-A) or YouTube video ID (legacy fallback)
@@ -47,6 +47,24 @@ interface VideoCompletionMessage {
   error?: string;
   timestamp: string;
   correlation?: CompletionCorrelation;
+  // T2 (transcriptor P1): present only from a P1+ worker, each only when known.
+  transcript_source?: 'captions' | 'whisper';
+  language?: string;
+  duration_seconds?: number;
+  title?: string;
+  channel_title?: string;
+}
+
+/**
+ * Context for importTranscriptForVideo. `completion` is the worker's completion message
+ * when the transcript came from one; `fromCache` is set by the cache-import path (T2-P3),
+ * which must not re-record the cache entry it was served from.
+ */
+export interface TranscriptImportContext {
+  completion?: VideoCompletionMessage;
+  videoUrl?: string;
+  messageId?: string;
+  fromCache?: boolean;
 }
 
 /**
@@ -114,7 +132,7 @@ type _CompletionMessage = VideoCompletionMessage | DocumentCompletionMessage | W
 /**
  * Interface for transcript JSON structure from GCS
  */
-interface TranscriptData {
+export interface TranscriptData {
   video_id: string;
   video_title: string;
   video_url: string;
@@ -579,128 +597,28 @@ export class TranscriptMemoryService extends EventEmitter {
   private async processTranscript(completionData: VideoCompletionMessage) {
     let video: Video | null = null;
     try {
-      const { video_id, transcript_location, message_id } = completionData;
+      const { video_id, transcript_location } = completionData;
 
       logger.info(`Processing transcript for video ${video_id} from ${transcript_location}`);
 
-      // UUID-first routing (Option A, D-07/D-08): when video_id is a DB UUID, look up
-      // the exact owning row via findByPk before falling back to the legacy YouTube-ID
-      // path. This prevents cross-tenant mis-attribution where findVideoByYouTubeId
-      // could return an arbitrary tenant's row for a shared YouTube video ID.
-      const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(video_id);
-      const correlation = completionData.correlation;
-
-      // Exact routing from the publisher's correlation context comes first.
-      if (correlation?.video_id) {
-        video = await Video.findByPk(correlation.video_id);
-      }
-      if (!video && correlation?.content_source_id) {
-        await this.tryImportAsWidgetContent(completionData, correlation.content_source_id);
+      const resolved = await this.resolveVideoForCompletion(completionData);
+      if (resolved === 'widget-content' || resolved === null) {
         return;
       }
+      video = resolved;
 
-      if (!video && isUUID) {
-        video = await Video.findByPk(video_id);
-        if (video) {
-          logger.info(`Found video by database ID: ${video_id}`);
-        }
-      }
-
-      // Legacy fallback for completions that carry only a YouTube ID — only when the
-      // match is unambiguous (see findUnambiguousVideoByYouTubeId).
-      if (!video && !isUUID) {
-        video = await this.findUnambiguousVideoByYouTubeId(video_id);
-      }
-
-      if (!video) {
-        // GAP-01 fallback: no `videos` row exists for this video_id. This is the
-        // shape produced by channel-less is_demo widgets (DEMO-01 seeded sample
-        // channels and DEMO-03 paste-URL adopted widgets), which back their content
-        // with a `content_sources` row carrying metadata.youtubeVideoId rather than a
-        // `videos` row. Route those transcripts into the existing widget-content import
-        // path instead of silently dropping them.
-        logger.info(`No videos row for ${video_id}; attempting content_source widget-content fallback`);
-        await this.tryImportAsWidgetContent(completionData);
-        return;
-      }
-      
-      // Update video status to indicate memory import is starting
-      await this.updateVideoStatus(video.id, 'processing', 90, 'memory_import');
-      
       // Download transcript from GCS
       const transcriptData = await this.downloadTranscriptFromGCS(transcript_location!);
       if (!transcriptData) {
         await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Failed to download transcript from GCS');
         return;
       }
-      
-      // Get channel information
-      const channel = await Channel.findByPk(video.channelId);
-      if (!channel) {
-        logger.error(`Channel not found for video ${video_id}`);
-        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
-        return;
-      }
 
-      // KC-02: context resolution delegated to the resolver (D-03). Same rule as before —
-      // folder slug when the channel has one, else the raw channel id (F-03 legacy branch).
-      const ref = await resolveForChannel(channel);
-      logger.info(`[COLLECTION_DEBUG] Video ${video_id} context: ${ref.contextId} (source=${ref.source})`);
-
-      // Prepare import request for chat-copilot
-      // Note: channelId carries the RAW contextId — chat-copilot builds the Qdrant
-      // collection name from the (userId, contextId) pair itself (D-01).
-      const importRequest: ChatCopilotImportRequest = {
-        userId: ref.userId,
-        channelId: ref.contextId,
-        contentId: video_id,
-        contentTitle: transcriptData.video_title || video.title,
-        contentUrl: transcriptData.video_url || completionData.video_url,
-        sourceType: 'youtube',
-        // META-02 enrichment (D-06/D-09): channel name is human-readable, never the UUID contextId
-        channelName: channel.name,
-        uploadDate: (video.publishedAt ?? video.createdAt).toISOString(),
-        segments: transcriptData.segments.map(segment => ({
-          text: segment.text,
-          startTime: segment.start_time,
-          endTime: segment.end_time
-        }))
-      };
-
-      logger.info(`Importing ${importRequest.segments.length} transcript segments to chat-copilot for video ${video_id}`);
-      
-      // Update progress
-      await this.updateVideoStatus(video.id, 'processing', 95, 'generating_embeddings');
-      
-      // Import to chat-copilot
-      const importResponse = await this.importToChatCopilot(importRequest);
-      
-      if (importResponse.status === 'success') {
-        // Update video status to completed
-        await this.updateVideoStatus(video.id, 'completed', 100, 'completed');
-        
-        logger.info(`Successfully imported transcript for video ${video_id} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
-
-        // Update widget Qdrant collection status via channel
-        if (channel) {
-          const videoWidget = await Widget.findOne({ where: { channelId: channel.id } });
-          if (videoWidget) {
-            await this.updateWidgetQdrantStatus(videoWidget.id, importResponse.collectionName);
-          }
-        }
-
-        // Emit success event
-        this.emit('transcriptImported', {
-          videoId: video_id,
-          databaseId: video.id,
-          messageId: message_id,
-          collectionName: importResponse.collectionName,
-          segmentsImported: importResponse.segmentsImported
-        });
-      } else {
-        throw new Error(importResponse.error || 'Unknown import error');
-      }
-      
+      await this.importTranscriptForVideo(video, transcriptData, {
+        completion: completionData,
+        videoUrl: completionData.video_url,
+        messageId: completionData.message_id,
+      });
     } catch (error: any) {
       logger.error(`Error processing transcript for video ${completionData.video_id}:`, error);
 
@@ -723,13 +641,185 @@ export class TranscriptMemoryService extends EventEmitter {
       } catch (updateError) {
         logger.error('Failed to update video status after error:', updateError);
       }
-      
+
       // Emit error event
       this.emit('transcriptImportError', {
         videoId: completionData.video_id,
         messageId: completionData.message_id,
         error: error.message
       });
+    }
+  }
+
+  /**
+   * Resolve the `videos` row a video completion belongs to.
+   *
+   * Returns the row, the 'widget-content' sentinel when the completion was handed to the
+   * content_source widget path instead, or null when nothing matched (also handed there).
+   */
+  private async resolveVideoForCompletion(completionData: VideoCompletionMessage): Promise<Video | 'widget-content' | null> {
+    const { video_id } = completionData;
+    let video: Video | null = null;
+
+    // UUID-first routing (Option A, D-07/D-08): when video_id is a DB UUID, look up
+    // the exact owning row via findByPk before falling back to the legacy YouTube-ID
+    // path. This prevents cross-tenant mis-attribution where findVideoByYouTubeId
+    // could return an arbitrary tenant's row for a shared YouTube video ID.
+    const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(video_id);
+    const correlation = completionData.correlation;
+
+    // Exact routing from the publisher's correlation context comes first.
+    if (correlation?.video_id) {
+      video = await Video.findByPk(correlation.video_id);
+    }
+    if (!video && correlation?.content_source_id) {
+      await this.tryImportAsWidgetContent(completionData, correlation.content_source_id);
+      return 'widget-content';
+    }
+
+    if (!video && isUUID) {
+      video = await Video.findByPk(video_id);
+      if (video) {
+        logger.info(`Found video by database ID: ${video_id}`);
+      }
+    }
+
+    // Legacy fallback for completions that carry only a YouTube ID — only when the
+    // match is unambiguous (see findUnambiguousVideoByYouTubeId).
+    if (!video && !isUUID) {
+      video = await this.findUnambiguousVideoByYouTubeId(video_id);
+    }
+
+    if (!video) {
+      // GAP-01 fallback: no `videos` row exists for this video_id. This is the
+      // shape produced by channel-less is_demo widgets (DEMO-01 seeded sample
+      // channels and DEMO-03 paste-URL adopted widgets), which back their content
+      // with a `content_sources` row carrying metadata.youtubeVideoId rather than a
+      // `videos` row. Route those transcripts into the existing widget-content import
+      // path instead of silently dropping them.
+      logger.info(`No videos row for ${video_id}; attempting content_source widget-content fallback`);
+      await this.tryImportAsWidgetContent(completionData);
+      return 'widget-content';
+    }
+
+    return video;
+  }
+
+  /**
+   * Import an already-downloaded transcript for a resolved video into chat-copilot and
+   * drive the video to completed (or failed). Never throws.
+   *
+   * Entry point for the worker-completion path (processTranscript) and for T2-P3's
+   * cache-import worker. On success, a transcript that came from a worker completion is
+   * recorded in the transcript cache; a cache failure is logged and never changes the
+   * video's outcome (the job completes only after memory import, as T1 decided).
+   */
+  async importTranscriptForVideo(video: Video, transcriptData: TranscriptData, ctx: TranscriptImportContext = {}): Promise<void> {
+    const completion = ctx.completion;
+    const videoRef = completion?.video_id ?? video.id;
+    const messageId = ctx.messageId ?? completion?.message_id;
+    try {
+      // Update video status to indicate memory import is starting
+      await this.updateVideoStatus(video.id, 'processing', 90, 'memory_import');
+
+      // Get channel information
+      const channel = await Channel.findByPk(video.channelId);
+      if (!channel) {
+        logger.error(`Channel not found for video ${videoRef}`);
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
+        return;
+      }
+
+      // KC-02: context resolution delegated to the resolver (D-03). Same rule as before —
+      // folder slug when the channel has one, else the raw channel id (F-03 legacy branch).
+      const ref = await resolveForChannel(channel);
+      logger.info(`[COLLECTION_DEBUG] Video ${videoRef} context: ${ref.contextId} (source=${ref.source})`);
+
+      // Prepare import request for chat-copilot
+      // Note: channelId carries the RAW contextId — chat-copilot builds the Qdrant
+      // collection name from the (userId, contextId) pair itself (D-01).
+      const importRequest: ChatCopilotImportRequest = {
+        userId: ref.userId,
+        channelId: ref.contextId,
+        contentId: videoRef,
+        contentTitle: transcriptData.video_title || video.title,
+        contentUrl: transcriptData.video_url || ctx.videoUrl || '',
+        sourceType: 'youtube',
+        // META-02 enrichment (D-06/D-09): channel name is human-readable, never the UUID contextId
+        channelName: channel.name,
+        uploadDate: (video.publishedAt ?? video.createdAt).toISOString(),
+        segments: transcriptData.segments.map(segment => ({
+          text: segment.text,
+          startTime: segment.start_time,
+          endTime: segment.end_time
+        }))
+      };
+
+      logger.info(`Importing ${importRequest.segments.length} transcript segments to chat-copilot for video ${videoRef}`);
+
+      // Update progress
+      await this.updateVideoStatus(video.id, 'processing', 95, 'generating_embeddings');
+
+      // Import to chat-copilot
+      const importResponse = await this.importToChatCopilot(importRequest);
+
+      if (importResponse.status === 'success') {
+        // Update video status to completed
+        await this.updateVideoStatus(video.id, 'completed', 100, 'completed');
+
+        logger.info(`Successfully imported transcript for video ${videoRef} - ${importResponse.segmentsImported} segments imported to collection ${importResponse.collectionName}`);
+
+        // Update widget Qdrant collection status via channel
+        if (channel) {
+          const videoWidget = await Widget.findOne({ where: { channelId: channel.id } });
+          if (videoWidget) {
+            await this.updateWidgetQdrantStatus(videoWidget.id, importResponse.collectionName);
+          }
+        }
+
+        // Emit success event
+        this.emit('transcriptImported', {
+          videoId: videoRef,
+          databaseId: video.id,
+          messageId,
+          collectionName: importResponse.collectionName,
+          segmentsImported: importResponse.segmentsImported
+        });
+      } else {
+        throw new Error(importResponse.error || 'Unknown import error');
+      }
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error(`Error processing transcript for video ${videoRef}:`, error);
+      try {
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', message);
+      } catch (updateError) {
+        logger.error('Failed to update video status after error:', updateError);
+      }
+
+      // Emit error event
+      this.emit('transcriptImportError', {
+        videoId: videoRef,
+        messageId,
+        error: message
+      });
+      return;
+    }
+
+    // Transcript cache (T2): record what a worker produced. Outside the import's try so a
+    // cache failure can never mark the already-completed video failed.
+    if (!ctx.fromCache && completion?.transcript_location) {
+      try {
+        // Imported lazily so the pipeline module does not load the cache model graph.
+        const { transcriptCacheService } = await import('./transcriptCacheService');
+        await transcriptCacheService.recordCompletion({
+          video,
+          transcriptLocation: completion.transcript_location,
+          completion,
+        });
+      } catch (cacheError: unknown) {
+        logger.error(`Transcript cache record failed for video ${video.id} (youtube ${video.youtubeId}): ${cacheError instanceof Error ? cacheError.message : cacheError}`);
+      }
     }
   }
 

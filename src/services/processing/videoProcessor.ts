@@ -2,6 +2,7 @@ import { pubSubService } from '../messaging/pubSubService';
 import { logger } from '../../config/logger';
 import Video from '../../db/models/Video';
 import Channel from '../../db/models/Channel';
+import IngestJob from '../../db/models/IngestJob';
 import { config } from '../../config/environment';
 
 /**
@@ -33,6 +34,13 @@ export class VideoProcessorService {
           as: 'channel',
           attributes: ['id', 'userId', 'name'],
           required: true // Ensure only videos with valid channel associations are returned
+        }, {
+          // Transcription API videos carry the tier the buyer paid for (T2); dashboard
+          // videos have no job and send neither field (worker defaults: standard, en).
+          model: IngestJob,
+          as: 'ingestJob',
+          attributes: ['quality', 'language'],
+          required: false
         }]
       });
       
@@ -57,8 +65,12 @@ export class VideoProcessorService {
           // Create video URL from ID
           const videoUrl = `https://www.youtube.com/watch?v=${video.youtubeId}`;
           
+          const ingestJob = (video as Video & { ingestJob?: Pick<IngestJob, 'quality' | 'language'> | null }).ingestJob;
+          const quality = ingestJob?.quality;
+          const language = ingestJob ? (ingestJob.language ?? video.language ?? undefined) : undefined;
+
           // Log the values being used for processing
-          logger.info(`Processing video - ID: ${video.id}, YouTube ID: ${video.youtubeId}, Channel ID: ${video.channel.id}, User ID: ${video.channel.userId}, Model Type: ${config.gcp.processing.defaultModelType}`);
+          logger.info(`Processing video - ID: ${video.id}, YouTube ID: ${video.youtubeId}, Channel ID: ${video.channel.id}, User ID: ${video.channel.userId}, Model Type: ${config.gcp.processing.defaultModelType}, Quality: ${quality ?? 'default'}`);
           
           // Publish message to Pub/Sub
           await pubSubService.publishVideoProcessingMessage({
@@ -75,7 +87,9 @@ export class VideoProcessorService {
             user: {
               id: video.channel.userId
             },
-            model_type: config.gcp.processing.defaultModelType
+            model_type: config.gcp.processing.defaultModelType,
+            quality,
+            language
           });
           
           // Update video status to processing

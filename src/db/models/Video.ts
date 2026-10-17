@@ -27,7 +27,7 @@ export interface VideoAttributes {
   folderId?: string | null;
   tags?: string[];
   // Transcription API provenance (migration 015, T1). All nullable.
-  /** No FK until T2 creates transcript_cache. */
+  /** FK to transcript_cache since migration 017 (ON DELETE SET NULL). */
   transcriptCacheId?: string | null;
   ingestJobId?: string | null;
   sourceYoutubeChannelId?: string | null;
@@ -99,6 +99,10 @@ class Video extends Model<VideoAttributes, VideoCreationAttributes> implements V
     Video.belongsTo(models.IngestJob, {
       foreignKey: 'ingestJobId',
       as: 'ingestJob'
+    });
+    Video.belongsTo(models.TranscriptCache, {
+      foreignKey: 'transcriptCacheId',
+      as: 'transcriptCache'
     });
   }
 }
@@ -216,6 +220,10 @@ Video.init(
     transcriptCacheId: {
       type: DataTypes.UUID,
       allowNull: true,
+      references: {
+        model: 'transcript_cache',
+        key: 'id'
+      },
       field: 'transcript_cache_id'
     },
     ingestJobId: {
