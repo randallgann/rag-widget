@@ -87,11 +87,25 @@ describe('errors are the SDK types, without facilitator text in messages', () =>
     expect(classifyVerify({ thrown })).toMatchObject({ answer: 'invalid', reasonKind: 'self-send' });
   });
 
-  it('non-2xx with a success body -> SettleError carrying the transaction: classifies unknown', async () => {
-    stubFacilitatorFetch({ settle: () => ({ status: 500, body: { success: false, errorReason: 'settlement_pending', transaction: TX, network: 'eip155:84532' } }) });
+  it('non-2xx settle body -> SettleError carrying the transaction: classifies unknown', async () => {
+    stubFacilitatorFetch({ settle: () => ({ status: 500, body: { success: false, errorReason: 'unexpected_error', transaction: TX, network: 'eip155:84532' } }) });
     const thrown = await new X402FacilitatorClient(URL, null).settle(PAYLOAD, REQ).catch((e: unknown) => e);
     expect(thrown).toMatchObject({ name: 'SettleError', statusCode: 500, transaction: TX });
     expect(classifySettle({ thrown })).toMatchObject({ kind: 'unknown', transaction: TX });
+  });
+
+  it('a retryable settlement_pending (500, with a transaction) comes back as a success:false RESULT for the SDK retry', async () => {
+    stubFacilitatorFetch({ settle: () => ({ status: 500, body: { success: false, errorReason: 'settlement_pending', transaction: TX, network: 'eip155:84532' } }) });
+    const result = await new X402FacilitatorClient(URL, null).settle(PAYLOAD, REQ);
+    expect(result).toMatchObject({ success: false, errorReason: 'settlement_pending', transaction: TX });
+    expect(classifySettle({ result })).toMatchObject({ kind: 'unknown', transaction: TX });
+  });
+
+  it('settlement_pending WITHOUT a transaction is not retryable: thrown as SettleError', async () => {
+    stubFacilitatorFetch({ settle: () => ({ status: 500, body: { success: false, errorReason: 'settlement_pending', transaction: '', network: 'eip155:84532' } }) });
+    const thrown = await new X402FacilitatorClient(URL, null).settle(PAYLOAD, REQ).catch((e: unknown) => e);
+    expect(thrown).toMatchObject({ name: 'SettleError', statusCode: 500 });
+    expect(classifySettle({ thrown }).kind).toBe('unknown');
   });
 
   it.each(['verify', 'settle'] as const)('%s: non-2xx non-JSON -> "Facilitator <op> failed (502)" with no body text', async (op) => {

@@ -154,7 +154,8 @@ export class X402FacilitatorClient extends HTTPFacilitatorClient {
    * values unsanitized, whether or not any extension was requested. This transport never
    * reads response headers at all. Everything else matches the SDK: the request body, auth
    * per call, the deadline covering the body read (FacilitatorTimeoutError), a non-2xx JSON
-   * body carrying isValid / success -> VerifyError / SettleError(status, body), a 2xx that is
+   * body carrying isValid / success -> VerifyError / SettleError(status, body) (except a
+   * retryable settlement_pending, returned as a result: see post), a 2xx that is
    * not JSON or fails the response schema -> FacilitatorResponseError. A non-2xx without that
    * body throws "Facilitator <op> failed (<status>)" WITHOUT the SDK's excerpt of the raw
    * text, so no facilitator text rides along in an error message either.
@@ -199,7 +200,19 @@ export class X402FacilitatorClient extends HTTPFacilitatorClient {
       if (!response.ok) {
         if (isJson && isFields(data)) {
           if (operation === 'verify' && 'isValid' in data) throw new VerifyError(response.status, data as never);
-          if (operation === 'settle' && 'success' in data) throw new SettleError(response.status, data as never);
+          if (operation === 'settle' && 'success' in data) {
+            // settlement_pending naming a broadcast transaction (CDP answers it as HTTP 500) is
+            // handed back as a RESULT, not thrown. The resource server's own retry checks a
+            // thrown SettleError by instanceof against its bundle-private class, which ours
+            // can never satisfy; its result-path check (!success, settlement_pending,
+            // transaction) does apply, so the SDK keeps its one retry and no second retry
+            // layer exists here. A second pending is returned to classifySettle -> unknown.
+            const pending = parseSettle(data);
+            if (pending && pending.success === false && pending.errorReason === 'settlement_pending' && pending.transaction) {
+              return pending as unknown as T;
+            }
+            throw new SettleError(response.status, data as never);
+          }
         }
         throw new Error(`Facilitator ${operation} failed (${response.status})`);
       }
