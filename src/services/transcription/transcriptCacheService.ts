@@ -192,7 +192,10 @@ export class TranscriptCacheService {
       const row = await this.rowForCompletion(video);
       key = `${row.youtubeId}/${row.quality}/${row.language}`;
       const gcsPath = await this.copyToCache(transcriptLocation, row.youtubeId, row.quality, row.language);
-      await TranscriptCache.update(
+      // Conditional (R8): a processing row completes, a completed row is refreshed (late
+      // duplicate, ruling 11b). A row a creator failure already failed stays failed, so a
+      // failure and a completion can never both win.
+      const [completed] = await TranscriptCache.update(
         {
           status: 'completed',
           source,
@@ -204,12 +207,17 @@ export class TranscriptCacheService {
           error: null,
           completedAt: new Date(),
         },
-        { where: { id: row.id } }
+        { where: { id: row.id, status: ['processing', 'completed'] } }
       );
       await Video.update(
         { transcriptCacheId: row.id, transcriptSource: source, ...(trackLanguage ? { language: trackLanguage } : {}) },
         { where: { id: video.id } }
       );
+      if (!completed) {
+        // Its waiters were already failed and refunded by the failure that won.
+        logger.warn(`Transcript cache ${key} was already failed; completion of video ${video.id} not recorded on the row`);
+        return row.id;
+      }
       logger.info(`Transcript cache ${key} completed (source=${source}, track=${trackLanguage ?? 'unknown'}) at ${gcsPath}`);
       // Step 4 (T2-P3): release every video waiting on this row. Also runs for a late
       // duplicate completion of an already-completed row; idempotent by job id.
@@ -347,7 +355,11 @@ export class TranscriptCacheService {
    * charged at accept time; the shared transcription they waited for will not come.
    */
   async failRowAndWaiters(rowId: string, error: string): Promise<number> {
-    await this.markFailed(rowId, error);
+    if (!(await this.markFailed(rowId, error))) {
+      // Lost to a concurrent completion (R8): its fan-out releases the waiters.
+      logger.info(`Transcript cache ${rowId} is no longer processing; not failing its waiters (${error})`);
+      return 0;
+    }
     const waiters = await Video.findAll({
       where: { transcriptCacheId: rowId, processingStatus: 'pending', processingStage: WAITING_CACHE_STAGE },
       attributes: ['id'],
@@ -402,9 +414,17 @@ export class TranscriptCacheService {
     }
   }
 
-  /** Mark a cache row failed (P3: the creating job's video failed). */
-  async markFailed(id: string, error: string): Promise<void> {
-    await TranscriptCache.update({ status: 'failed', error }, { where: { id } });
+  /**
+   * Atomically move a row processing -> failed (R8). Returns false when the row was not
+   * processing any more (completed concurrently, or already failed): the caller must then
+   * leave its waiters alone.
+   */
+  async markFailed(id: string, error: string): Promise<boolean> {
+    const [affected] = await TranscriptCache.update(
+      { status: 'failed', error },
+      { where: { id, status: 'processing' } }
+    );
+    return affected > 0;
   }
 }
 

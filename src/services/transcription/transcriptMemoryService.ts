@@ -708,7 +708,10 @@ export class TranscriptMemoryService extends EventEmitter {
 
   /**
    * Import an already-downloaded transcript for a resolved video into chat-copilot and
-   * drive the video to completed (or failed). Never throws.
+   * drive the video to completed (or failed). Never throws on the worker-completion path.
+   * With ctx.fromCache (the cache-import BullMQ job) a failure is THROWN instead, with no
+   * failed status and no refund, so the job retries; only its final attempt fails and
+   * refunds the video (ruling R8).
    *
    * Entry point for the worker-completion path (processTranscript) and for T2-P3's
    * cache-import worker. On success, a transcript that came from a worker completion is
@@ -727,6 +730,9 @@ export class TranscriptMemoryService extends EventEmitter {
       const channel = await Channel.findByPk(video.channelId);
       if (!channel) {
         logger.error(`Channel not found for video ${videoRef}`);
+        if (ctx.fromCache) {
+          throw new Error('Channel not found');
+        }
         await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
         return;
       }
@@ -792,6 +798,10 @@ export class TranscriptMemoryService extends EventEmitter {
     } catch (error: unknown) {
       const message = error instanceof Error ? error.message : String(error);
       logger.error(`Error processing transcript for video ${videoRef}:`, error);
+      if (ctx.fromCache) {
+        // The cache-import job owns retries and the terminal failure (R8).
+        throw error;
+      }
       try {
         await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', message);
       } catch (updateError) {

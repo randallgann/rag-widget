@@ -160,7 +160,7 @@ describe('recordCompletion', () => {
     expect(order).toEqual(['copy', 'cache.update', 'video.update']);
     expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({
       status: 'completed', source: 'captions', trackLanguage: 'en', durationSeconds: 200, title: 'Worker title',
-      channelTitle: 'Worker channel', error: null, completedAt: expect.any(Date) }), { where: { id: 'cache-1' } });
+      channelTitle: 'Worker channel', error: null, completedAt: expect.any(Date) }), { where: { id: 'cache-1', status: ['processing', 'completed'] } });
     expect(mockVideoUpdate).toHaveBeenCalledWith(
       { transcriptCacheId: 'cache-1', transcriptSource: 'captions', language: 'en' }, { where: { id: 'vid-1' } });
   });
@@ -194,7 +194,7 @@ describe('recordCompletion', () => {
       expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({
         status: 'completed', source: 'captions', trackLanguage: 'en-us',
         gcsPath: 'gs://rag-widget-transcription-outputs/transcript-cache/dQw4w9WgXcQ/standard-en.json' }),
-        { where: { id: 'cache-req' } });
+        { where: { id: 'cache-req', status: ['processing', 'completed'] } });
       expect(mockVideoUpdate).toHaveBeenCalledWith(
         { transcriptCacheId: 'cache-req', transcriptSource: 'captions', language: 'en-us' }, { where: { id: 'vid-1' } });
     });
@@ -205,7 +205,7 @@ describe('recordCompletion', () => {
       await run(video({ transcriptCacheId: 'cache-w', ingestJobId: 'job-1' }));
       expect(mockJobFindByPk).not.toHaveBeenCalled();
       expect((mockCopy.mock.calls[0] as [unknown, { path: string }])[1].path).toBe('transcript-cache/dQw4w9WgXcQ/whisper-en.json');
-      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.anything(), { where: { id: 'cache-w' } });
+      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.anything(), { where: { id: 'cache-w', status: ['processing', 'completed'] } });
     });
 
     it('no pointer, job requesting en, reported en-US: findOrCreate on the REQUESTED (job) key', async () => {
@@ -265,8 +265,19 @@ describe('recordCompletion', () => {
 });
 
 describe('markFailed', () => {
-  it('sets status failed with the error', async () => {
-    await transcriptCacheService.markFailed('cache-9', 'worker failed');
-    expect(mockCacheUpdate).toHaveBeenCalledWith({ status: 'failed', error: 'worker failed' }, { where: { id: 'cache-9' } });
+  it('is an atomic processing -> failed transition and reports whether it won (R8)', async () => {
+    await expect(transcriptCacheService.markFailed('cache-9', 'worker failed')).resolves.toBe(true);
+    expect(mockCacheUpdate).toHaveBeenCalledWith({ status: 'failed', error: 'worker failed' }, { where: { id: 'cache-9', status: 'processing' } });
+    mockCacheUpdate.mockResolvedValue([0]);
+    await expect(transcriptCacheService.markFailed('cache-9', 'late')).resolves.toBe(false);
+  });
+});
+
+describe('R8: a completion never overrides a failure that won', () => {
+  it('a row already failed is not completed and its (refunded) waiters are not fanned out', async () => {
+    mockCacheUpdate.mockResolvedValue([0]);
+    await expect(transcriptCacheService.recordCompletion({ video: video(), transcriptLocation: completion().transcript_location, completion: completion() }))
+      .resolves.toBe('cache-1');
+    expect(order).toEqual(['copy', 'cache.update', 'video.update']);
   });
 });

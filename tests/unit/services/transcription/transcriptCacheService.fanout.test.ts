@@ -110,7 +110,7 @@ describe('onVideoTerminal (creator failure)', () => {
   it('a failing creator marks its processing row failed and fails + refunds each waiter', async () => {
     mockVideoFindByPk.mockResolvedValue({ id: 'creator', transcriptCacheId: 'cache-1', processingStage: 'error' });
     await transcriptCacheService.onVideoTerminal('creator', 'failed', 'Replicate down');
-    expect(mockRowUpdate).toHaveBeenCalledWith({ status: 'failed', error: 'Replicate down' }, { where: { id: 'cache-1' } });
+    expect(mockRowUpdate).toHaveBeenCalledWith({ status: 'failed', error: 'Replicate down' }, { where: { id: 'cache-1', status: 'processing' } });
     for (const id of ['w-1', 'w-2']) {
       expect(mockVideoUpdate).toHaveBeenCalledWith(
         expect.objectContaining({ processingStatus: 'failed', processingStage: 'waiting_cache', processingError: 'Shared transcription failed: Replicate down' }),
@@ -137,6 +137,23 @@ describe('onVideoTerminal (creator failure)', () => {
     await transcriptCacheService.onVideoTerminal(video.id, 'failed', 'x');
     expect(mockRowUpdate).not.toHaveBeenCalled();
     expect(mockIngestTerminal).not.toHaveBeenCalled();
+  });
+
+  it('R8: a stale creator failure that loses the transition to a completion fails and refunds nobody', async () => {
+    mockVideoFindByPk.mockResolvedValue({ id: 'creator', transcriptCacheId: 'cache-1', processingStage: 'error' });
+    mockRowFindByPk.mockResolvedValue(ROW);  // the stale read still says processing
+    mockRowUpdate.mockResolvedValue([0]);     // the completion committed first
+    await transcriptCacheService.onVideoTerminal('creator', 'failed', 'late failure');
+    expect(mockVideoFindAll).not.toHaveBeenCalled();
+    expect(mockIngestTerminal).not.toHaveBeenCalled();
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+  });
+
+  it('R8: a completion that loses to a failure does not fan out the failed waiters', async () => {
+    mockRowUpdate.mockResolvedValue([0]);
+    await transcriptCacheService.recordCompletion({ video: creator, transcriptLocation: completion.transcript_location, completion });
+    expect(mockEnqueue).not.toHaveBeenCalled();
+    expect(mockRowUpdate.mock.calls[0][1]).toEqual({ where: { id: 'cache-1', status: ['processing', 'completed'] } });
   });
 
   it('completed is not a release trigger, and errors never escape', async () => {

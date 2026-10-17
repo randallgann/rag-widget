@@ -38,8 +38,9 @@ class CacheImportQueue {
       this.queue = new Queue<CacheImportJobData>(CACHE_IMPORT_QUEUE, {
         connection,
         defaultJobOptions: {
-          attempts: 3,
-          backoff: { type: 'exponential', delay: 5000 },
+          // Bounded retries (R8); only the last failed attempt fails and refunds the video.
+          attempts: Math.max(1, Number(process.env.CACHE_IMPORT_ATTEMPTS || 3)),
+          backoff: { type: 'exponential', delay: Math.max(0, Number(process.env.CACHE_IMPORT_BACKOFF_MS || 5000)) },
           removeOnComplete: true,
           removeOnFail: true,
         },
