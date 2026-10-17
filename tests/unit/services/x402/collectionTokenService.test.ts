@@ -74,9 +74,12 @@ describe('collectionTokenService.verify', () => {
     const [tokenPatch, tokenWhere] = mockTokenUpdate.mock.calls[0] as [Row, Row];
     expect(tokenPatch.lastUsedAt).toBeInstanceOf(Date);
     expect(tokenWhere).toEqual({ where: { id: 'tok-1' } });
-    const [channelPatch, channelOpts] = mockChannelUpdate.mock.calls[0] as [Row, Row];
+    // T3-P3: through touchAccess (throttled, payer-owned only; see collectionAccess.test.ts)
+    const [channelPatch, channelOpts] = mockChannelUpdate.mock.calls[0] as [Row, { where: Row; silent: boolean }];
     expect(channelPatch.lastAccessedAt).toBeInstanceOf(Date);
-    expect(channelOpts).toEqual({ where: { id: 'col-1' }, silent: true });
+    expect(channelOpts.where.id).toBe('col-1');
+    expect(channelOpts.where.userId).toBeDefined();
+    expect(channelOpts.silent).toBe(true);
   });
 
   it('null for an unknown or revoked token (the revoked_at IS NULL filter finds nothing), and touches nothing', async () => {

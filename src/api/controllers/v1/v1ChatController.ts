@@ -104,10 +104,13 @@ export const postChat = async (req: Request, res: Response, next: NextFunction) 
     });
     res.end();
 
-    // Fire-and-forget: bump last_used_at + audit trail.
-    programmaticApiKeyService.recordUsage(principal.keyId, req.ip).catch(err => {
-      logger.warn(`Failed to record key usage: ${err.message}`);
-    });
+    // Fire-and-forget: bump last_used_at + audit trail. A synthesized principal (x402 payer
+    // or collection token) has no key row to stamp (R1, F13).
+    if (principal.authMode !== 'x402') {
+      programmaticApiKeyService.recordUsage(principal.keyId, req.ip).catch(err => {
+        logger.warn(`Failed to record key usage: ${err.message}`);
+      });
+    }
   } catch (error) {
     if (streamStarted) {
       // Mid-stream failure: close cleanly. A problem+json is impossible once the

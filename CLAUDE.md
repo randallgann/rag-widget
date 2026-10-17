@@ -260,12 +260,40 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   API key or a collection token (`Authorization: Bearer ct_…`, bearer only).
 - **Headers:** `PAYMENT-REQUIRED` (base64 `PaymentRequired`, also the 402 JSON body),
   `PAYMENT-SIGNATURE` (the signed payment), `PAYMENT-RESPONSE` (settlement, P3).
-- **Answers:**
-  - **402**: price discovery, with `extra.quote_id` / `quote_expires_at` for transcribe;
-  - **400**: a malformed `PAYMENT-SIGNATURE`;
-  - **503**: "x402 is not configured: …" (fixed text, before any outbound call), or the
-    facilitator's `/supported` failed;
-  - **501**: a signed request before the settle path ships (P3).
+- **Answers** (`x402Payment.ts`, and `x402PaidRequest.ts` for signed requests):
+  - **402**: no money moved. Either price discovery (with `extra.quote_id` / `quote_expires_at`
+    for transcribe), or the payment was not acceptable: it did not match the price or a live
+    quote, verify said invalid, or settle refused. A refused settle also carries
+    `PAYMENT-RESPONSE success:false`. The 402 is always fresh, with a new quote.
+  - **409**: the nonce was already presented (a replay); answered before any facilitator call,
+    with the original payment's facts. Also: the payer does not own the collection (403), or
+    the collection has no completed video yet (409). Both are checked before settle.
+  - **502**: settle outcome unknown (R8). It carries the facts (`payment_id`, `tx_hash`, nonce,
+    `pay_to`, `amount_atomic`). Nothing was created; the client must not pay again.
+  - **503**: x402 is not configured (fixed text, before any outbound call), the facilitator is
+    unavailable (`Retry-After: 30`), or the quote store or ledger is down. Nothing moved.
+  - **500 after settle**: the money is credited to the payer's shadow wallet, with
+    `credited_usd`, or recorded `unknown` for reconciliation.
+  - **202 / 200**: the job (plus `collection_token`) or the answer, plus `payment`, plus
+    `PAYMENT-RESPONSE`.
+- **Never 402 after settle.** A 402 makes an x402 client sign a new nonce, which is a second
+  charge. There is never a retry of settle beyond the SDK's one `settlement_pending` retry,
+  and there are no on-chain refunds.
+- **Payment state machine** (`x402_payments.status`, conditional updates in `x402Ledger.ts`):
+  - `verified`: verify passed; the nonce is claimed before settle, so one nonce is never settled
+    twice;
+  - `verified → failed` (refused) | `unknown` (R8) | `settled`;
+  - `settled` + `creditUsd` happen in one transaction, then the job or query debits that credit;
+  - `settled → credited`: the job or query failed after settle, and the money stays as credit;
+  - `unknown → settled → credited`: by hand only, with `scripts/x402-reconcile-credit.ts`
+    (dry-run by default; `--apply` after checking the tx on chain).
+- **Payer identity:** the payer is the address the facilitator recovered, which must equal
+  `authorization.from`. Each address has a shadow user (`user_kind = 'x402_payer'`), and the
+  request runs under a synthesized principal. Its sentinel key id `x402` is never written to an
+  `api_key_id` column (`attributedKeyId`, F13).
+- **Retention (R4):** `x402RetentionSweep` deletes payer-owned collections unused for
+  `X402_RETENTION_DAYS` (30), through `channelService.deleteChannel`. It is the one Qdrant delete
+  the rig writes, and it never selects a keyed user's collection.
 - **Config** (`src/config/x402.ts`): `X402_NETWORK` (`eip155:84532` | `eip155:8453`), `X402_PAY_TO`
   (receive-only, public), `X402_FACILITATOR_URL` (default by network), `X402_PUBLIC_ORIGIN`
   (`resource.url` = origin + path; never from request headers), `X402_MAX_TIMEOUT_SECONDS` (120).

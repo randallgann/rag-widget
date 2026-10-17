@@ -8,7 +8,7 @@ import Channel from '../../db/models/Channel';
 import IngestJob, { IngestJobStatus, IngestRejection } from '../../db/models/IngestJob';
 import Video from '../../db/models/Video';
 import { problems, ProblemError } from '../../api/middlewares/problemDetails';
-import { ProgrammaticPrincipal } from '../../types/programmaticApi';
+import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
 import { InsufficientTokensError, tokenTrackingService } from '../billing/tokenTrackingService';
 import { checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import {
@@ -402,6 +402,40 @@ class IngestJobService {
   }
 
   /**
+   * Re-price a cached quote without touching YouTube, for the x402 signed path (T3-P3): the
+   * payment names its quote in extra.quote_id, and the binding check needs the price that
+   * quote stands for. Same ownership rules as accept's readQuote; only a collection-less
+   * quote (POST /v1/transcribe) qualifies. Null when unknown, expired, foreign or unreadable.
+   */
+  async peekQuote(
+    principal: ProgrammaticPrincipal,
+    quoteId: string
+  ): Promise<{ quoteId: string; priceUsdMicros: number; billedMinutes: number; videosAccepted: number } | null> {
+    const redis = getRedisClient();
+    if (!redis || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) return null;
+    try {
+      const raw = await redis.get(quoteCacheKey(principal.keyId, quoteId));
+      if (!raw) return null;
+      const entry = JSON.parse(raw) as CachedQuote;
+      const ownerMatches = entry.userId === principal.ownerUserId
+        || (principal.authMode === 'x402' && entry.userId === null);
+      if (entry.keyId !== principal.keyId || !ownerMatches || entry.channelId !== null || !entry.pricing) {
+        return null;
+      }
+      const priced = this.price(entry.videos, new Set<string>(), entry.quality, entry.pricing);
+      return {
+        quoteId,
+        priceUsdMicros: priced.priceUsdMicros,
+        billedMinutes: priced.billedMinutes,
+        videosAccepted: priced.lines.filter(l => !l.free).length,
+      };
+    } catch (error: unknown) {
+      logger.warn(`ingest quote cache read failed: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  /**
    * Spend a quote: delete it so it can be presented once (ruling R10, used by P3's settle
    * path). True only for the call that deleted it; false when it was already consumed or
    * expired. Throws when Redis is unavailable, so a payment is never bound to a quote whose
@@ -503,7 +537,7 @@ class IngestJobService {
         videosRejected: expansion.rejected.length,
         billedMinutes: priced.billedMinutes,
         priceUsdMicros: priced.priceUsdMicros,
-        apiKeyId: principal.keyId,
+        apiKeyId: attributedKeyId(principal),
         quoteId: input.quote_id ?? null,
         idempotencyKey: idempotencyKey ?? null,
         // RejectedSource is a superset of the model's {videoId, reason}: source-level
@@ -518,7 +552,7 @@ class IngestJobService {
           principal.ownerUserId,
           priced.priceUsdMicros,
           `ingest:${job.id} (${priced.billedMinutes} min, ${expansion.quality})`,
-          principal.keyId,
+          attributedKeyId(principal),
           job.id,
           transaction
         );
@@ -566,7 +600,10 @@ class IngestJobService {
     try {
       if (tokensDebited > 0) {
         await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
-        await recordSpendInRedis(principal.keyId, tokensDebited);
+        // Key spend counters are per key; a payer has none (F13).
+        if (principal.authMode !== 'x402') {
+          await recordSpendInRedis(principal.keyId, tokensDebited);
+        }
       }
 
       if (createdVideoIds.length > 0) {

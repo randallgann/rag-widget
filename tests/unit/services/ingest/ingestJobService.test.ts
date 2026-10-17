@@ -745,3 +745,74 @@ describe('x402 quotes (T3-P2, ruling R10)', () => {
     for (const id of ids) expect(id).toMatch(/^qt_[A-Za-z0-9]{24}$/);
   });
 });
+
+describe('F13: an x402 payer principal never persists the sentinel key id (T3-P3)', () => {
+  const payer = {
+    authMode: 'x402' as const, keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'payer-1', scopes: ['read' as const, 'write' as const, 'query' as const],
+    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+  };
+  const payerCollection = { id: 'col-p', userId: 'payer-1', kind: 'collection' } as unknown as Channel;
+  const cachedX402 = () => JSON.stringify({
+    keyId: 'x402', userId: null, channelId: null, quality: 'standard', language: null,
+    videos: [vid('aaaaaaaaaaa', 600)], rejected: [],
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 },
+  });
+
+  it('accept: api_key_id NULL on the job and the debit, no key spend counter; idempotency key = the nonce', async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402())), set: jest.fn() };
+    const nonce = `0x${'4e'.repeat(32)}`;
+    await ingestJobService.accept(payer, payerCollection, { quote_id: 'qt_x' }, nonce);
+
+    expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({ apiKeyId: null, userId: 'payer-1', idempotencyKey: nonce }), { transaction: tx });
+    expect(mockDebitUsd).toHaveBeenCalledWith('payer-1', 1_000_000, expect.any(String), null, 'job-1', tx);
+    expect(mockRecordSpend).not.toHaveBeenCalled();
+    // property-style: no write anywhere in accept carries the sentinel in an id field
+    const writes = [IngestJobMock.create, VideoMock.bulkCreate, IngestJobMock.update, mockDebitUsd].flatMap(m => (m as jest.Mock).mock.calls);
+    const ids: unknown[] = [];
+    const walk = (v: unknown, key = '') => {
+      if (Array.isArray(v)) { v.forEach(x => walk(x, key)); return; }
+      if (v && typeof v === 'object' && !(v instanceof Date)) { for (const [k, x] of Object.entries(v as Row)) walk(x, k); return; }
+      if (/id$/i.test(key) || key === '') ids.push(v);
+    };
+    writes.forEach(args => walk(args));
+    expect(ids).not.toContain('x402');
+  });
+
+  it('a keyed principal still attributes its key id and bumps its spend counter', async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(null)), set: jest.fn() };
+    mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 600)], rejected: [] }));
+    await ingestJobService.accept(principal, collection, { url: V('aaaaaaaaaaa') });
+    expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({ apiKeyId: 'key-1' }), { transaction: tx });
+    expect(mockDebitUsd).toHaveBeenCalledWith('user-1', expect.any(Number), expect.any(String), 'key-1', 'job-1', tx);
+  });
+
+  describe('peekQuote (the signed path re-prices the quote it names, no YouTube call)', () => {
+    const quotePrincipal = { ...payer, ownerUserId: '' };
+    it('prices a live, ownerless, collection-less x402 quote from its own price list', async () => {
+      mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402())), set: jest.fn() };
+      const id = 'qt_AbCdEfGhIjKlMnOpQrStUvWx';
+      expect(await ingestJobService.peekQuote(quotePrincipal, id)).toEqual({ quoteId: id, priceUsdMicros: 1_000_000, billedMinutes: 10, videosAccepted: 1 });
+      expect(mockRedis.get).toHaveBeenCalledWith(`v1:quote:x402:${id}`);
+      expect(mockResolveVideos).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['an expired / unknown quote', null],
+      ['an owned (keyed) entry', JSON.stringify({ ...JSON.parse(cachedX402()), userId: 'user-1' })],
+      ['a collection-bound entry', JSON.stringify({ ...JSON.parse(cachedX402()), channelId: 'col-1' })],
+      ['an entry without its price list', JSON.stringify({ ...JSON.parse(cachedX402()), pricing: undefined })],
+      ['unreadable JSON', '{nope'],
+    ])('null for %s', async (_label, raw) => {
+      mockRedis = { get: jest.fn(() => Promise.resolve(raw)), set: jest.fn() };
+      expect(await ingestJobService.peekQuote(quotePrincipal, 'qt_AbCdEfGhIjKlMnOpQrStUvWx')).toBeNull();
+    });
+
+    it('null for a malformed id (no Redis read) and when Redis is down', async () => {
+      mockRedis = { get: jest.fn(), set: jest.fn() };
+      expect(await ingestJobService.peekQuote(quotePrincipal, 'qt_short')).toBeNull();
+      expect(mockRedis.get).not.toHaveBeenCalled();
+      mockRedis = null;
+      expect(await ingestJobService.peekQuote(quotePrincipal, 'qt_AbCdEfGhIjKlMnOpQrStUvWx')).toBeNull();
+    });
+  });
+});

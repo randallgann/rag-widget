@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { Transaction } from 'sequelize';
 import CollectionToken from '../../db/models/CollectionToken';
-import Channel from '../../db/models/Channel';
+import { touchAccess } from './collectionAccess';
 import { logger } from '../../config/logger';
 
 /**
@@ -46,9 +46,9 @@ class CollectionTokenService {
 
   /**
    * The token's collection, or null when the token is malformed, unknown or revoked. A
-   * successful read touches the token's last_used_at and the collection's
-   * last_accessed_at (the x402 retention clock, ruling R4); a failure to record either
-   * never fails the read.
+   * successful read touches the token's last_used_at and, through touchAccess, the
+   * collection's last_accessed_at (the x402 retention clock, R4: throttled, payer-owned
+   * collections only); a failure to record either never fails the read.
    */
   async verify(token: string): Promise<VerifiedCollectionToken | null> {
     if (typeof token !== 'string' || !looksLikeCollectionToken(token)) {
@@ -63,14 +63,12 @@ class CollectionTokenService {
     }
     const now = new Date();
     try {
-      await Promise.all([
-        CollectionToken.update({ lastUsedAt: now }, { where: { id: row.id } }),
-        // silent: a read is not an edit, so the channel's updated_at stays put.
-        Channel.update({ lastAccessedAt: now }, { where: { id: row.collectionId }, silent: true }),
-      ]);
+      await CollectionToken.update({ lastUsedAt: now }, { where: { id: row.id } });
     } catch (error: unknown) {
       logger.warn(`Could not record use of collection token ${row.id}: ${error instanceof Error ? error.message : error}`);
     }
+    // The retention clock (R4): throttled, payer-owned collections only; never fails the read.
+    await touchAccess(row.collectionId, now);
     return { id: row.id, collectionId: row.collectionId };
   }
 

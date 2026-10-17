@@ -29,6 +29,16 @@ export interface ProgrammaticPrincipal {
   authMode?: 'api_key' | 'x402';
 }
 
+/**
+ * The programmatic_api_keys.id to attribute a write to, or null. A synthesized principal
+ * (authMode 'x402': the payer or a collection token) has no key row, and the sentinel key id
+ * must never reach an api_key_id column (finding F13: ingest_jobs and token_transactions both
+ * reference programmatic_api_keys).
+ */
+export function attributedKeyId(principal: ProgrammaticPrincipal): string | null {
+  return principal.authMode === 'x402' ? null : principal.keyId;
+}
+
 export type ProgrammaticAction = ProgrammaticApiKeyScope;
 
 /** Billing window used for per-key budgets and GET /v1/usage */

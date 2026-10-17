@@ -38,7 +38,7 @@ jest.mock('../../../../src/config/logger', () => ({
 
 import { x402Payment, resetX402PaymentForTests, X402_QUOTE_PRINCIPAL } from '../../../../src/api/middlewares/x402Payment';
 import { resetX402ProtocolForTests } from '../../../../src/services/x402/x402Protocol';
-import { x402Env, stubFacilitatorFetch, signedPayment, FetchCall, GATEWAY_SECRET, PAY_TO } from '../../../helpers/x402Fixtures';
+import { x402Env, stubFacilitatorFetch, FetchCall, GATEWAY_SECRET, PAY_TO } from '../../../helpers/x402Fixtures';
 
 const QUOTE = {
   quote_id: 'qt_AbCdEfGhIjKlMnOpQrStUvWx', videos_accepted: 2, videos_already_in_collection: 0, videos_rejected: 0,
@@ -213,29 +213,13 @@ describe('ineligible paths (R11)', () => {
   });
 });
 
-describe('a signed request (P2: no settle path)', () => {
-  it('malformed PAYMENT-SIGNATURE -> 400', async () => {
+describe('a signed request goes to the paid half (P3: x402PaidRequest)', () => {
+  it('malformed PAYMENT-SIGNATURE -> 400, before any facilitator call', async () => {
     const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': 'garbage' }), { url: 'https://youtu.be/aaaaaaaaaaa' });
     expect(out.status).toBe(400);
     expect(out.body).toMatchObject({ detail: 'PAYMENT-SIGNATURE is not a valid x402 payment.' });
-  });
-
-  it('well-formed -> 501, req.x402 populated for P3, and NO verify or settle call', async () => {
-    const unpaid = await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
-    const { header } = await signedPayment(unpaid.body as never);
-
-    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': header }), { url: 'https://youtu.be/aaaaaaaaaaa' });
-
-    expect(out.status).toBe(501);
-    expect(out.body).toMatchObject({ detail: 'x402 settlement is not enabled on this deployment.' });
-    expect(out.req.x402).toMatchObject({
-      resourceUrl: 'https://llmexpert.test/v1/transcribe',
-      quote: expect.objectContaining({ quote_id: QUOTE.quote_id }),
-      requirements: expect.objectContaining({ amount: '316000' }),
-      payload: expect.objectContaining({ x402Version: 2 }),
-    });
-    expect(calls.every(c => c.url.endsWith('/supported'))).toBe(true);
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(0);
+    expect(mockQuote).not.toHaveBeenCalled(); // a signed request is never re-quoted
   });
 });
 

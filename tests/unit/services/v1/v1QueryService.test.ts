@@ -106,3 +106,20 @@ describe('v1QueryService billing', () => {
     expect(result.usage).not.toHaveProperty('fee_usd');
   });
 });
+
+describe('F13: an x402 payer principal (T3-P3)', () => {
+  const payer = { ...principal, authMode: 'x402' as const, keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'user-1' };
+
+  it('flat fee: debitUsd with api_key_id NULL, and no key spend counter', async () => {
+    await v1QueryService.query({ principal: payer, channel, question: 'how?', billing: 'flat' });
+    expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 50_000, 'v1 collection query col-1', null, null, tx, 'consumption');
+    expect(mockRecordSpend).not.toHaveBeenCalled();
+  });
+
+  it('metered: consumption attributed to no key, and no key spend counter', async () => {
+    await v1QueryService.query({ principal: payer, channel, question: 'how?' });
+    const args = mockConsume.mock.calls[0] as unknown[];
+    expect(args[5]).toBeUndefined();
+    expect(mockRecordSpend).not.toHaveBeenCalled();
+  });
+});

@@ -9,7 +9,7 @@ import { tokensToUsd, recordSpendInRedis } from '../programmaticApiKey/costGover
 import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, queryFee } from '../pricing/pricingService';
 import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
-import { ProgrammaticPrincipal } from '../../types/programmaticApi';
+import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
 
 export interface V1Citation {
   type: 'video';
@@ -132,13 +132,15 @@ class V1QueryService {
           this.modelId,
           session.id,
           `v1 query on channel ${channel.id}`,
-          principal.keyId
+          attributedKeyId(principal) ?? undefined
         );
         if (consumption.success) {
           tokensConsumed = consumption.tokensConsumed;
           // Reconcile the Redis pre-gate counter with the Postgres capture
-          // (B5 two-phase); best-effort, the counter TTL re-seeds on a miss.
-          recordSpendInRedis(principal.keyId, tokensConsumed).catch(() => undefined);
+          // (B5 two-phase); best-effort, the counter TTL re-seeds on a miss. Keys only (F13).
+          if (principal.authMode !== 'x402') {
+            recordSpendInRedis(principal.keyId, tokensConsumed).catch(() => undefined);
+          }
         } else {
           logger.warn(
             `v1 query completed but token capture failed for key ${principal.keyId}: ${consumption.error}`
@@ -177,12 +179,14 @@ class V1QueryService {
         channel.userId,
         fee,
         `v1 collection query ${channel.id}`,
-        principal.keyId,
+        attributedKeyId(principal),
         null,
         t,
         'consumption'
       ));
-      recordSpendInRedis(principal.keyId, debit.tokens).catch(() => undefined);
+      if (principal.authMode !== 'x402') {
+        recordSpendInRedis(principal.keyId, debit.tokens).catch(() => undefined);
+      }
       tokenTrackingService.broadcastBalanceUpdate(channel.userId).catch(() => undefined);
       return fee;
     } catch (error: unknown) {

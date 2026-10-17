@@ -22,8 +22,8 @@ import { logPaymentFailure } from '../../services/x402/x402Outcomes';
  *      is charged; cached under the x402 sentinel, R10); query = the flat fee.
  *   5. No PAYMENT-SIGNATURE -> 402 with PAYMENT-REQUIRED and the identical JSON body (R6). Not
  *      logged: it is price discovery.
- *   6. PAYMENT-SIGNATURE: malformed -> 400; well-formed -> 501 in P2 (no settle path yet),
- *      with req.x402 populated for P3.
+ *   6. PAYMENT-SIGNATURE: the paid half, in x402PaidRequest.ts (P3): replay guard, binding,
+ *      verify, payer, pre-validation, settle, ledger + credit, then the job or the query.
  *
  * Price and protocol modules load lazily, so requests that stay inert never load the pricing
  * graph or the SDK.
@@ -67,15 +67,15 @@ const COLLECTION_QUERY_PATH = /^\/collections\/([^/]+)\/query\/?$/;
 const loggedProblems = new Set<string>();
 let lastUnavailableWarnMs = 0;
 
-function unavailable(detail: string): ProblemError {
-  return new ProblemError({ status: 503, title: 'Service unavailable', detail, typeSlug: 'x402-unavailable' });
+export function unavailable(detail: string, retryAfterSeconds?: number): ProblemError {
+  return new ProblemError({ status: 503, title: 'Service unavailable', detail, typeSlug: 'x402-unavailable', retryAfterSeconds });
 }
 
 function isActive(req: Request, config: X402Config): boolean {
   return config.enabled && verifyGatewaySecret(req) && req.header(X402_AUTH_MODE_HEADER) === 'x402';
 }
 
-type Eligible = { kind: 'transcribe' } | { kind: 'query'; collectionId: string };
+export type Eligible = { kind: 'transcribe' } | { kind: 'query'; collectionId: string };
 
 function eligibility(req: Request): Eligible | null {
   if (req.method !== 'POST') return null;
@@ -113,7 +113,7 @@ async function priceTranscribe(req: Request): Promise<Priced> {
   };
 }
 
-async function priceQuery(collectionId: string): Promise<Priced> {
+export async function priceQuery(collectionId: string): Promise<Priced> {
   const [{ default: Channel }, { loadPricingConfig, queryFee }] = await Promise.all([
     import('../../db/models/Channel'),
     import('../../services/pricing/pricingService'),
@@ -170,29 +170,13 @@ export const x402Payment = async (req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    const priced = eligible.kind === 'transcribe' ? await priceTranscribe(req) : await priceQuery(eligible.collectionId);
-    const protocol = await import('../../services/x402/x402Protocol');
-    const resourceUrl = `${config.publicOrigin}${req.originalUrl}`;
-    const requirements = await protocol.buildRequirements({
-      priceUsdMicros: priced.priceUsdMicros,
-      quoteId: priced.quote?.quote_id ?? null,
-      quoteExpiresAt: priced.quote?.expires_at ?? null,
-    }, config);
-
     const signature = req.header(PAYMENT_SIGNATURE_HEADER);
-    if (signature === undefined) {
-      const answer = await protocol.paymentRequired({ requirements, resourceUrl, description: priced.description }, config);
-      res.setHeader(PAYMENT_REQUIRED_HEADER, answer.header);
-      res.status(402).json(answer.body);
-      return;
+    if (signature !== undefined) {
+      // The paid half (P3): replay guard, binding, verify, settle, credit, the job or query.
+      const { handleSignedPayment } = await import('./x402PaidRequest');
+      return await handleSignedPayment(req, res, next, { config, eligible, signature });
     }
-
-    const payload = protocol.decodeSignature(signature);
-    if (!payload) {
-      return sendProblem(res, problems.badRequest('PAYMENT-SIGNATURE is not a valid x402 payment.'));
-    }
-    req.x402 = { requirements, payload, quote: priced.quote, resourceUrl };
-    return sendProblem(res, problems.notImplemented('x402 settlement is not enabled on this deployment.'));
+    await sendPaymentRequired(req, res, config, eligible);
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'X402UnavailableError') {
       warnUnavailableThrottled();
@@ -201,6 +185,33 @@ export const x402Payment = async (req: Request, res: Response, next: NextFunctio
     return next(error);
   }
 };
+
+/**
+ * A fresh 402 for this request: re-priced now (a new quote for transcribe), with
+ * PAYMENT-REQUIRED and the identical JSON body (R6). `error` names why a payment was not
+ * accepted; `extraHeaders` carries a PAYMENT-RESPONSE on a refused settle.
+ */
+export async function sendPaymentRequired(
+  req: Request,
+  res: Response,
+  config: X402Config,
+  eligible: Eligible,
+  error?: string,
+  extraHeaders: Record<string, string> = {}
+): Promise<void> {
+  const priced = eligible.kind === 'transcribe' ? await priceTranscribe(req) : await priceQuery(eligible.collectionId);
+  const protocol = await import('../../services/x402/x402Protocol');
+  const resourceUrl = `${config.publicOrigin}${req.originalUrl}`;
+  const requirements = await protocol.buildRequirements({
+    priceUsdMicros: priced.priceUsdMicros,
+    quoteId: priced.quote?.quote_id ?? null,
+    quoteExpiresAt: priced.quote?.expires_at ?? null,
+  }, config);
+  const answer = await protocol.paymentRequired({ requirements, resourceUrl, description: priced.description, error }, config);
+  for (const [name, value] of Object.entries(extraHeaders)) res.setHeader(name, value);
+  res.setHeader(PAYMENT_REQUIRED_HEADER, answer.header);
+  res.status(402).json(answer.body);
+}
 
 /** For tests: forget which configuration problems were already logged. */
 export function resetX402PaymentForTests(): void {

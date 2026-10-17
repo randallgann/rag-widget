@@ -49,7 +49,7 @@ const authorizeCollection = authorizeCollectionAccess;
  * value: the caller sends it once, or drops it when the collection is not kept (its row
  * cascades with the collection).
  */
-async function createCollectionRow(
+export async function createCollectionRow(
   principal: ProgrammaticPrincipal,
   title: string
 ): Promise<{ collection: Channel; collectionToken: string }> {
@@ -119,7 +119,7 @@ async function deleteCollectionIfEmpty(channel: Channel): Promise<boolean> {
   });
 }
 
-function cleanupQuietly(channel: Channel, why: string): Promise<void> {
+export function cleanupQuietly(channel: Channel, why: string): Promise<void> {
   return deleteCollectionIfEmpty(channel).then(() => undefined).catch(cleanupError => {
     logger.error(
       `transcribe: could not clean up collection ${channel.id} (${why}): ` +
@@ -156,7 +156,7 @@ export function sourceInput(body: unknown): AcceptInput {
   return input;
 }
 
-function validateCollectionQueryBody(body: unknown): { query: string; session_id?: string } {
+export function validateCollectionQueryBody(body: unknown): { query: string; session_id?: string } {
   const b = (body ?? {}) as Record<string, unknown>;
   const errors: ProblemFieldError[] = [];
   if (typeof b.query !== 'string' || b.query.trim().length === 0) {
@@ -171,6 +171,13 @@ function validateCollectionQueryBody(body: unknown): { query: string; session_id
     throw problems.badRequest('Request body failed validation.', errors);
   }
   return { query: b.query as string, ...(b.session_id !== undefined && { session_id: b.session_id as string }) };
+}
+
+/** The new collection's title for a transcribe body: the caller's (validated) or a timestamp. */
+export function transcribeTitle(body: Record<string, unknown>): string {
+  return body.title !== undefined
+    ? validateCreateChannelBody({ title: body.title }).title
+    : `Transcription ${new Date().toISOString()}`;
 }
 
 /** POST /v1/collections (scope: write) — create an empty collection. */
@@ -271,9 +278,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
     const principal = req.principal!;
     requireScope(principal, 'write');
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const title = body.title !== undefined
-      ? validateCreateChannelBody({ title: body.title }).title
-      : `Transcription ${new Date().toISOString()}`;
+    const title = transcribeTitle(body);
     const input = sourceInput(body);
     const idempotencyKey = req.header('Idempotency-Key') || undefined;
 

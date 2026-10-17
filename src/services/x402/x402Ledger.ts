@@ -11,6 +11,8 @@ import X402Payment, { X402PaymentStatus } from '../../db/models/X402Payment';
  *   verified -> settled -> credited
  *   verified -> failed        (verify or settle refused; nothing moved)
  *   verified -> unknown       (settle outcome not confirmed, ruling R8)
+ *   settled  -> credited      (the job failed after settle: money kept as wallet credit)
+ *   unknown  -> settled       (reconciliation only, after the operator checked the chain)
  *
  * (network, nonce) is UNIQUE, so recordVerified for a nonce already on file throws the
  * unique violation; P3 looks the nonce up first (findByNonce) and answers the replay.
@@ -74,10 +76,28 @@ export const x402Ledger = {
     return transition(id, 'verified', { status: 'unknown', txHash: facts.txHash ?? null, error: facts.error }, transaction);
   },
 
-  /** The settled amount reached the payer's shadow wallet (creditUsd); links the job when one was created. */
-  markCredited(id: string, transaction?: Transaction, ingestJobId?: string | null): Promise<boolean> {
-    const patch: Partial<Pick<X402Payment, 'status' | 'ingestJobId'>> = { status: 'credited' };
+  /**
+   * The money was kept as wallet credit and no job holds it: the job (or query) failed after
+   * settle (P3), or a reconciled unknown payment was credited by hand.
+   */
+  markCredited(id: string, transaction?: Transaction, ingestJobId?: string | null, error?: string | null): Promise<boolean> {
+    const patch: Partial<Pick<X402Payment, 'status' | 'ingestJobId' | 'error'>> = { status: 'credited' };
     if (ingestJobId) patch.ingestJobId = ingestJobId;
+    if (error) patch.error = error;
     return transition(id, 'settled', patch, transaction);
+  },
+
+  /** A settled payment's job: x402_payments.ingest_job_id (the status stays settled). */
+  linkJob(id: string, ingestJobId: string, transaction?: Transaction): Promise<boolean> {
+    return transition(id, 'settled', { ingestJobId }, transaction);
+  },
+
+  /**
+   * Reconciliation (R8, scripts/x402-reconcile-credit.ts): an `unknown` payment the operator
+   * found settled on chain. unknown -> settled with the verified hash; the caller then
+   * credits the wallet and marks it credited, in the same transaction.
+   */
+  markReconciledSettled(id: string, txHash: string, transaction?: Transaction): Promise<boolean> {
+    return transition(id, 'unknown', { status: 'settled', txHash, settledAt: new Date() }, transaction);
   },
 };

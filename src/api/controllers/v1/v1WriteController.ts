@@ -14,11 +14,14 @@ import {
 } from '../../../services/context/knowledgeContextResolver';
 import sequelize from '../../../config/db';
 import { parseYouTubeUrl } from '../../../services/youtube/urlResolver';
+import type { ProgrammaticPrincipal } from '../../../types/programmaticApi';
 
 const MAX_TITLE_LENGTH = 255;
 
-function recordUsageQuietly(keyId: string, ip?: string): void {
-  programmaticApiKeyService.recordUsage(keyId, ip).catch(err => {
+/** Stamp the key's last use. A synthesized principal (R1, F13) has no key row to stamp. */
+function recordUsageQuietly(principal: ProgrammaticPrincipal, ip?: string): void {
+  if (principal.authMode === 'x402') return;
+  programmaticApiKeyService.recordUsage(principal.keyId, ip).catch(err => {
     logger.warn(`Failed to record key usage: ${err.message}`);
   });
 }
@@ -128,7 +131,7 @@ export const createChannel = async (req: Request, res: Response, next: NextFunct
         knowledgeContextId: kc.id,
       }, { transaction: t });
 
-      if (!principal.allChannels) {
+      if (!principal.allChannels && principal.authMode !== 'x402') {
         await ApiKeyChannel.create(
           { apiKeyId: principal.keyId, channelId: created.id },
           { transaction: t },
@@ -143,7 +146,7 @@ export const createChannel = async (req: Request, res: Response, next: NextFunct
       principal.allowedChannelIds.push(channel.id);
     }
 
-    recordUsageQuietly(principal.keyId, req.ip);
+    recordUsageQuietly(principal, req.ip);
     res.status(201).json(mapChannel(channel, 0));
   } catch (error) {
     next(error);
@@ -164,7 +167,7 @@ export const addSource = async (req: Request, res: Response, next: NextFunction)
 
     const video = await v1IngestionService.addVideoSource(channel, body.youtube_video_id);
 
-    recordUsageQuietly(principal.keyId, req.ip);
+    recordUsageQuietly(principal, req.ip);
     res.status(202).json(mapVideoSource(video));
   } catch (error) {
     next(error);

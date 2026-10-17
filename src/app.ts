@@ -22,6 +22,7 @@ import { seedStripePriceIds } from './services/billing/stripeService';
 import { startUSPWorker, stopUSPWorker } from './services/usp';
 import { demoCleanupJob } from './services/demo/demoCleanupJob';
 import { staleVideoSweep } from './services/transcription/staleVideoSweep';
+import { x402RetentionSweep } from './services/x402/x402RetentionSweep';
 import { startCacheImportWorker, stopCacheImportWorker } from './services/transcription/cacheImportWorker';
 import { cacheImportQueue } from './services/transcription/cacheImportQueue';
 
@@ -521,6 +522,13 @@ if (process.env.NODE_ENV !== 'test') {
         logger.error('Failed to start stale video sweep:', error);
       }
 
+      // x402 retention sweep (T3-P3, R4): unused payer collections after X402_RETENTION_DAYS
+      try {
+        x402RetentionSweep.start();
+      } catch (error) {
+        logger.error('Failed to start x402 retention sweep:', error);
+      }
+
       // Periodic eval run retention purge (every 24 hours)
       const RETENTION_PURGE_INTERVAL = 24 * 60 * 60 * 1000;
       setInterval(() => {
@@ -580,6 +588,7 @@ process.on('SIGTERM', () => {
   stopCacheImportWorker().catch(err => logger.error('Error stopping cache import worker:', err));
   cacheImportQueue.close().catch(err => logger.error('Error closing cache import queue:', err));
   staleVideoSweep.stop();
+  x402RetentionSweep.stop();
 
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
@@ -616,6 +625,7 @@ process.on('SIGINT', () => {
   stopCacheImportWorker().catch(err => logger.error('Error stopping cache import worker:', err));
   cacheImportQueue.close().catch(err => logger.error('Error closing cache import queue:', err));
   staleVideoSweep.stop();
+  x402RetentionSweep.stop();
 
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {

@@ -299,9 +299,14 @@ export function nonceOf(paymentPayload: unknown): string | null {
 
 // ---- Failure logging ----------------------------------------------------------------------
 
-export type FailureEvent = 'x402-not-configured' | 'x402-verify-failed' | 'x402-settle-failed' | 'x402-settle-unknown';
-/** facilitator: theirs; buyer: the payment; config: our deployment; unclear: a revert the text cannot attribute. */
-export type FailureCause = 'facilitator' | 'buyer' | 'config' | 'unclear';
+export type FailureEvent =
+  | 'x402-not-configured' | 'x402-verify-failed' | 'x402-settle-failed' | 'x402-settle-unknown'
+  /** Settled, but the ledger + credit transaction failed: the money moved and is unrecorded. */
+  | 'x402-ledger-failed'
+  /** Settled and credited, but the job or the query failed: the money stays as wallet credit. */
+  | 'x402-job-failed';
+/** facilitator: theirs; buyer: the payment; config: our deployment; ours: our own failure after settle; unclear: a revert the text cannot attribute. */
+export type FailureCause = 'facilitator' | 'buyer' | 'config' | 'unclear' | 'ours';
 export interface FailureClass { cause: FailureCause; category: string }
 
 export function classifyVerifyFailure(v: VerifyClassification): FailureClass {

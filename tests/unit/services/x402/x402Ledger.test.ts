@@ -48,6 +48,9 @@ describe('x402Ledger', () => {
     ['markUnknown', () => x402Ledger.markUnknown('pay-1', { txHash: HASH, error: 'pending' }, TX), 'verified', { status: 'unknown', txHash: HASH, error: 'pending' }],
     ['markUnknown without a hash', () => x402Ledger.markUnknown('pay-1', { error: 'timeout' }, TX), 'verified', { status: 'unknown', txHash: null }],
     ['markCredited', () => x402Ledger.markCredited('pay-1', TX, 'job-1'), 'settled', { status: 'credited', ingestJobId: 'job-1' }],
+    ['markCredited with the error', () => x402Ledger.markCredited('pay-1', TX, null, 'request failed after settle'), 'settled', { status: 'credited', error: 'request failed after settle' }],
+    ['linkJob (status stays settled)', () => x402Ledger.linkJob('pay-1', 'job-1', TX), 'settled', { ingestJobId: 'job-1' }],
+    ['markReconciledSettled', () => x402Ledger.markReconciledSettled('pay-1', HASH, TX), 'unknown', { status: 'settled', txHash: HASH }],
   ] as [string, () => Promise<boolean>, string, Record<string, unknown>][])('%s: UPDATE ... WHERE status = %s; wins on 1 row, loses on 0', async (_label, call, from, patch) => {
     expect(await call()).toBe(true);
     const [sent, opts] = mockUpdate.mock.calls[0];
