@@ -128,7 +128,7 @@ function cleanupQuietly(channel: Channel, why: string): Promise<void> {
   });
 }
 
-function sourceInput(body: unknown): AcceptInput {
+export function sourceInput(body: unknown): AcceptInput {
   const b = (body ?? {}) as Record<string, unknown>;
   const input: AcceptInput = {};
   for (const field of ['url', 'channel_url', 'quote_id', 'language'] as const) {

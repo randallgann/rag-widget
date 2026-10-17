@@ -81,7 +81,7 @@ jest.mock('../../../../src/services/youtube/urlResolver', () => {
   };
 });
 
-import { ingestJobService, limits, microsToUsdString, IngestLimits } from '../../../../src/services/ingest/ingestJobService';
+import { ingestJobService, limits, microsToUsdString, IngestLimits, newQuoteId } from '../../../../src/services/ingest/ingestJobService';
 import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
 import { UrlResolveError, ResolvedVideo } from '../../../../src/services/youtube/urlResolver';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
@@ -663,5 +663,85 @@ describe('getJob', () => {
     // the same owner's job in another collection is as invisible as a stranger's
     IngestJobMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'job-3', userId: 'user-1', channelId: 'col-2' }));
     expect(await ingestJobService.getJob(token, 'job-3')).toBeNull();
+  });
+});
+
+describe('x402 quotes (T3-P2, ruling R10)', () => {
+  const x402 = {
+    authMode: 'x402' as const, keyId: 'x402', publicKeyId: 'x402', ownerUserId: '', scopes: ['write' as const],
+    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+  };
+  const payer = { ...x402, ownerUserId: 'payer-1' };
+  const payerCollection = { id: 'col-p', userId: 'payer-1', kind: 'collection' } as unknown as Channel;
+  const cachedX402 = (o: Record<string, unknown> = {}) => JSON.stringify({
+    keyId: 'x402', userId: null, channelId: null, quality: 'standard', language: null,
+    videos: [vid('aaaaaaaaaaa', 600)], rejected: [],
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 }, ...o,
+  });
+
+  beforeEach(() => {
+    mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 600)], rejected: [] }));
+  });
+
+  it('an unpaid x402 quote is cached under the x402 sentinel with userId null (no payer yet)', async () => {
+    mockRedis = { get: jest.fn(), set: jest.fn(() => Promise.resolve('OK')) };
+    const q = await ingestJobService.quote(x402, null, { url: V('aaaaaaaaaaa') });
+    const [key, json] = mockRedis.set.mock.calls[0] as [string, string];
+    expect(key).toBe(`v1:quote:x402:${q.quote_id}`);
+    expect(JSON.parse(json)).toMatchObject({ keyId: 'x402', userId: null, channelId: null });
+  });
+
+  it('an x402 principal (the payer, P3) can accept an ownerless x402 quote: no re-expansion', async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402())), set: jest.fn() };
+    await ingestJobService.accept(payer, payerCollection, { quote_id: 'qt_x' });
+    expect(mockRedis.get).toHaveBeenCalledWith('v1:quote:x402:qt_x');
+    expect(mockResolveVideos).not.toHaveBeenCalled();
+    expect(mockCheckIngestBudget).toHaveBeenCalledWith(payer, 1_000_000);
+  });
+
+  it('a keyed principal can never use an ownerless quote, even one placed under its own key id', async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402({ keyId: 'key-1' }))), set: jest.fn() };
+    await expect(ingestJobService.accept(principal, collection, { quote_id: 'qt_x' })).rejects.toMatchObject({ status: 400 });
+    expect(IngestJobMock.create).not.toHaveBeenCalled();
+  });
+
+  it("an x402 principal cannot use a keyed caller's quote (owned, or under another key id)", async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402({ userId: 'user-1' }))), set: jest.fn() };
+    await expect(ingestJobService.accept(payer, payerCollection, { quote_id: 'qt_k' })).rejects.toMatchObject({ status: 400 });
+    expect(IngestJobMock.create).not.toHaveBeenCalled();
+  });
+
+  it('keyed quotes are unchanged: stored with the owner, readable by that owner', async () => {
+    mockRedis = { get: jest.fn(), set: jest.fn(() => Promise.resolve('OK')) };
+    await ingestJobService.quote(principal, collection, { url: V('aaaaaaaaaaa') });
+    expect(JSON.parse((mockRedis.set.mock.calls[0] as [string, string])[1])).toMatchObject({ keyId: 'key-1', userId: 'user-1' });
+  });
+
+  describe('consumeQuote', () => {
+    it('deletes the quote: true for the first presentation, false for any replay', async () => {
+      const del = jest.fn<(key: string) => Promise<number>>().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
+      mockRedis = { get: jest.fn(), set: jest.fn(), del } as unknown as typeof mockRedis;
+      expect(await ingestJobService.consumeQuote(payer, 'qt_x')).toBe(true);
+      expect(await ingestJobService.consumeQuote(payer, 'qt_x')).toBe(false);
+      expect(del).toHaveBeenCalledWith('v1:quote:x402:qt_x');
+    });
+
+    it('fails closed: throws when the quote store is unavailable or errors', async () => {
+      mockRedis = null;
+      await expect(ingestJobService.consumeQuote(payer, 'qt_x')).rejects.toThrow('quote store unavailable');
+      mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(() => Promise.reject(new Error('ECONNRESET'))) } as unknown as typeof mockRedis;
+      await expect(ingestJobService.consumeQuote(payer, 'qt_x')).rejects.toThrow('ECONNRESET');
+    });
+  });
+
+  it('a quote id carries at least 128 bits of entropy (R10): 24 base62 characters from random bytes', () => {
+    // Each character is randomBytes[i] % 62: 256 % 62 = 8 values are 5/256 likely, 54 are 4/256.
+    const p5 = 5 / 256;
+    const p4 = 4 / 256;
+    const bitsPerChar = -(8 * p5 * Math.log2(p5) + 54 * p4 * Math.log2(p4));
+    expect(bitsPerChar * 24).toBeGreaterThanOrEqual(128);
+    const ids = new Set(Array.from({ length: 2000 }, () => newQuoteId()));
+    expect(ids.size).toBe(2000);
+    for (const id of ids) expect(id).toMatch(/^qt_[A-Za-z0-9]{24}$/);
   });
 });

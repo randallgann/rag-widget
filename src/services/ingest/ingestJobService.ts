@@ -98,7 +98,8 @@ export interface IngestQuote {
 /** What the quote cache holds: enough to accept without re-calling YouTube. */
 interface CachedQuote {
   keyId: string;
-  userId: string;
+  /** null = an x402 quote: at 402 time there is no payer yet (ruling R10). */
+  userId: string | null;
   /** null = quoted before any collection existed (POST /v1/quote, /v1/transcribe). */
   channelId: string | null;
   quality: IngestQuality;
@@ -331,7 +332,7 @@ class IngestJobService {
 
     const quoteId = await this.cacheQuote(principal.keyId, {
       keyId: principal.keyId,
-      userId: principal.ownerUserId,
+      userId: principal.ownerUserId || null,
       channelId: channel ? channel.id : null,
       quality,
       language: input.language ?? null,
@@ -378,7 +379,12 @@ class IngestJobService {
       // and the collection when the quote named one, so it cannot be replayed against
       // another target. A collection-less quote (channelId null) may land in any
       // collection of the same owner; accept() has already checked channel ownership.
-      if (entry.keyId !== principal.keyId || entry.userId !== principal.ownerUserId) {
+      // An x402 quote (R10) has no owner: it was priced before anyone paid. Only an x402
+      // principal may read one; P3 binds it to the payment by the signed amount and the
+      // single-use consumeQuote.
+      const ownerMatches = entry.userId === principal.ownerUserId
+        || (principal.authMode === 'x402' && entry.userId === null);
+      if (entry.keyId !== principal.keyId || !ownerMatches) {
         return null;
       }
       if (entry.channelId !== null && entry.channelId !== channel.id) {
@@ -393,6 +399,21 @@ class IngestJobService {
       logger.warn(`ingest quote cache read failed; re-expanding: ${error instanceof Error ? error.message : error}`);
       return null;
     }
+  }
+
+  /**
+   * Spend a quote: delete it so it can be presented once (ruling R10, used by P3's settle
+   * path). True only for the call that deleted it; false when it was already consumed or
+   * expired. Throws when Redis is unavailable, so a payment is never bound to a quote whose
+   * single use cannot be enforced.
+   */
+  async consumeQuote(principal: ProgrammaticPrincipal, quoteId: string): Promise<boolean> {
+    const redis = getRedisClient();
+    if (!redis) {
+      throw new Error('quote store unavailable');
+    }
+    const deleted = await redis.del(quoteCacheKey(principal.keyId, quoteId));
+    return deleted === 1;
   }
 
   /**

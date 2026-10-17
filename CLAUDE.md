@@ -246,6 +246,37 @@ is unchanged (the shim never hits the app directly).
 package/tsconfig/jest under `mcp-shim/`: `npm run build` / `lint` / `test`. Local:
 `docker compose up` adds `mcp-shim-svc` (reachable via `edge:8080/mcp`).
 
+## /v1 x402 Rail (T3)
+
+Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/core` +
+`@x402/evm`, our own orchestration in `src/api/middlewares/x402Payment.ts`; **not**
+`@x402/express`, whose verify → handler → settle order would do the work before the money moves).
+
+- **When it is active:** only with `X402_ENABLED=true`, a valid `X-Gateway-Secret` **and**
+  `X-LLM-Auth-Mode: x402`, a header only the APISIX x402 route sets. Everywhere else the
+  middleware is inert (dev without the gateway, all keyed traffic).
+- **Paid routes (R11):** `POST /v1/transcribe` (the same quote a keyed caller pays; USDC atomic
+  units = USD micros) and `POST /v1/collections/{id}/query` (the flat fee). Other paths need an
+  API key or a collection token (`Authorization: Bearer ct_…`, bearer only).
+- **Headers:** `PAYMENT-REQUIRED` (base64 `PaymentRequired`, also the 402 JSON body),
+  `PAYMENT-SIGNATURE` (the signed payment), `PAYMENT-RESPONSE` (settlement, P3).
+- **Answers:**
+  - **402**: price discovery, with `extra.quote_id` / `quote_expires_at` for transcribe;
+  - **400**: a malformed `PAYMENT-SIGNATURE`;
+  - **503**: "x402 is not configured: …" (fixed text, before any outbound call), or the
+    facilitator's `/supported` failed;
+  - **501**: a signed request before the settle path ships (P3).
+- **Config** (`src/config/x402.ts`): `X402_NETWORK` (`eip155:84532` | `eip155:8453`), `X402_PAY_TO`
+  (receive-only, public), `X402_FACILITATOR_URL` (default by network), `X402_PUBLIC_ORIGIN`
+  (`resource.url` = origin + path; never from request headers), `X402_MAX_TIMEOUT_SECONDS` (120).
+- **Secrets:** `CDP_API_KEY_ID` / `CDP_API_KEY_SECRET` come from the k8s Secret `x402-cdp`
+  only. They are never in the repo, a packet, a fixture or a log. A fresh JWT is signed per
+  facilitator call (`facilitatorClient.ts`). Failure logs (`x402Outcomes.logPaymentFailure`)
+  carry the nonce, never the payload, signature, payment header or JWT.
+- **Probe:** `npx ts-node scripts/x402/facilitator-probe.ts [--domain-only]`. It is read-only
+  (on-chain domain check, `/supported`, an unpaid verify) and is run by the owner before a
+  live check, with values in the shell only.
+
 ## GCP Billing Queries
 
 BigQuery billing export is configured for programmatic cost access.

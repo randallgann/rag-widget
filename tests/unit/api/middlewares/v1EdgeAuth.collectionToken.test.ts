@@ -207,3 +207,21 @@ describe('presentedCollectionToken', () => {
     expect(presentedCollectionToken(request('GET', '/') as unknown as Request)).toBeUndefined();
   });
 });
+
+describe('a principal set upstream passes through (T3-P2: the x402 payer)', () => {
+  it.each([['in-process', 'false'], ['trust mode', 'true']])('%s: req.principal is kept; no key, gateway or token lookup', async (_label, trust) => {
+    process.env.V1_TRUST_GATEWAY_AUTH = trust;
+    process.env.V1_GATEWAY_SHARED_SECRET = SECRET;
+    const upstream = {
+      authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'payer-1', scopes: ['write'],
+      allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+    } as ProgrammaticPrincipal;
+    const req = request('POST', '/transcribe', { Authorization: `Bearer ${TOKEN}` });
+    req.principal = upstream;
+    const { error, principal } = await run(req);
+    expect(error).toBeUndefined();
+    expect(principal).toBe(upstream);
+    expect(mockApiKeyAuth).not.toHaveBeenCalled();
+    expect(mockVerify).not.toHaveBeenCalled();
+  });
+});

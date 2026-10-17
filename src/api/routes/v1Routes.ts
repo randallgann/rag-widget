@@ -2,6 +2,7 @@ import { Router, Request, Response } from 'express';
 import { requestId, problemErrorHandler, sendProblem, problems } from '../middlewares/problemDetails';
 import { v1EdgeAuth, v1EdgeRateLimiter, v1EdgeSpendPreGate } from '../middlewares/v1GatewayTrust';
 import { v1Idempotency } from '../middlewares/v1Idempotency';
+import { x402Payment } from '../middlewares/x402Payment';
 import { postQuery } from '../controllers/v1/v1QueryController';
 import { postChat } from '../controllers/v1/v1ChatController';
 import {
@@ -43,6 +44,8 @@ import { getVideoTranscript } from '../controllers/v1/v1TranscriptController';
 const router = Router();
 
 router.use(requestId);
+// x402 rail (T3): inert unless the APISIX x402 route sent the request; must run before auth.
+router.use(x402Payment);
 router.use(v1EdgeAuth);
 router.use(v1EdgeRateLimiter);
 

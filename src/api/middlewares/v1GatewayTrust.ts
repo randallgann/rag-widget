@@ -197,6 +197,8 @@ const v1CollectionTokenAuth = async (req: Request, token: string, next: NextFunc
  * X-API-Key. Every other request takes exactly the path it took before T3.
  */
 export const v1EdgeAuth = (req: Request, res: Response, next: NextFunction) => {
+  // A principal set upstream (the x402 payer, T3-P3) is already authenticated.
+  if (req.principal) return next();
   const token = presentedCollectionToken(req);
   if (isGatewayTrustEnabled()) {
     if (token !== undefined && verifyGatewaySecret(req) && req.header(PRINCIPAL_HEADERS.keyId) === undefined) {
