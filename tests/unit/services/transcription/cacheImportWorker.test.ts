@@ -66,6 +66,27 @@ describe('handleCacheImport', () => {
     expect(mockRead.mock.invocationCallOrder[0]).toBeLessThan(mockImport.mock.invocationCallOrder[0]);
   });
 
+  it('stamps the video with the row source and track language after the import completes it', async () => {
+    mockRowFindByPk.mockResolvedValue({ ...ROW, source: 'captions', language: 'en', trackLanguage: 'en-us' });
+    await handleCacheImport(job);
+    expect(mockVideoUpdate).toHaveBeenCalledWith({ transcriptSource: 'captions', language: 'en-us' }, { where: { id: 'vid-1' } });
+    expect(mockImport.mock.invocationCallOrder[0]).toBeLessThan(mockVideoUpdate.mock.invocationCallOrder[0]);
+  });
+
+  it('without a track language the row key language is stamped', async () => {
+    mockRowFindByPk.mockResolvedValue({ ...ROW, source: 'whisper', language: 'es', trackLanguage: null });
+    await handleCacheImport(job);
+    expect(mockVideoUpdate).toHaveBeenCalledWith({ transcriptSource: 'whisper', language: 'es' }, { where: { id: 'vid-1' } });
+  });
+
+  it('a failed import stamps nothing; a failed stamp does not fail the completed import', async () => {
+    mockImport.mockRejectedValueOnce(new Error('kernel down'));
+    await expect(handleCacheImport(job)).rejects.toThrow('kernel down');
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+    mockVideoUpdate.mockRejectedValueOnce(new Error('db blip'));
+    await expect(handleCacheImport(job)).resolves.toEqual({ imported: true });
+  });
+
   it('skips an already completed video (a duplicate job) without importing', async () => {
     mockVideoFindByPk.mockResolvedValue({ ...VIDEO, processingStatus: 'completed' });
     await expect(handleCacheImport(job)).resolves.toEqual({ skipped: 'already completed' });

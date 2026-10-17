@@ -38,6 +38,18 @@ export async function handleCacheImport(job: Pick<Job<CacheImportJobData>, 'id' 
     fromCache: true,
     videoUrl: `https://www.youtube.com/watch?v=${video.youtubeId}`,
   });
+  // The import just completed the video. Stamp what the transcript is, as recordCompletion
+  // does on the fresh path (which fromCache skips): the row's actual source and the track
+  // language, else the row's key language. A stamp failure is logged, not retried: the
+  // video is already completed and a retry would skip it.
+  try {
+    await Video.update(
+      { transcriptSource: row.source, language: row.trackLanguage ?? row.language },
+      { where: { id: video.id } }
+    );
+  } catch (stampError: unknown) {
+    logger.error(`Cache import ${job.id}: could not stamp video ${videoId} from cache ${cacheId}: ${stampError instanceof Error ? stampError.message : stampError}`);
+  }
   logger.info(`Cache import ${job.id}: video ${videoId} imported from cache ${cacheId} (${data.segments.length} segments)`);
   return { imported: true };
 }
