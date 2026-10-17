@@ -103,11 +103,16 @@ describe.each([
     expect(mockApiKeyAuth).not.toHaveBeenCalled();
   });
 
-  it('accepts ?collection_token= as well', async () => {
+  it('R13: ?collection_token= is never read — a query-only token is no credential and is never looked up', async () => {
     liveToken();
     const { error, principal } = await run(request('GET', '/videos/abcdefghijk/transcript', base(), { collection_token: TOKEN }));
-    expect(error).toBeUndefined();
-    expect(principal?.allowedChannelIds).toEqual(['col-1']);
+    expect(mockVerify).not.toHaveBeenCalled();
+    expect(principal).toBeUndefined();
+    if (trust) {
+      expect(error?.status).toBe(401); // no principal headers: the unchanged trust-mode answer
+    } else {
+      expect(mockApiKeyAuth).toHaveBeenCalled(); // the key path, whose own 401 applies
+    }
   });
 
   it.each([
@@ -194,9 +199,9 @@ describe('collection token does not displace a key credential', () => {
 });
 
 describe('presentedCollectionToken', () => {
-  it('reads Bearer ct_ (any case scheme) or the query parameter, and nothing else', () => {
+  it('reads Bearer ct_ (any case scheme) and nothing else; never the query string (R13)', () => {
     expect(presentedCollectionToken(request('GET', '/', { Authorization: `bearer ${TOKEN}` }) as unknown as Request)).toBe(TOKEN);
-    expect(presentedCollectionToken(request('GET', '/', {}, { collection_token: TOKEN }) as unknown as Request)).toBe(TOKEN);
+    expect(presentedCollectionToken(request('GET', '/', {}, { collection_token: TOKEN }) as unknown as Request)).toBeUndefined();
     expect(presentedCollectionToken(request('GET', '/', {}, { collection_token: [TOKEN, TOKEN] }) as unknown as Request)).toBeUndefined();
     expect(presentedCollectionToken(request('GET', '/', { Authorization: 'Basic abc' }) as unknown as Request)).toBeUndefined();
     expect(presentedCollectionToken(request('GET', '/') as unknown as Request)).toBeUndefined();

@@ -136,20 +136,18 @@ const v1GatewayPrincipal = (req: Request, res: Response, next: NextFunction) => 
 };
 
 /**
- * A collection token (T3) presented as `Authorization: Bearer ct_...` or
- * `?collection_token=...`; undefined when neither is present. A bearer that is not a
- * ct_ token is not ours to interpret and is ignored.
+ * A collection token (T3) presented as `Authorization: Bearer ct_...`; undefined
+ * otherwise. Bearer only (ruling R13): a credential in the query string would land in
+ * the morgan, APISIX and ingress access logs, so `?collection_token=` is never read. A
+ * bearer that is not a ct_ token is not ours to interpret and is ignored.
  */
 export function presentedCollectionToken(req: Request): string | undefined {
   const authorization = req.header('authorization');
-  if (authorization) {
-    const match = /^Bearer\s+(ct_\S*)$/i.exec(authorization.trim());
-    if (match) {
-      return match[1];
-    }
+  if (!authorization) {
+    return undefined;
   }
-  const query = req.query?.collection_token;
-  return typeof query === 'string' && query !== '' ? query : undefined;
+  const match = /^Bearer\s+(ct_\S*)$/i.exec(authorization.trim());
+  return match ? match[1] : undefined;
 }
 
 /**
@@ -193,7 +191,7 @@ const v1CollectionTokenAuth = async (req: Request, token: string, next: NextFunc
  * The three edge concerns, dispatched per request so the mode flips with
  * configuration alone (additive and reversible — the M1/M2 path is intact).
  *
- * Auth also accepts a collection token (T3) when no key credential is present: in trust
+ * Auth also accepts a collection token (T3, bearer only) when no key credential is present: in trust
  * mode only behind a valid gateway secret and without gateway principal headers (a
  * request the gateway authenticated keeps that principal); in-process only without
  * X-API-Key. Every other request takes exactly the path it took before T3.
