@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterAll, jest } from '@jest/globals';
 
 // With a (fake) CDP key the client signs a JWT per call; the signer is stubbed here.
-jest.mock('@coinbase/cdp-sdk/auth', () => ({ __esModule: true, generateJwt: async () => 'eyJ.test.jwt' }));
+jest.mock('@coinbase/cdp-sdk/auth', () => ({ __esModule: true, generateJwt: async () => 'eyJ.REVIEW_JWT_MARKER.sig' }));
 import { decodePaymentRequiredHeader } from '@x402/core/http';
 import { x402Config } from '../../../../src/config/x402';
 import {
@@ -127,5 +127,43 @@ describe('decodeSignature', () => {
 
     // P3's binding check finds the requirement the payment accepted
     await expect(findMatching([requirements], decoded!, config)).resolves.toEqual(requirements);
+  });
+});
+
+describe('/supported failures never reach a log with facilitator text (P2 review finding 1)', () => {
+  const MARKER = 'SYNTHETIC_PRIVATE_DIAGNOSTIC';
+  const shapes: [string, () => { status: number; body: unknown }][] = [
+    ['503 JSON echoing a marker and our JWT', () => ({ status: 503, body: { error: MARKER, echoed: 'Bearer eyJ.REVIEW_JWT_MARKER.sig' } })],
+    ['401 non-JSON body', () => ({ status: 401, body: `<html>${MARKER} Authorization: Bearer eyJ.REVIEW_JWT_MARKER.sig</html>` })],
+    ['200 that is not JSON', () => ({ status: 200, body: `${MARKER} not json` })],
+    ['200 JSON failing the schema', () => ({ status: 200, body: { kinds: MARKER } })],
+  ];
+
+  it.each(shapes)('%s: every console channel stays clean, X402UnavailableError, retryable', async (_label, handler) => {
+    const spies = (['warn', 'log', 'error', 'info', 'debug'] as const).map(m => jest.spyOn(console, m).mockImplementation(() => undefined));
+    try {
+      stubFacilitatorFetch({ supported: handler });
+      const config = x402Config(x402Env({ X402_NETWORK: BASE, ...FAKE_CDP }));
+      await expect(resourceServer(config)).rejects.toMatchObject({ name: 'X402UnavailableError' });
+      const emitted = JSON.stringify(spies.map(s => s.mock.calls));
+      for (const needle of [MARKER, 'REVIEW_JWT_MARKER', FAKE_CDP.CDP_API_KEY_SECRET]) {
+        expect(emitted).not.toContain(needle);
+      }
+      // the SDK did warn (with our fixed text), so the check above inspected a real line
+      expect(emitted).toContain('Facilitator');
+      // and the next request retries initialization successfully
+      stubFacilitatorFetch();
+      await expect(buildRequirements({ priceUsdMicros: 1 }, config)).resolves.toMatchObject({ amount: '1' });
+    } finally {
+      spies.forEach(s => s.mockRestore());
+    }
+  });
+
+  it('the sanitized error keeps the status, so classification still works', async () => {
+    const { X402FacilitatorClient } = await import('../../../../src/services/x402/facilitatorClient');
+    stubFacilitatorFetch({ supported: () => ({ status: 503, body: { error: MARKER } }) });
+    const thrown = await new X402FacilitatorClient('https://x402.org/facilitator', null).getSupported().catch((e: unknown) => e);
+    expect(thrown).toMatchObject({ name: 'FacilitatorSupportedError', status: 503, message: 'Facilitator getSupported failed (503)' });
+    expect(String((thrown as Error).stack)).not.toContain(MARKER);
   });
 });

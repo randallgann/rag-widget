@@ -194,3 +194,30 @@ describe('redaction', () => {
     });
   });
 });
+
+describe('a settlement hash is exactly 32 bytes (P2 review finding 2)', () => {
+  it.each([1, 40, 63, 65, 66, 128])('success with a %i-digit hash is unknown, and the malformed text is dropped', (n) => {
+    const bad = `0x${'a'.repeat(n)}`;
+    const s = classifySettle({ result: { success: true, transaction: bad, network: 'eip155:8453' } });
+    expect(s).toMatchObject({ kind: 'unknown', transaction: null });
+    const e = classifySettle({ thrown: settleError(500, { success: false, errorReason: 'unexpected_error', transaction: bad }) });
+    expect(e).toMatchObject({ kind: 'unknown', transaction: null });
+  });
+
+  it('a non-hex 64-character hash is unknown too', () => {
+    expect(classifySettle({ result: { success: true, transaction: `0x${'g'.repeat(64)}` } }).kind).toBe('unknown');
+  });
+
+  it('a 64-digit hash is settled (either case)', () => {
+    expect(classifySettle({ result: { success: true, transaction: `0x${'A'.repeat(64)}` } }).kind).toBe('settled');
+    expect(classifySettle({ result: { success: true, transaction: TX } }).kind).toBe('settled');
+  });
+
+  it('logPaymentFailure drops a malformed hash and keeps a valid one', () => {
+    mockWarn.mockClear();
+    for (const transaction of [`0x${'a'.repeat(65)}`, TX]) {
+      logPaymentFailure({ event: 'x402-settle-unknown', cause: 'facilitator', category: 'settle-unknown', network: null, resource: null, payTo: null, amountAtomic: null, transaction });
+    }
+    expect(mockWarn.mock.calls.map(c => JSON.parse(String(c[0])).transaction)).toEqual([null, TX]);
+  });
+});

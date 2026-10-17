@@ -61,7 +61,8 @@ const REASON_KINDS: [ReasonKind, RegExp][] = [
 /** 400, 402 and 422 are how facilitators reject a bad payload; other statuses are on them. */
 const BUYER_STATUSES = new Set([400, 402, 422]);
 const SAFE_CODE = /^[A-Za-z0-9_.:-]{1,80}$/;
-const TX_HASH = /^0x[0-9a-fA-F]{1,128}$/;
+/** An EVM transaction hash: exactly 32 bytes. Anything else cannot prove (or reconcile) a settlement. */
+const TX_HASH = /^0x[0-9a-fA-F]{64}$/;
 const NETWORK_ID = /^[a-z0-9]{1,16}:[A-Za-z0-9-]{1,40}$/;
 const ADDRESS = /^0x[0-9a-fA-F]{40}$/;
 const SETTLEMENT_PENDING = 'settlement_pending';

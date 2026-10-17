@@ -119,10 +119,16 @@ describe('configuration problems', () => {
   });
 
   it('a /supported failure is a 503, not a 402 without requirements', async () => {
-    calls = stubFacilitatorFetch({ supported: () => ({ status: 500, body: { error: 'down' } }) });
-    const out = await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
-    expect(out.status).toBe(503);
-    expect(out.body).toMatchObject({ detail: 'x402 facilitator unavailable; retry shortly' });
+    const consoleWarn = jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      calls = stubFacilitatorFetch({ supported: () => ({ status: 500, body: { error: 'SYNTHETIC_PRIVATE_DIAGNOSTIC' } }) });
+      const out = await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
+      expect(out.status).toBe(503);
+      expect(out.body).toMatchObject({ detail: 'x402 facilitator unavailable; retry shortly' });
+      expect(JSON.stringify([consoleWarn.mock.calls, mockWarn.mock.calls, out.body])).not.toContain('SYNTHETIC_PRIVATE_DIAGNOSTIC');
+    } finally {
+      consoleWarn.mockRestore();
+    }
   });
 });
 

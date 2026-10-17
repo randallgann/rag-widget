@@ -24,6 +24,39 @@ export class FacilitatorAuthError extends Error {
   }
 }
 
+/**
+ * A /supported failure with nothing of the facilitator's answer in it. The SDK builds its
+ * getSupported error from the raw response body, and its initialize() console.warns that
+ * error, so the client replaces it before the SDK sees it (review finding, T3-P2).
+ */
+export class FacilitatorSupportedError extends Error {
+  readonly status: number | null;
+
+  constructor(status: number | null) {
+    super(status ? `Facilitator getSupported failed (${status})` : 'Facilitator getSupported failed');
+    this.name = 'FacilitatorSupportedError';
+    this.status = status;
+  }
+}
+
+function named(name: string, message: string): Error {
+  const error = new Error(message);
+  error.name = name;
+  return error;
+}
+
+/** The same failure kind, with a fixed message: never the facilitator's text. */
+function sanitizedSupportedError(thrown: unknown): Error {
+  const name = (thrown as { name?: unknown } | null)?.name;
+  const message = (thrown as { message?: unknown } | null)?.message;
+  if (thrown instanceof FacilitatorAuthError) return thrown;
+  if (name === 'FacilitatorTimeoutError') return named('FacilitatorTimeoutError', 'Facilitator supported request timed out');
+  if (name === 'FacilitatorResponseError') return named('FacilitatorResponseError', 'Facilitator supported returned an unreadable answer');
+  if (name === 'AbortError' || name === 'TimeoutError' || name === 'TypeError') return named(name, 'Facilitator supported unreachable');
+  const status = typeof message === 'string' ? /^Facilitator getSupported failed \((\d{3})\)/.exec(message) : null;
+  return new FacilitatorSupportedError(status ? Number(status[1]) : null);
+}
+
 const PATH_METHODS: Record<string, 'GET' | 'POST'> = { verify: 'POST', settle: 'POST', supported: 'GET' };
 const FACILITATOR_TIMEOUT_MS = 30_000;
 const JWT_TTL_SECONDS = 120;
@@ -38,6 +71,15 @@ export class X402FacilitatorClient extends HTTPFacilitatorClient {
     super({ url, timeoutMs: FACILITATOR_TIMEOUT_MS, createAuthHeaders: cdp ? async () => ({}) : undefined });
     this.cdp = cdp;
     this.base = new URL(this.url);
+  }
+
+  /** The SDK's getSupported (its 429 retries included), with a sanitized error. */
+  override async getSupported(): ReturnType<HTTPFacilitatorClient['getSupported']> {
+    try {
+      return await super.getSupported();
+    } catch (thrown) {
+      throw sanitizedSupportedError(thrown);
+    }
   }
 
   override async createAuthHeaders(path: string): Promise<{ headers: Record<string, string> }> {
