@@ -61,4 +61,4 @@ data:
   # The x402 routes' real-ip trusted_addresses: the k3s node's pod CIDR.
   # LEAD FILLS AT DEPLOY: kubectl get node -o jsonpath='{.items[0].spec.podCIDR}'
   # (apply-config.sh refuses this placeholder, so the configure Job fails loudly until set)
-  APISIX_TRUSTED_INGRESS_CIDR: "REPLACE_WITH_NODE_POD_CIDR"
+  APISIX_TRUSTED_INGRESS_CIDR: "10.42.0.0/24"
