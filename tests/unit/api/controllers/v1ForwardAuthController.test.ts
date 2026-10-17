@@ -52,6 +52,8 @@ describe('requiredScopeFor', () => {
     ['DELETE', '/v1/collections/col-1', 'write'],
     ['GET', '/v1/jobs/job-1', 'read'],
     ['GET', '/v1/collections', 'read'],
+    // T2-P4: the transcript endpoint is a read
+    ['GET', '/v1/videos/abcdefghijk/transcript', 'read'],
     // a nested path must not be mistaken for a collection query
     ['POST', '/v1/collections/col-1/query/extra', 'write'],
   ])('%s %s -> %s', (method, path, scope) => {
@@ -73,6 +75,7 @@ describe('isSpendingRoute', () => {
     ['POST', '/v1/quote', false],
     ['GET', '/v1/jobs/job-1', false],
     ['GET', '/v1/collections/col-1/sources', false],
+    ['GET', '/v1/videos/abcdefghijk/transcript', false],
     ['POST', '/v1/collections/col-1/sources/extra', false],
   ])('%s %s -> %s', (method, path, spending) => {
     expect(isSpendingRoute(method, path)).toBe(spending);

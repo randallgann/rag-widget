@@ -22,6 +22,7 @@ import {
   queryCollection,
   getJob
 } from '../controllers/v1/v1CollectionController';
+import { getVideoTranscript } from '../controllers/v1/v1TranscriptController';
 
 /**
  * The /v1 programmatic API surface (contract: openapi/openapi-v1.yaml).
@@ -75,6 +76,8 @@ router.get('/collections/:collectionId', getCollection);
 router.post('/collections/:collectionId/sources', v1Idempotency, v1EdgeSpendPreGate, addSources);
 router.post('/collections/:collectionId/query', v1Idempotency, v1EdgeSpendPreGate, queryCollection);
 router.get('/jobs/:jobId', getJob);
+// Transcript of a video in one of the key's collections (T2): a read, no spend gate.
+router.get('/videos/:youtubeId/transcript', getVideoTranscript);
 
 // Usage
 router.get('/usage', getUsage);

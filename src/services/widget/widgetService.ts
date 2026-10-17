@@ -61,6 +61,15 @@ interface QueryResult {
   };
 }
 
+/** A citation as chat-copilot persists it on the assistant message (camelCase JSON). */
+interface PersistedCitation {
+  link: string;
+  sourceName: string;
+  snippet?: string;
+  relevanceScore: number;
+  sourceContentType?: string;
+}
+
 interface WidgetSession {
   id: string;
   widgetId: string;
@@ -315,14 +324,12 @@ class WidgetService {
           // tokenUsage from the immediate response and records it only on the
           // persisted assistant message. Without this fetch, streamed turns
           // (e.g. /v1/chat) report zero usage and never debit the wallet.
-          if (tokenUsage.promptTokens === 0 && tokenUsage.completionTokens === 0) {
-            tokenUsage = await this.fetchLatestMessageUsage(chatId, headers);
-          }
+          const filled = await this.fillFromPersistedMessage(chatId, headers, tokenUsage, data.sources || []);
 
           return {
             answer,
-            sources: data.sources || [],
-            usage: tokenUsage
+            sources: filled.sources,
+            usage: filled.usage
           };
         }
 
@@ -359,10 +366,14 @@ class WidgetService {
           }
         }
 
+        // The stream carries no sources; read citations (and usage, when the stream sent
+        // none) off the persisted assistant message, as the other paths do.
+        const filled = await this.fillFromPersistedMessage(chatId, headers, usage, []);
+
         return {
           answer: fullAnswer,
-          sources: [], // Sources would come from RAG pipeline
-          usage
+          sources: filled.sources,
+          usage: filled.usage
         };
       } else {
         // Non-streaming response
@@ -414,14 +425,12 @@ class WidgetService {
         // Current chat-copilot omits tokenUsage from the immediate response
         // but records it on the persisted assistant message — fetch it so
         // metering isn't silently zero
-        if (tokenUsage.promptTokens === 0 && tokenUsage.completionTokens === 0) {
-          tokenUsage = await this.fetchLatestMessageUsage(chatId, headers);
-        }
+        const filled = await this.fillFromPersistedMessage(chatId, headers, tokenUsage, data.sources || []);
 
         return {
           answer,
-          sources: data.sources || [],
-          usage: tokenUsage
+          sources: filled.sources,
+          usage: filled.usage
         };
       }
     } catch (error) {
@@ -431,43 +440,96 @@ class WidgetService {
   }
 
   /**
-   * Read token usage off the most recent persisted assistant message.
-   * Chat-copilot's ChatCopilotAgent response body carries no tokenUsage, but
-   * the stored message does ({ metaPromptTemplate, responseCompletion }).
-   * Best-effort: returns zeros on any failure.
+   * Fill what the immediate chat-copilot response left out from the persisted assistant
+   * message: usage when both numbers are zero, and sources from its citations when the
+   * response carried none (T2-P4). One GET, only when something is missing.
    */
-  private async fetchLatestMessageUsage(
+  private async fillFromPersistedMessage(
+    chatId: string,
+    headers: Record<string, string>,
+    usage: { promptTokens: number; completionTokens: number },
+    sources: QueryResult['sources']
+  ): Promise<{ usage: { promptTokens: number; completionTokens: number }; sources: QueryResult['sources'] }> {
+    const needUsage = usage.promptTokens === 0 && usage.completionTokens === 0;
+    const needSources = !Array.isArray(sources) || sources.length === 0;
+    if (!needUsage && !needSources) {
+      return { usage, sources };
+    }
+    const persisted = await this.fetchLatestAssistantMessage(chatId, headers);
+    let filledUsage = usage;
+    if (needUsage) {
+      filledUsage = persisted.usage;
+      if (filledUsage.promptTokens === 0 && filledUsage.completionTokens === 0) {
+        logger.debug(`Zero token usage for chat ${chatId}; persisted tokenUsage keys: ${persisted.tokenUsageKeys ?? 'absent'}`);
+      }
+    }
+    let filledSources = Array.isArray(sources) ? sources : [];
+    if (needSources && persisted.citations.length > 0) {
+      filledSources = persisted.citations.map(citation => ({
+        documentId: citation.link || citation.sourceName,
+        title: citation.sourceName,
+        relevanceScore: citation.relevanceScore,
+        snippet: citation.snippet
+      }));
+    }
+    return { usage: filledUsage, sources: filledSources };
+  }
+
+  /**
+   * The most recent persisted assistant message (authorRole 1; messages come newest
+   * first): its token usage ({ metaPromptTemplate, responseCompletion }) and citations
+   * ({ link, sourceContentType, sourceName, snippet, relevanceScore }). Chat-copilot's
+   * immediate response carries neither. Best-effort: empty on any failure.
+   */
+  private async fetchLatestAssistantMessage(
     chatId: string,
     headers: Record<string, string>
-  ): Promise<{ promptTokens: number; completionTokens: number }> {
+  ): Promise<{ usage: { promptTokens: number; completionTokens: number }; citations: PersistedCitation[]; tokenUsageKeys?: string }> {
+    const empty = { usage: { promptTokens: 0, completionTokens: 0 }, citations: [] as PersistedCitation[] };
     try {
       const response = await fetch(`${this.apiBaseUrl}/chats/${chatId}/messages?skip=0&count=3`, {
         headers: { ...headers, 'Accept': 'application/json' }
       });
       if (!response.ok) {
-        return { promptTokens: 0, completionTokens: 0 };
+        return empty;
       }
       const messages = await response.json();
       if (!Array.isArray(messages)) {
-        return { promptTokens: 0, completionTokens: 0 };
+        return empty;
       }
-      // Messages come newest-first; authorRole 1 = assistant
-      const assistant = messages.find(
-        (m: { authorRole: unknown; tokenUsage: unknown }) => String(m.authorRole) === '1' && m.tokenUsage
-      );
+      const assistant = messages.find((m: { authorRole: unknown }) => String(m.authorRole) === '1');
       if (!assistant) {
-        return { promptTokens: 0, completionTokens: 0 };
+        return empty;
       }
       const usage = typeof assistant.tokenUsage === 'string'
         ? JSON.parse(assistant.tokenUsage)
         : assistant.tokenUsage;
+      const rawCitations = typeof assistant.citations === 'string'
+        ? JSON.parse(assistant.citations)
+        : assistant.citations;
+      const citations: PersistedCitation[] = Array.isArray(rawCitations)
+        ? rawCitations
+          .filter((c: unknown): c is Record<string, unknown> => !!c && typeof c === 'object')
+          .map((c: Record<string, unknown>) => ({
+            link: typeof c.link === 'string' ? c.link : '',
+            sourceName: typeof c.sourceName === 'string' ? c.sourceName : '',
+            snippet: typeof c.snippet === 'string' ? c.snippet : undefined,
+            relevanceScore: typeof c.relevanceScore === 'number' ? c.relevanceScore : 0,
+            sourceContentType: typeof c.sourceContentType === 'string' ? c.sourceContentType : undefined
+          }))
+          .filter((c: PersistedCitation) => c.link || c.sourceName)
+        : [];
       return {
-        promptTokens: usage.metaPromptTemplate || 0,
-        completionTokens: usage.responseCompletion || 0
+        usage: {
+          promptTokens: usage?.metaPromptTemplate || 0,
+          completionTokens: usage?.responseCompletion || 0
+        },
+        citations,
+        tokenUsageKeys: usage && typeof usage === 'object' ? Object.keys(usage).join(',') || '(empty object)' : undefined
       };
-    } catch (error: any) {
-      logger.warn(`Failed to fetch token usage for chat ${chatId}: ${error.message}`);
-      return { promptTokens: 0, completionTokens: 0 };
+    } catch (error: unknown) {
+      logger.warn(`Failed to fetch the persisted assistant message for chat ${chatId}: ${error instanceof Error ? error.message : error}`);
+      return empty;
     }
   }
 

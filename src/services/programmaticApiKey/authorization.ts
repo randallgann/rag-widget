@@ -44,6 +44,22 @@ export async function authorizeChannelAccess(
 }
 
 /**
+ * authorizeChannelAccess, then 404 unless the row is a collection (T1 ruling 2). Shared by
+ * the collections façade and collection-scoped reads such as the transcript endpoint (T2).
+ */
+export async function authorizeCollectionAccess(
+  principal: ProgrammaticPrincipal,
+  collectionId: string,
+  action: ProgrammaticAction
+): Promise<Channel> {
+  const channel = await authorizeChannelAccess(principal, collectionId, action);
+  if (channel.kind !== 'collection') {
+    throw problems.notFound(`Collection '${collectionId}' does not exist.`);
+  }
+  return channel;
+}
+
+/**
  * Scope-only check for endpoints without a channel in the path
  * (e.g. GET /v1/channels, GET /v1/usage).
  */

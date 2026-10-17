@@ -6,7 +6,7 @@ import IngestJob from '../../../db/models/IngestJob';
 import Video from '../../../db/models/Video';
 import sequelize from '../../../config/db';
 import { logger } from '../../../config/logger';
-import { authorizeChannelAccess, requireScope } from '../../../services/programmaticApiKey/authorization';
+import { authorizeCollectionAccess, requireScope } from '../../../services/programmaticApiKey/authorization';
 import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
 import { ingestJobService, AcceptInput } from '../../../services/ingest/ingestJobService';
 import { v1QueryService } from '../../../services/v1/v1QueryService';
@@ -15,7 +15,7 @@ import {
   ensureKnowledgeContext,
   collectionName,
 } from '../../../services/context/knowledgeContextResolver';
-import { ProgrammaticPrincipal, ProgrammaticAction } from '../../../types/programmaticApi';
+import { ProgrammaticPrincipal } from '../../../types/programmaticApi';
 import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
 import { mapCollection, mapJob } from './mappers';
 import { listChannelsOfKind, videoCountsByChannel } from './v1ChannelController';
@@ -38,17 +38,7 @@ function recordUsageQuietly(keyId: string, ip?: string): void {
 }
 
 /** authorizeChannelAccess, then 404 unless the row is a collection (ruling 2). */
-async function authorizeCollection(
-  principal: ProgrammaticPrincipal,
-  collectionId: string,
-  action: ProgrammaticAction
-): Promise<Channel> {
-  const channel = await authorizeChannelAccess(principal, collectionId, action);
-  if (channel.kind !== 'collection') {
-    throw problems.notFound(`Collection '${collectionId}' does not exist.`);
-  }
-  return channel;
-}
+const authorizeCollection = authorizeCollectionAccess;
 
 /**
  * Create the collection row, its knowledge_contexts registry row (origin 'collection'),

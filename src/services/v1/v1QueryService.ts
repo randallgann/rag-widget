@@ -1,4 +1,6 @@
+import { Op } from 'sequelize';
 import Channel from '../../db/models/Channel';
+import type Video from '../../db/models/Video';
 import Widget from '../../db/models/Widget';
 import { widgetService } from '../widget/widgetService';
 import sequelize from '../../config/db';
@@ -107,7 +109,7 @@ class V1QueryService {
       const feeCharged = await this.chargeFlatFee(principal, channel);
       return {
         answer: result.answer,
-        citations: this.mapCitations(result.sources),
+        citations: await this.mapCitations(result.sources, channel),
         session_id: session.id,
         usage: {
           input_tokens: inputTokens,
@@ -149,7 +151,7 @@ class V1QueryService {
 
     return {
       answer: result.answer,
-      citations: this.mapCitations(result.sources),
+      citations: await this.mapCitations(result.sources, channel),
       session_id: session.id,
       usage: {
         input_tokens: inputTokens,
@@ -194,24 +196,101 @@ class V1QueryService {
   }
 
   /**
-   * Map the retrieval pathway's source shape onto the /v1 Citation contract.
-   * All current sources are videos (DM1); locators are best-effort because
-   * chat-copilot does not always return timestamps.
+   * Map the retrieval pathway's source shape onto the /v1 Citation contract (T2-P4).
+   * chat-copilot's document id for a transcript passage is video_<contentId>_<NNN>, where
+   * contentId is what rag-widget sent at import (the DB uuid since T0, a YouTube id for
+   * older imports) and NNN the segment index. source_id is that id (else the raw document
+   * id); locator.url is the watch URL when it resolves to a video of this channel; and
+   * locator.start_seconds comes from the cache object when available (R6). Citations are
+   * deduped by source_id keeping the highest score. Never fails the answer.
    */
-  private mapCitations(
-    sources: Array<{ documentId: string; title: string; relevanceScore: number; snippet?: string }> | undefined
-  ): V1Citation[] {
-    if (!sources || !Array.isArray(sources)) {
+  private async mapCitations(
+    sources: Array<{ documentId: string; title: string; relevanceScore: number; snippet?: string }> | undefined,
+    channel: Channel
+  ): Promise<V1Citation[]> {
+    if (!sources || !Array.isArray(sources) || sources.length === 0) {
       return [];
     }
-    return sources.map(source => ({
-      type: 'video' as const,
-      source_id: source.documentId,
-      ...(source.title && { title: source.title }),
-      ...(source.snippet && { snippet: source.snippet }),
-      ...(typeof source.relevanceScore === 'number' && { score: source.relevanceScore }),
-      locator: {}
-    }));
+    const DOCUMENT_ID = /^video_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9_-]{11})_(\d{3})$/i;
+    const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+    // `fromVideoDoc`: only ids taken from a video_<id>_<NNN> document id are looked up as videos.
+    type Parsed = { sourceId: string; fromVideoDoc: boolean; segment?: number; title?: string; snippet?: string; score?: number };
+    const bySource = new Map<string, Parsed>();
+    for (const source of sources) {
+      if (!source || typeof source.documentId !== 'string') continue;
+      const match = DOCUMENT_ID.exec(source.documentId);
+      const parsed: Parsed = {
+        sourceId: match ? match[1] : source.documentId,
+        fromVideoDoc: !!match,
+        segment: match ? Number(match[2]) : undefined,
+        title: source.title || undefined,
+        snippet: source.snippet || undefined,
+        score: typeof source.relevanceScore === 'number' ? source.relevanceScore : undefined,
+      };
+      const existing = bySource.get(parsed.sourceId);
+      if (!existing || (parsed.score ?? -Infinity) > (existing.score ?? -Infinity)) {
+        bySource.set(parsed.sourceId, parsed);
+      }
+    }
+    const parsedList = [...bySource.values()];
+
+    const videoIds = parsedList.filter(p => p.fromVideoDoc).map(p => p.sourceId);
+    const uuids = videoIds.filter(id => UUID.test(id));
+    const youtubeIds = videoIds.filter(id => !UUID.test(id));
+    let videos: Video[] = [];
+    if (uuids.length > 0 || youtubeIds.length > 0) {
+      try {
+        // Imported lazily: only answers with transcript citations load the model graph.
+        const { default: VideoModel } = await import('../../db/models/Video');
+        videos = await VideoModel.findAll({
+          where: {
+            channelId: channel.id,
+            [Op.or]: [
+              ...(uuids.length > 0 ? [{ id: uuids }] : []),
+              ...(youtubeIds.length > 0 ? [{ youtubeId: youtubeIds }] : []),
+            ],
+          },
+          attributes: ['id', 'youtubeId', 'transcriptCacheId'],
+        });
+      } catch (error: unknown) {
+        logger.warn(`v1 citations: could not resolve sources for channel ${channel.id}: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+    const resolve = (p: { sourceId: string; fromVideoDoc: boolean }) =>
+      p.fromVideoDoc ? videos.find(v => v.id === p.sourceId || v.youtubeId === p.sourceId) : undefined;
+
+    let starts = new Map<string, number[]>();
+    const rowIds = parsedList
+      .filter(p => p.segment !== undefined)
+      .map(p => resolve(p)?.transcriptCacheId)
+      .filter((id): id is string => !!id);
+    if (rowIds.length > 0) {
+      try {
+        const { segmentStartsFor } = await import('./citationLocator');
+        starts = await segmentStartsFor(rowIds);
+      } catch (error: unknown) {
+        logger.debug(`v1 citations: no start_seconds: ${error instanceof Error ? error.message : error}`);
+      }
+    }
+
+    return parsedList.map(p => {
+      const video = resolve(p);
+      const start = video?.transcriptCacheId && p.segment !== undefined
+        ? starts.get(video.transcriptCacheId)?.[p.segment]
+        : undefined;
+      return {
+        type: 'video' as const,
+        source_id: p.sourceId,
+        ...(p.title && { title: p.title }),
+        ...(p.snippet && { snippet: p.snippet }),
+        ...(p.score !== undefined && { score: p.score }),
+        locator: {
+          ...(video && { url: `https://www.youtube.com/watch?v=${video.youtubeId}` }),
+          ...(typeof start === 'number' && { start_seconds: start }),
+        },
+      };
+    });
   }
 }
 

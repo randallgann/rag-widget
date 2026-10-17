@@ -114,7 +114,11 @@ export function mapVideoSource(video: Video): Record<string, unknown> {
     error: status === 'error' ? (video.processingError || 'Processing failed') : null,
     youtube_video_id: video.youtubeId,
     url: `https://www.youtube.com/watch?v=${video.youtubeId}`,
-    ...(video.durationSeconds != null && { duration_seconds: video.durationSeconds })
+    ...(video.durationSeconds != null && { duration_seconds: video.durationSeconds }),
+    // T2: what produced the transcript, and its language (the caption track's when the
+    // worker reported one, else the requested one)
+    ...(video.transcriptSource != null && { transcript_source: video.transcriptSource }),
+    ...(video.language != null && { language: video.language })
   };
 }
 
