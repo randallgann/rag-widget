@@ -290,8 +290,10 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   - `settled → credited`: the job or query failed after settle, and the money stays as credit;
   - `unknown` or stale `verified` (a crash mid-settle) → reconciled by hand with
     `scripts/x402-reconcile-credit.ts` (dry-run by default). The chain decides, through USDC
-    `authorizationState(payer, nonce)`. If used, the operator passes `--tx`, whose receipt must
-    carry `AuthorizationUsed`, and the row goes `→ settled → credited`. If unused and the signed
+    `authorizationState(payer, nonce)`. If used, the operator passes `--tx`. Its receipt must
+    carry, from USDC, both `AuthorizationUsed(payer, nonce)` and `Transfer(payer → pay_to,
+    amount)`, and the row goes `→ settled → credited`. A used nonce without that transfer is
+    never credited ("nonce used elsewhere"). If unused and the signed
     window (kept on the row) has passed, the row goes `→ failed`.
 - **Payer identity:** the payer is the address the facilitator recovered, which must equal
   `authorization.from`. Each address has a shadow user (`user_kind = 'x402_payer'`), and the

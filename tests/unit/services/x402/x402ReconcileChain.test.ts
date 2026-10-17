@@ -18,18 +18,28 @@ jest.mock('../../../../src/db/models/X402Payment', () => ({ __esModule: true, de
 jest.mock('../../../../src/config/db', () => ({ __esModule: true, default: {} }));
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({ __esModule: true, tokenTrackingService: {} }));
 
-import { keccak256, toBytes, pad } from 'viem';
+import { keccak256, toBytes, pad, toHex } from 'viem';
 import { viemChainReader } from '../../../../src/services/x402/x402Reconcile';
 
 const ASSET = '0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913';
 const PAYER = '0x1111111111111111111111111111111111111111';
 const NONCE = `0x${'4e'.repeat(32)}`;
 const TX = `0x${'cd'.repeat(32)}`;
+const PAY_TO = '0xE83376A42D248166Df738112D922fb4f9a656B30';
+const AMOUNT = '316000';
+const word = (a: string) => pad(a.toLowerCase() as `0x${string}`, { size: 32 });
 const usedLog = (o: Partial<{ address: string; topics: string[] }> = {}) => ({
   address: ASSET,
-  topics: [keccak256(toBytes('AuthorizationUsed(address,bytes32)')), pad(PAYER as `0x${string}`, { size: 32 }), NONCE],
+  topics: [keccak256(toBytes('AuthorizationUsed(address,bytes32)')), word(PAYER), NONCE],
+  data: '0x',
   ...o,
 });
+const transferLog = (o: Partial<{ address: string; from: string; to: string; value: string }> = {}) => ({
+  address: o.address ?? ASSET,
+  topics: [keccak256(toBytes('Transfer(address,address,uint256)')), word(o.from ?? PAYER), word(o.to ?? PAY_TO)],
+  data: pad(toHex(BigInt(o.value ?? AMOUNT)), { size: 32 }),
+});
+const check = () => viemChainReader().transactionUsedAuthorization('eip155:8453', ASSET, TX, PAYER, NONCE, PAY_TO, AMOUNT);
 
 beforeEach(() => { jest.clearAllMocks(); delete process.env.X402_RPC_URL; });
 
@@ -44,9 +54,27 @@ describe('viemChainReader', () => {
     expect(mockTransport.mock.calls[1][0]).toBe('https://rpc.example/base');
   });
 
-  it('a successful receipt carrying AuthorizationUsed(payer, nonce) from the USDC contract matches', async () => {
-    mockReceipt.mockImplementation(async () => ({ status: 'success', logs: [{ address: '0xother', topics: [] }, usedLog()] }));
-    expect(await viemChainReader().transactionUsedAuthorization('eip155:8453', ASSET, TX, PAYER, NONCE)).toBe(true);
+  it('a successful receipt with AuthorizationUsed(payer, nonce) AND Transfer(payer -> pay_to, amount) from USDC matches', async () => {
+    mockReceipt.mockImplementation(async () => ({ status: 'success', logs: [{ address: '0xother', topics: [], data: '0x' }, usedLog(), transferLog()] }));
+    expect(await check()).toBe(true);
+  });
+
+  it.each([
+    ['no Transfer at all (AuthorizationUsed alone)', [usedLog()]],
+    ['a Transfer to another recipient (the nonce paid someone else)', [usedLog(), transferLog({ to: '0x2222222222222222222222222222222222222222' })]],
+    ['a Transfer of another amount', [usedLog(), transferLog({ value: '1' })]],
+    ['a Transfer from someone else', [usedLog(), transferLog({ from: '0x3333333333333333333333333333333333333333' })]],
+    ['a Transfer emitted by another contract', [usedLog(), transferLog({ address: '0x0000000000000000000000000000000000000001' })]],
+    ['the Transfer without the AuthorizationUsed', [transferLog()]],
+  ])('does not bind (ruling 19c): %s', async (_label, logs) => {
+    mockReceipt.mockImplementation(async () => ({ status: 'success', logs }));
+    expect(await check()).toBe(false);
+  });
+
+  it('without payTo and the amount there is nothing to bind to: false, and no RPC call', async () => {
+    mockReceipt.mockImplementation(async () => ({ status: 'success', logs: [usedLog(), transferLog()] }));
+    expect(await viemChainReader().transactionUsedAuthorization('eip155:8453', ASSET, TX, PAYER, NONCE)).toBe(false);
+    expect(mockReceipt).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -56,8 +84,8 @@ describe('viemChainReader', () => {
     ['another nonce', { status: 'success', logs: [usedLog({ topics: [usedLog().topics[0], usedLog().topics[1], `0x${'99'.repeat(32)}`] })] }],
     ['another event', { status: 'success', logs: [usedLog({ topics: [keccak256(toBytes('Transfer(address,address,uint256)')), usedLog().topics[1], NONCE] })] }],
   ])('does not match %s', async (_label, receipt) => {
-    mockReceipt.mockImplementation(async () => receipt);
-    expect(await viemChainReader().transactionUsedAuthorization('eip155:8453', ASSET, TX, PAYER, NONCE)).toBe(false);
+    mockReceipt.mockImplementation(async () => ({ ...receipt, logs: [...receipt.logs, transferLog()] }));
+    expect(await check()).toBe(false);
   });
 
   it('an unsupported network is an error (reconcile turns it into a refusal)', async () => {

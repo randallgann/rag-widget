@@ -15,9 +15,13 @@ import { x402Ledger } from './x402Ledger';
  *                    live request can still be working on it
  *
  * The chain decides, through the USDC contract's EIP-3009 `authorizationState(payer, nonce)`:
- *   used    -> money moved. With --tx, the transaction's receipt must carry the matching
- *              AuthorizationUsed log; --apply then moves the row -> settled -> credited and
- *              credits the payer's shadow wallet once, in one transaction. Never a job.
+ *   used    -> the nonce is spent, but not necessarily on THIS payment (the payer chooses the
+ *              nonce and could have signed another authorization with it). With --tx, the same
+ *              receipt must carry, from the USDC contract, AuthorizationUsed(payer, nonce) AND
+ *              Transfer(payer -> pay_to, amount_atomic) (ruling 19c); --apply then moves the row
+ *              -> settled -> credited and credits the payer's shadow wallet once, in one
+ *              transaction. Never a job. Without that binding: never credited ("nonce used
+ *              elsewhere"; a stale verified row becomes unknown).
  *   unused  -> if the authorization window has passed it can never settle: --apply marks
  *              the row failed (nothing moved, nothing credited). Inside the window: refused.
  *
@@ -35,8 +39,17 @@ export const RECONCILE_SKEW_SECONDS = 120;
 export interface ChainReader {
   /** EIP-3009 authorizationState(authorizer, nonce): true once the authorization was used. */
   authorizationUsed(network: string, asset: string, authorizer: string, nonce: string): Promise<boolean>;
-  /** Whether a successful transaction's receipt carries AuthorizationUsed(authorizer, nonce) from asset. */
-  transactionUsedAuthorization(network: string, asset: string, txHash: string, authorizer: string, nonce: string): Promise<boolean>;
+  /**
+   * Whether a successful transaction's receipt carries, both from the asset (USDC) contract,
+   * AuthorizationUsed(authorizer, nonce) AND Transfer(from = authorizer, to = payTo, value =
+   * amountAtomic) (ruling 19c): the nonce was spent on THIS payment, not on another
+   * authorization the payer signed with the same nonce. False when payTo or the amount is not
+   * given (nothing to bind to).
+   */
+  transactionUsedAuthorization(
+    network: string, asset: string, txHash: string, authorizer: string, nonce: string,
+    payTo?: string, amountAtomic?: string
+  ): Promise<boolean>;
 }
 
 export interface ReconcileInput {
@@ -50,7 +63,7 @@ export interface ReconcileInput {
 export interface ReconcileResult {
   ok: boolean;
   applied: boolean;
-  outcome?: 'credit' | 'fail';
+  outcome?: 'credit' | 'fail' | 'unbound';
   lines: string[];
 }
 
@@ -75,17 +88,27 @@ export function viemChainReader(rpcUrl?: string): ChainReader {
         args: [authorizer as `0x${string}`, nonce as `0x${string}`],
       });
     },
-    async transactionUsedAuthorization(network, asset, txHash, authorizer, nonce) {
-      const { keccak256, toBytes, pad } = await import('viem');
+    async transactionUsedAuthorization(network, asset, txHash, authorizer, nonce, payTo, amountAtomic) {
+      if (!payTo || !ADDRESS.test(payTo) || !amountAtomic || !/^\d{1,78}$/.test(amountAtomic)) return false;
+      const { keccak256, toBytes, pad, toHex } = await import('viem');
       const receipt = await (await client(network)).getTransactionReceipt({ hash: txHash as `0x${string}` });
       if (receipt.status !== 'success') return false;
-      const topic = keccak256(toBytes('AuthorizationUsed(address,bytes32)'));
-      const authorizerTopic = pad(authorizer.toLowerCase() as `0x${string}`, { size: 32 }).toLowerCase();
-      return receipt.logs.some(log =>
-        log.address.toLowerCase() === asset.toLowerCase()
-        && log.topics[0]?.toLowerCase() === topic
-        && log.topics[1]?.toLowerCase() === authorizerTopic
+      const usdc = asset.toLowerCase();
+      const word = (address: string) => pad(address.toLowerCase() as `0x${string}`, { size: 32 }).toLowerCase();
+      const authorizationUsed = keccak256(toBytes('AuthorizationUsed(address,bytes32)'));
+      const transfer = keccak256(toBytes('Transfer(address,address,uint256)'));
+      const value = pad(toHex(BigInt(amountAtomic)), { size: 32 }).toLowerCase();
+      const fromUsdc = receipt.logs.filter(log => log.address.toLowerCase() === usdc);
+      const used = fromUsdc.some(log =>
+        log.topics[0]?.toLowerCase() === authorizationUsed
+        && log.topics[1]?.toLowerCase() === word(authorizer)
         && log.topics[2]?.toLowerCase() === nonce.toLowerCase());
+      const paid = fromUsdc.some(log =>
+        log.topics[0]?.toLowerCase() === transfer
+        && log.topics[1]?.toLowerCase() === word(authorizer)
+        && log.topics[2]?.toLowerCase() === word(payTo)
+        && (log.data ?? '').toLowerCase() === value);
+      return used && paid;
     },
   };
 }
@@ -140,11 +163,23 @@ export async function reconcileCredit(input: ReconcileInput, chain: ChainReader 
     }
     let matches: boolean;
     try {
-      matches = await chain.transactionUsedAuthorization(row.network, row.asset, input.txHash, row.payerAddress, row.nonce);
+      matches = await chain.transactionUsedAuthorization(
+        row.network, row.asset, input.txHash, row.payerAddress, row.nonce, row.payTo, String(row.amountAtomic)
+      );
     } catch {
       return refuse('could not read the transaction receipt; nothing written');
     }
-    if (!matches) return refuse('--tx is not a successful transaction carrying AuthorizationUsed for this payer and nonce');
+    if (!matches) {
+      // Ruling 19c: the nonce is used, but this receipt does not show it paying THIS payment
+      // (AuthorizationUsed + Transfer(payer -> pay_to, amount) from USDC). Never credit; a
+      // stale verified row becomes unknown with that reason (on --apply), an unknown row stays.
+      const why = 'nonce used elsewhere: --tx does not carry AuthorizationUsed(payer, nonce) and Transfer(payer -> pay_to, amount) from USDC';
+      if (input.apply && from === 'verified') {
+        await x402Ledger.markUnknown(row.id, { error: 'nonce used elsewhere' });
+        return { ok: false, applied: true, outcome: 'unbound', lines: [...lines, `REFUSED ${why}`, 'APPLIED: verified -> unknown ("nonce used elsewhere"); nothing credited.'] };
+      }
+      return { ...refuse(why), outcome: 'unbound' };
+    }
     if (!input.apply) {
       return { ok: true, applied: false, outcome: 'credit', lines: [...lines, `DRY RUN: would mark settled and credit ${micros} USD micros to user ${row.payerUserId}. Nothing written; rerun with --apply.`] };
     }

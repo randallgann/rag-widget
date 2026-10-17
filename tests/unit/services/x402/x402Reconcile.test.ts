@@ -11,6 +11,7 @@ const mockCredit = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockReconciled = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const mockCredited = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const mockFailed = jest.fn<(...a: unknown[]) => Promise<boolean>>();
+const mockUnknown = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const TX = { id: 'tx' };
 jest.mock('../../../../src/db/models/X402Payment', () => ({ __esModule: true, default: { findByPk: async () => row } }));
 jest.mock('../../../../src/config/db', () => ({ __esModule: true, default: { transaction: (cb: (t: unknown) => unknown) => Promise.resolve(cb(TX)) } }));
@@ -21,6 +22,7 @@ jest.mock('../../../../src/services/x402/x402Ledger', () => ({
     markReconciledSettled: (...a: unknown[]) => mockReconciled(...a),
     markCredited: (...a: unknown[]) => mockCredited(...a),
     markFailed: (...a: unknown[]) => mockFailed(...a),
+    markUnknown: (...a: unknown[]) => mockUnknown(...a),
   },
 }));
 
@@ -44,14 +46,14 @@ const chain: ChainReader = {
     if (used instanceof Error) throw used;
     return used;
   },
-  async transactionUsedAuthorization(network, asset, txHash, authorizer, nonce) {
-    chainCalls.push(`receipt ${txHash} ${authorizer} ${nonce}`);
+  async transactionUsedAuthorization(network, asset, txHash, authorizer, nonce, payTo, amountAtomic) {
+    chainCalls.push(`receipt ${txHash} ${authorizer} ${nonce} ${payTo} ${amountAtomic}`);
     if (receiptMatches instanceof Error) throw receiptMatches;
     return receiptMatches;
   },
 };
 
-const writes = () => mockReconciled.mock.calls.length + mockCredit.mock.calls.length + mockCredited.mock.calls.length + mockFailed.mock.calls.length;
+const writes = () => mockReconciled.mock.calls.length + mockCredit.mock.calls.length + mockCredited.mock.calls.length + mockFailed.mock.calls.length + mockUnknown.mock.calls.length;
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -67,6 +69,7 @@ beforeEach(() => {
   mockReconciled.mockImplementation(async () => true);
   mockCredited.mockImplementation(async () => true);
   mockFailed.mockImplementation(async () => true);
+  mockUnknown.mockImplementation(async () => true);
 });
 
 describe('used authorization -> credit once', () => {
@@ -75,7 +78,8 @@ describe('used authorization -> credit once', () => {
       row!.status = status;
       const r = await reconcileCredit({ paymentId: 'pay-1', txHash: HASH, apply: false, now }, chain);
       expect(r).toMatchObject({ ok: true, applied: false, outcome: 'credit' });
-      expect(chainCalls).toEqual([`state eip155:8453 ${ASSET} ${PAYER} ${NONCE}`, `receipt ${HASH} ${PAYER} ${NONCE}`]);
+      // the receipt check is bound to this payment's pay_to and amount (ruling 19c)
+      expect(chainCalls).toEqual([`state eip155:8453 ${ASSET} ${PAYER} ${NONCE}`, `receipt ${HASH} ${PAYER} ${NONCE} 0xdef 316000`]);
       expect(writes()).toBe(0);
     }
   );
@@ -107,7 +111,7 @@ describe('used authorization -> credit once', () => {
 
   it.each([
     ['no --tx', undefined, true, /pass --tx/],
-    ['a --tx whose receipt does not carry the authorization', HASH, false, /not a successful transaction/],
+    ['a --tx whose receipt does not carry the authorization', HASH, false, /nonce used elsewhere/],
     ['a receipt read failure', HASH, new Error('rpc'), /could not read the transaction receipt/],
   ] as [string, string | undefined, boolean | Error, RegExp][])('refuses %s, writing nothing', async (_label, tx, receipt, why) => {
     row!.txHash = null;
@@ -121,6 +125,35 @@ describe('used authorization -> credit once', () => {
   it('refuses a --tx different from the hash the facilitator reported', async () => {
     const r = await reconcileCredit({ paymentId: 'pay-1', txHash: `0x${'ee'.repeat(32)}`, apply: true, now: afterWindow }, chain);
     expect(r.ok).toBe(false);
+    expect(writes()).toBe(0);
+  });
+});
+
+describe('used, but the receipt does not bind the nonce to THIS payment (ruling 19c)', () => {
+  beforeEach(() => { receiptMatches = false; });
+
+  it.each([['unknown'], ['verified']])('%s row, dry run: refused "nonce used elsewhere", nothing written', async (status) => {
+    row!.status = status;
+    row!.txHash = null;
+    const r = await reconcileCredit({ paymentId: 'pay-1', txHash: HASH, apply: false, now: afterWindow }, chain);
+    expect(r).toMatchObject({ ok: false, applied: false, outcome: 'unbound' });
+    expect(r.lines.join('\n')).toMatch(/nonce used elsewhere/);
+    expect(writes()).toBe(0);
+  });
+
+  it('a stale verified row --apply: -> unknown with "nonce used elsewhere", never credited', async () => {
+    Object.assign(row!, { status: 'verified', txHash: null });
+    const r = await reconcileCredit({ paymentId: 'pay-1', txHash: HASH, apply: true, now: afterWindow }, chain);
+    expect(r).toMatchObject({ ok: false, applied: true, outcome: 'unbound' });
+    expect(mockUnknown).toHaveBeenCalledWith('pay-1', { error: 'nonce used elsewhere' });
+    expect(mockCredit).not.toHaveBeenCalled();
+    expect(mockReconciled).not.toHaveBeenCalled();
+  });
+
+  it('an unknown row --apply: stays unknown, never credited', async () => {
+    row!.txHash = null;
+    const r = await reconcileCredit({ paymentId: 'pay-1', txHash: HASH, apply: true, now: afterWindow }, chain);
+    expect(r).toMatchObject({ ok: false, outcome: 'unbound' });
     expect(writes()).toBe(0);
   });
 });
