@@ -4,14 +4,16 @@ import IngestJob from '../../../db/models/IngestJob';
 import TranscriptCache from '../../../db/models/TranscriptCache';
 import { logger } from '../../../config/logger';
 import { authorizeCollectionAccess } from '../../../services/programmaticApiKey/authorization';
+import { tokenCollectionId } from '../../../services/x402/collectionTokenPrincipal';
 import { normalizeLanguage, transcriptCacheService } from '../../../services/transcription/transcriptCacheService';
 import { problems } from '../../middlewares/problemDetails';
 
 /**
  * GET /v1/videos/{youtubeId}/transcript (T2-P4): the transcript of a video in one of the
  * key owner's collections, served from the canonical transcript-cache object.
- * Ownership-gated through collection_id (T3 adds collection_token). A read, not a
- * spending route.
+ * Ownership-gated through collection_id; a collection token (T3) reads its own
+ * collection instead, and collection_id then defaults to it. A read, not a spending
+ * route.
  */
 
 const YOUTUBE_ID = /^[A-Za-z0-9_-]{11}$/;
@@ -65,7 +67,7 @@ export const getVideoTranscript = async (req: Request, res: Response, next: Next
         { field: 'youtubeId', message: 'must match ^[A-Za-z0-9_-]{11}$' },
       ]);
     }
-    const collectionId = req.query.collection_id;
+    const collectionId = req.query.collection_id ?? tokenCollectionId(principal) ?? undefined;
     if (typeof collectionId !== 'string' || collectionId.trim() === '') {
       throw problems.badRequest('collection_id is required.', [
         { field: 'collection_id', message: 'required: the collection that holds the video' },

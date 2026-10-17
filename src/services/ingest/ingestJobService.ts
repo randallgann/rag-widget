@@ -682,6 +682,9 @@ class IngestJobService {
   async getJob(principal: ProgrammaticPrincipal, jobId: string): Promise<IngestJob | null> {
     const job = await IngestJob.findByPk(jobId);
     if (!job || job.userId !== principal.ownerUserId) return null;
+    // A channel-scoped principal (a scoped key, or a collection token, T3) reads only the
+    // jobs of collections it is scoped to, never the owner's other jobs.
+    if (!principal.allChannels && !principal.allowedChannelIds.includes(job.channelId)) return null;
     return job;
   }
 }

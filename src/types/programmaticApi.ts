@@ -19,6 +19,14 @@ export interface ProgrammaticPrincipal {
   rateLimitPerMinute: number;
   /** Per-key period spend cap in native tokens (B5); null = no per-key cap */
   tokenBudgetPeriod: number | null;
+  /**
+   * How the caller authenticated (T3). Absent = 'api_key', so every existing principal is
+   * unchanged. 'x402' = a principal the app synthesized rather than loaded from a key row:
+   * the x402 rail's payer (keyId 'x402', ruling R1) or a collection token (keyId 'ct').
+   * Neither has a programmatic_api_keys row, so key-only writes (allowlist rows, usage
+   * stamps) are skipped for it.
+   */
+  authMode?: 'api_key' | 'x402';
 }
 
 export type ProgrammaticAction = ProgrammaticApiKeyScope;

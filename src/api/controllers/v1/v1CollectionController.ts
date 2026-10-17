@@ -31,8 +31,10 @@ import { validateCreateChannelBody } from './v1WriteController';
 
 const MAX_QUERY_LENGTH = 4000;
 
-function recordUsageQuietly(keyId: string, ip?: string): void {
-  programmaticApiKeyService.recordUsage(keyId, ip).catch(err => {
+/** Stamp the key's last use. An x402 principal (R1) has no key row, so nothing to stamp. */
+function recordUsageQuietly(principal: ProgrammaticPrincipal, ip?: string): void {
+  if (principal.authMode === 'x402') return;
+  programmaticApiKeyService.recordUsage(principal.keyId, ip).catch(err => {
     logger.warn(`Failed to record key usage: ${err.message}`);
   });
 }
@@ -42,9 +44,15 @@ const authorizeCollection = authorizeCollectionAccess;
 
 /**
  * Create the collection row, its knowledge_contexts registry row (origin 'collection'),
- * the FK and the key's allowlist entry in ONE transaction, like createChannel.
+ * the FK, the key's allowlist entry and the collection's first collection token (T3) in
+ * ONE transaction, like createChannel. The token's plaintext exists only in the return
+ * value: the caller sends it once, or drops it when the collection is not kept (its row
+ * cascades with the collection).
  */
-async function createCollectionRow(principal: ProgrammaticPrincipal, title: string): Promise<Channel> {
+async function createCollectionRow(
+  principal: ProgrammaticPrincipal,
+  title: string
+): Promise<{ collection: Channel; collectionToken: string }> {
   return sequelize.transaction(async (t) => {
     const created = await Channel.create({
       name: title,
@@ -67,10 +75,14 @@ async function createCollectionRow(principal: ProgrammaticPrincipal, title: stri
       knowledgeContextId: kc.id,
     }, { transaction: t });
 
-    if (!principal.allChannels) {
+    // An x402 principal (R1) has no key row to allowlist; it owns by user id.
+    if (!principal.allChannels && principal.authMode !== 'x402') {
       await ApiKeyChannel.create({ apiKeyId: principal.keyId, channelId: created.id }, { transaction: t });
     }
-    return created;
+    // Lazy: keeps the token model out of this controller's import graph until it is used.
+    const { collectionTokenService } = await import('../../../services/x402/collectionTokenService');
+    const { token } = await collectionTokenService.mint(created.id, t);
+    return { collection: created, collectionToken: token };
   });
 }
 
@@ -168,13 +180,13 @@ export const createCollection = async (req: Request, res: Response, next: NextFu
     requireScope(principal, 'write');
     const { title } = validateCreateChannelBody(req.body);
 
-    const collection = await createCollectionRow(principal, title);
+    const { collection, collectionToken } = await createCollectionRow(principal, title);
     if (!principal.allChannels) {
       principal.allowedChannelIds.push(collection.id);
     }
 
-    recordUsageQuietly(principal.keyId, req.ip);
-    res.status(201).json(mapCollection(collection, 0));
+    recordUsageQuietly(principal, req.ip);
+    res.status(201).json({ ...mapCollection(collection, 0), collection_token: collectionToken });
   } catch (error) {
     next(error);
   }
@@ -232,7 +244,7 @@ export const addSources = async (req: Request, res: Response, next: NextFunction
       sourceInput(req.body),
       req.header('Idempotency-Key') || undefined
     );
-    recordUsageQuietly(principal.keyId, req.ip);
+    recordUsageQuietly(principal, req.ip);
     res.status(202).json(mapJob(job));
   } catch (error) {
     next(error);
@@ -250,7 +262,9 @@ export const addSources = async (req: Request, res: Response, next: NextFunction
  *     winner's job and collection, and remove our unused, verifiably empty one.
  *
  * collection_id always comes from the job, so it can never point at the wrong
- * collection. No collection_token in T1 (ruling 1; added in T3).
+ * collection. collection_token (T3) is in the 202 only when this request created the
+ * job's collection: a replay (either branch above) answers without one, since its
+ * plaintext was sent once and only its hash is stored.
  */
 export const transcribe = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -271,7 +285,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
       }
     }
 
-    const collection = await createCollectionRow(principal, title);
+    const { collection, collectionToken } = await createCollectionRow(principal, title);
     let job;
     try {
       job = await ingestJobService.accept(principal, collection, input, idempotencyKey);
@@ -283,12 +297,16 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
     if (job.channelId !== collection.id) {
       // A concurrent request with the same Idempotency-Key won; its job lives elsewhere.
       await cleanupQuietly(collection, 'superseded by an idempotent replay');
-    } else if (!principal.allChannels) {
+      recordUsageQuietly(principal, req.ip);
+      res.status(202).json(mapJob(job));
+      return;
+    }
+    if (!principal.allChannels) {
       principal.allowedChannelIds.push(collection.id);
     }
 
-    recordUsageQuietly(principal.keyId, req.ip);
-    res.status(202).json(mapJob(job));
+    recordUsageQuietly(principal, req.ip);
+    res.status(202).json({ ...mapJob(job), collection_token: collectionToken });
   } catch (error) {
     next(error);
   }
@@ -327,7 +345,7 @@ export const queryCollection = async (req: Request, res: Response, next: NextFun
       billing: 'flat'
     });
 
-    recordUsageQuietly(principal.keyId, req.ip);
+    recordUsageQuietly(principal, req.ip);
     res.json(result);
   } catch (error) {
     next(error);

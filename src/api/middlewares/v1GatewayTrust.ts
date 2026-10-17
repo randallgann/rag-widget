@@ -7,6 +7,7 @@ import { v1SpendPreGate } from './v1SpendPreGate';
 import { VALID_SCOPES } from '../../services/programmaticApiKey/programmaticApiKeyService';
 import { ProgrammaticApiKeyScope } from '../../db/models/ProgrammaticApiKey';
 import { ProgrammaticPrincipal } from '../../types/programmaticApi';
+import { principalFromCollectionToken } from '../../services/x402/collectionTokenPrincipal';
 
 /**
  * Gateway trust mode for /v1 (M3, blocker B2).
@@ -135,11 +136,81 @@ const v1GatewayPrincipal = (req: Request, res: Response, next: NextFunction) => 
 };
 
 /**
+ * A collection token (T3) presented as `Authorization: Bearer ct_...` or
+ * `?collection_token=...`; undefined when neither is present. A bearer that is not a
+ * ct_ token is not ours to interpret and is ignored.
+ */
+export function presentedCollectionToken(req: Request): string | undefined {
+  const authorization = req.header('authorization');
+  if (authorization) {
+    const match = /^Bearer\s+(ct_\S*)$/i.exec(authorization.trim());
+    if (match) {
+      return match[1];
+    }
+  }
+  const query = req.query?.collection_token;
+  return typeof query === 'string' && query !== '' ? query : undefined;
+}
+
+/**
+ * What a collection token may call: GET on its collection's job status, the collection,
+ * its sources and its transcripts. Everything else (writes, queries, quotes, usage,
+ * listings) is 403 for a token, before any controller runs. Paths are relative to /v1.
+ */
+const TOKEN_READABLE_PATHS = [
+  /^\/jobs\/[^/]+\/?$/,
+  /^\/collections\/[^/]+\/?$/,
+  /^\/channels\/[^/]+\/?$/,
+  /^\/channels\/[^/]+\/sources\/?$/,
+  /^\/sources\/[^/]+\/?$/,
+  /^\/videos\/[^/]+\/transcript\/?$/,
+];
+
+export function isCollectionTokenRoute(req: Request): boolean {
+  return req.method === 'GET' && TOKEN_READABLE_PATHS.some(pattern => pattern.test(req.path));
+}
+
+/** Collection-token resolution: 401 unless the token is live, 403 off the read paths. */
+const v1CollectionTokenAuth = async (req: Request, token: string, next: NextFunction) => {
+  try {
+    const principal = await principalFromCollectionToken(token);
+    if (!principal) {
+      return next(problems.unauthorized('Invalid or revoked collection token.'));
+    }
+    if (!isCollectionTokenRoute(req)) {
+      return next(problems.forbidden(
+        "A collection token only reads its collection: GET the job, the collection, its sources or a video's transcript."
+      ));
+    }
+    req.principal = principal;
+    next();
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
  * The three edge concerns, dispatched per request so the mode flips with
  * configuration alone (additive and reversible — the M1/M2 path is intact).
+ *
+ * Auth also accepts a collection token (T3) when no key credential is present: in trust
+ * mode only behind a valid gateway secret and without gateway principal headers (a
+ * request the gateway authenticated keeps that principal); in-process only without
+ * X-API-Key. Every other request takes exactly the path it took before T3.
  */
-export const v1EdgeAuth = (req: Request, res: Response, next: NextFunction) =>
-  isGatewayTrustEnabled() ? v1GatewayPrincipal(req, res, next) : v1ApiKeyAuth(req, res, next);
+export const v1EdgeAuth = (req: Request, res: Response, next: NextFunction) => {
+  const token = presentedCollectionToken(req);
+  if (isGatewayTrustEnabled()) {
+    if (token !== undefined && verifyGatewaySecret(req) && req.header(PRINCIPAL_HEADERS.keyId) === undefined) {
+      return v1CollectionTokenAuth(req, token, next);
+    }
+    return v1GatewayPrincipal(req, res, next);
+  }
+  if (token !== undefined && !req.header('X-API-Key')) {
+    return v1CollectionTokenAuth(req, token, next);
+  }
+  return v1ApiKeyAuth(req, res, next);
+};
 
 export const v1EdgeRateLimiter = (req: Request, res: Response, next: NextFunction) =>
   isGatewayTrustEnabled() ? next() : v1RateLimiter(req, res, next);

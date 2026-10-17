@@ -652,4 +652,16 @@ describe('getJob', () => {
     IngestJobMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'job-2', userId: 'someone-else' }));
     expect(await ingestJobService.getJob(principal, 'job-2')).toBeNull();
   });
+  it('a channel-scoped principal (a collection token, T3) reads only the jobs of its collections', async () => {
+    const token = {
+      ...principal, authMode: 'x402' as const, keyId: 'ct', publicKeyId: 'ct', scopes: ['read' as const],
+      allChannels: false, allowedChannelIds: ['col-1'],
+    };
+    IngestJobMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'job-1', userId: 'user-1', channelId: 'col-1' }));
+    expect(await ingestJobService.getJob(token, 'job-1')).toMatchObject({ id: 'job-1' });
+
+    // the same owner's job in another collection is as invisible as a stranger's
+    IngestJobMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'job-3', userId: 'user-1', channelId: 'col-2' }));
+    expect(await ingestJobService.getJob(token, 'job-3')).toBeNull();
+  });
 });

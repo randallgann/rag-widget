@@ -85,6 +85,8 @@ import ProgrammaticApiKeyAudit from './db/models/ProgrammaticApiKeyAudit';
 import KnowledgeContext from './db/models/KnowledgeContext';
 import IngestJob from './db/models/IngestJob';
 import TranscriptCache from './db/models/TranscriptCache';
+import X402Payment from './db/models/X402Payment';
+import CollectionToken from './db/models/CollectionToken';
 import { evalRunnerService } from './services/eval/evalRunnerService';
 
 // Import routes
@@ -410,7 +412,7 @@ app.use(errorHandler);
 // KC-16: KnowledgeContext MUST be in this record — a model absent from it never gets
 // associate() called, so its belongsTo/hasMany edges (and Channel's/Widget's
 // `knowledgeContext` association) would silently never load.
-const models: Record<string, any> = { User, Channel, Video, Widget, KnowledgeContext, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult, ProgrammaticApiKey, ApiKeyChannel, ProgrammaticApiKeyAudit, IngestJob, TranscriptCache };
+const models: Record<string, any> = { User, Channel, Video, Widget, KnowledgeContext, ChatSession, ChatMessage, Upload, Folder, Transcript, ApiKey, UserApiKey, ContentSource, UserActivityLog, WidgetUsp, GuardrailEvent, EvalSuite, EvalScenario, EvalRun, EvalRunResult, ProgrammaticApiKey, ApiKeyChannel, ProgrammaticApiKeyAudit, IngestJob, TranscriptCache, X402Payment, CollectionToken };
 Object.values(models).forEach(model => {
   if ('associate' in model && typeof model.associate === 'function') {
     model.associate(models);

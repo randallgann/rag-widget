@@ -344,7 +344,7 @@ CREATE TABLE IF NOT EXISTS model_pricing (
 CREATE TABLE IF NOT EXISTS token_transactions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest')),  -- 'ingest': migration 016
+    transaction_type VARCHAR(50) NOT NULL CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest', 'x402_credit')),  -- 'ingest': migration 016; 'x402_credit': 018
     tokens INTEGER NOT NULL,
     description TEXT,
     chat_session_id UUID REFERENCES chat_sessions(id) ON DELETE SET NULL,
@@ -1294,3 +1294,96 @@ CREATE INDEX IF NOT EXISTS idx_videos_transcript_cache_id ON videos(transcript_c
 
 COMMENT ON COLUMN videos.transcript_cache_id IS
     'Transcript cache entry this video''s text came from (FK added in 017, ON DELETE SET NULL).';
+
+-- ============================================================================
+-- x402 rail schema and collection tokens (migration 018, T3)
+-- ============================================================================
+--
+-- These are the SAME idempotent statements as database/migrations/018_x402.sql — keep
+-- them in sync. The widened CHECK (token_transactions.transaction_type += 'x402_credit')
+-- is edited inline in its CREATE TABLE above; the migration drops and re-adds it under the
+-- same auto-generated name. The dangling-id UPDATE is a no-op on a fresh database and is
+-- kept so the two stay identical.
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS user_kind VARCHAR(16) NOT NULL DEFAULT 'person'
+    CONSTRAINT users_user_kind_check CHECK (user_kind IN ('person', 'x402_payer'));
+
+CREATE INDEX IF NOT EXISTS idx_users_user_kind ON users(user_kind);
+
+COMMENT ON COLUMN users.user_kind IS
+    '''person'' = a signed-up user; ''x402_payer'' = the shadow user of a wallet that paid through the x402 rail (auth0_id x402|<network>:<address>, no trial).';
+
+ALTER TABLE channels ADD COLUMN IF NOT EXISTS last_accessed_at TIMESTAMP WITH TIME ZONE;
+
+CREATE INDEX IF NOT EXISTS idx_channels_kind_last_accessed ON channels(kind, last_accessed_at);
+
+COMMENT ON COLUMN channels.last_accessed_at IS
+    'Last read by collection token or paid query (T3). NULL = never. The x402 retention sweep only considers collections owned by x402_payer users.';
+
+CREATE TABLE IF NOT EXISTS x402_payments (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    payer_user_id UUID NOT NULL REFERENCES users(id) ON DELETE RESTRICT,
+    network VARCHAR(32) NOT NULL,
+    payer_address VARCHAR(42) NOT NULL,
+    asset VARCHAR(42) NOT NULL,
+    amount_atomic NUMERIC(38,0) NOT NULL,
+    pay_to VARCHAR(42) NOT NULL,
+    resource TEXT NOT NULL,
+    quote_id VARCHAR(64),
+    ingest_job_id UUID REFERENCES ingest_jobs(id) ON DELETE SET NULL,
+    scheme VARCHAR(16) NOT NULL DEFAULT 'exact',
+    status VARCHAR(16) NOT NULL
+        CONSTRAINT x402_payments_status_check CHECK (status IN ('verified', 'settled', 'failed', 'credited', 'unknown')),
+    tx_hash VARCHAR(66) UNIQUE,
+    nonce VARCHAR(66) NOT NULL,
+    raw_requirements JSONB NOT NULL,
+    error TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    settled_at TIMESTAMP WITH TIME ZONE,
+    CONSTRAINT x402_payments_nonce_unique UNIQUE (network, nonce)
+);
+
+CREATE INDEX IF NOT EXISTS idx_x402_payments_payer ON x402_payments(payer_user_id, created_at);
+
+COMMENT ON TABLE x402_payments IS
+    'One row per x402 payment (T3). UNIQUE (network, nonce) is the idempotency key; status verified|settled|failed|credited|unknown (unknown = settle outcome not confirmed, reconciled by hand). amount_atomic is in the asset''s smallest unit (USDC: 6 decimals).';
+
+UPDATE ingest_jobs SET x402_payment_id = NULL
+WHERE x402_payment_id IS NOT NULL
+  AND NOT EXISTS (SELECT 1 FROM x402_payments p WHERE p.id = ingest_jobs.x402_payment_id);
+
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname = 'fk_ingest_jobs_x402_payment') THEN
+        ALTER TABLE ingest_jobs ADD CONSTRAINT fk_ingest_jobs_x402_payment
+            FOREIGN KEY (x402_payment_id) REFERENCES x402_payments(id) ON DELETE SET NULL;
+    END IF;
+END $$;
+
+COMMENT ON COLUMN ingest_jobs.x402_payment_id IS
+    'x402 payment that funded this job (FK added in 018, ON DELETE SET NULL). NULL for API-key jobs.';
+
+CREATE TABLE IF NOT EXISTS collection_tokens (
+    id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+    collection_id UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    token_hash CHAR(64) NOT NULL UNIQUE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_used_at TIMESTAMP WITH TIME ZONE,
+    revoked_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX IF NOT EXISTS idx_collection_tokens_collection ON collection_tokens(collection_id);
+
+COMMENT ON TABLE collection_tokens IS
+    'Shareable read tokens (ct_...) for one collection (T3). Only sha256(token) as hex is stored; the plaintext is returned once at mint. Revoked when revoked_at is set.';
+
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS x402_payment_id UUID
+    REFERENCES x402_payments(id) ON DELETE SET NULL;
+
+CREATE INDEX IF NOT EXISTS idx_token_transactions_x402_payment_id
+    ON token_transactions(x402_payment_id)
+    WHERE x402_payment_id IS NOT NULL;
+
+COMMENT ON COLUMN token_transactions.x402_payment_id IS
+    'x402 payment this transaction credits (transaction_type ''x402_credit''). NULL for every other transaction.';

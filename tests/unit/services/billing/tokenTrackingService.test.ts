@@ -1055,3 +1055,83 @@ describe('TokenTrackingService ingest metering (T1)', () => {
     });
   });
 });
+
+describe('TokenTrackingService x402 credit (T3, ruling R2)', () => {
+  let service: TokenTrackingService;
+  type Row = Record<string, unknown>;
+  const tx = { LOCK: { UPDATE: 'UPDATE', SHARE: 'SHARE' } } as unknown as Parameters<TokenTrackingService['creditUsd']>[4];
+  const PAYMENT = 'pay-1';
+  const findByPk = User.findByPk as MockFn;
+  const ttFindOne = TokenTransaction.findOne as MockFn;
+  const ttCreate = TokenTransaction.create as MockFn;
+
+  const shadowWallet = () => {
+    const user: Row & { update?: jest.Mock } = { id: 'payer-1', tokenBalance: 0, trialTokensRemaining: 0, subscriptionStatus: 'none' };
+    user.update = jest.fn().mockImplementation((patch: unknown) => { Object.assign(user, patch); return Promise.resolve(user); });
+    findByPk.mockResolvedValue(user);
+    return user;
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TokenTrackingService();
+    ttCreate.mockImplementation((row: unknown) => Promise.resolve({ id: 'tt-credit', ...(row as Row) }));
+  });
+
+  it('locks the user row on the CALLER transaction and records an x402_credit row linked to the payment', async () => {
+    const user = shadowWallet();
+    ttFindOne.mockResolvedValue(null);
+
+    // $0.10 = 317 tokens, the same figure debitUsd charges for $0.10
+    const result = await service.creditUsd('payer-1', 100_000, 'x402 eip155:84532 0xabc', PAYMENT, tx);
+
+    expect(findByPk).toHaveBeenCalledWith('payer-1', { transaction: tx, lock: 'UPDATE' });
+    expect(ttFindOne).toHaveBeenCalledWith({ where: { x402PaymentId: PAYMENT, transactionType: 'x402_credit' }, transaction: tx });
+    expect(result).toEqual({ tokens: 317, alreadyCredited: false, tokenTransactionId: 'tt-credit' });
+    expect(user.update).toHaveBeenCalledWith({ tokenBalance: 317 }, { transaction: tx });
+    expect(ttCreate).toHaveBeenCalledWith(
+      { userId: 'payer-1', transactionType: 'x402_credit', tokens: 317, description: 'x402 eip155:84532 0xabc', x402PaymentId: PAYMENT },
+      { transaction: tx }
+    );
+    expect(sequelize.transaction).not.toHaveBeenCalled();
+  });
+
+  it.each([1, 316, 317, 100_000, 999_999, 1_000_000, 12_345_678])(
+    'credit then debit of %p micros leaves the shadow wallet at exactly 0 (same rounding)',
+    async (micros) => {
+      const user = shadowWallet();
+      ttFindOne.mockResolvedValue(null);
+
+      const credit = await service.creditUsd('payer-1', micros, 'c', PAYMENT, tx);
+      const debit = await service.debitUsd('payer-1', micros, 'd', null, 'job-1', tx);
+
+      expect(credit.tokens).toBe(debit.tokens);
+      expect(user.tokenBalance).toBe(0);
+      expect(user.trialTokensRemaining).toBe(0);
+    }
+  );
+
+  it('is idempotent per payment: an existing credit is returned and nothing is added', async () => {
+    const user = shadowWallet();
+    ttFindOne.mockResolvedValue({ id: 'tt-old', tokens: 317 });
+
+    const result = await service.creditUsd('payer-1', 100_000, 'c', PAYMENT, tx);
+
+    expect(result).toEqual({ tokens: 317, alreadyCredited: true, tokenTransactionId: 'tt-old' });
+    expect(user.update).not.toHaveBeenCalled();
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it.each([0, -1, 1.5, Number.NaN])('rejects %p micros before touching the wallet', async (micros) => {
+    shadowWallet();
+    await expect(service.creditUsd('payer-1', micros, 'c', PAYMENT, tx)).rejects.toThrow(/positive whole number/);
+    expect(findByPk).not.toHaveBeenCalled();
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it('throws when the payer user does not exist', async () => {
+    findByPk.mockResolvedValue(null);
+    await expect(service.creditUsd('ghost', 100_000, 'c', PAYMENT, tx)).rejects.toThrow('User ghost not found');
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+});

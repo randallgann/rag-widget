@@ -38,7 +38,7 @@ export interface IngestJobAttributes {
   priceUsdMicros: number;
   creditedUsdMicros: number;
   apiKeyId: string | null;
-  /** No FK until T3 creates the payments table. */
+  /** x402_payments.id (FK added in 018); null for API-key jobs. */
   x402PaymentId: string | null;
   quoteId: string | null;
   idempotencyKey: string | null;
@@ -103,6 +103,10 @@ class IngestJob
     IngestJob.hasMany(models.Video, {
       foreignKey: 'ingestJobId',
       as: 'videos'
+    });
+    IngestJob.belongsTo(models.X402Payment, {
+      foreignKey: 'x402PaymentId',
+      as: 'x402Payment'
     });
   }
 }

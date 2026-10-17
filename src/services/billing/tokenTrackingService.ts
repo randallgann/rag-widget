@@ -62,6 +62,14 @@ export interface IngestRefundResult {
   tokenTransactionId: string;
 }
 
+export interface X402CreditResult {
+  /** Wallet tokens credited (same conversion as the ingest debit, rounded up). */
+  tokens: number;
+  /** True when this payment was already credited; nothing was added this time. */
+  alreadyCredited: boolean;
+  tokenTransactionId: string;
+}
+
 export class TokenTrackingService {
   /**
    * Consume tokens for a user, using trial tokens first, then paid tokens
@@ -499,6 +507,54 @@ export class TokenTrackingService {
 
     logger.info(`Refunded ${tokens} tokens to user ${userId} for failed video ${videoId} of ingest job ${ingestJobId}`);
     return { tokens, tokenTransactionId: record.id };
+  }
+
+  /**
+   * Credit a settled x402 payment to the payer's shadow wallet (T3, ruling R2), on the
+   * CALLER's transaction, so the ledger row, the credit and the ingest debit that follows
+   * commit or roll back together. Locks the user row (SELECT ... FOR UPDATE) and converts
+   * USD micros to tokens with usdMicrosToTokens — the conversion debitUsd uses — so a
+   * settled payment credits exactly what the job it pays for debits.
+   *
+   * Idempotent per payment: if an 'x402_credit' transaction for x402PaymentId already
+   * exists it is returned and nothing is added. Credits the paid balance; credits never
+   * leave the shadow wallet (there are no on-chain refunds). Does not broadcast.
+   */
+  async creditUsd(
+    userId: string,
+    usdMicros: number,
+    description: string,
+    x402PaymentId: string,
+    transaction: Transaction
+  ): Promise<X402CreditResult> {
+    if (!Number.isSafeInteger(usdMicros) || usdMicros <= 0) {
+      throw new Error(`creditUsd needs a positive whole number of USD micros, got ${usdMicros}`);
+    }
+    const tokens = usdMicrosToTokens(usdMicros);
+    const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!user) {
+      throw new Error(`User ${userId} not found`);
+    }
+
+    const existing = await TokenTransaction.findOne({
+      where: { x402PaymentId, transactionType: 'x402_credit' },
+      transaction
+    });
+    if (existing) {
+      return { tokens: existing.tokens, alreadyCredited: true, tokenTransactionId: existing.id };
+    }
+
+    await user.update({ tokenBalance: user.tokenBalance + tokens }, { transaction });
+    const record = await TokenTransaction.create({
+      userId,
+      transactionType: 'x402_credit',
+      tokens,
+      description,
+      x402PaymentId
+    }, { transaction });
+
+    logger.info(`Credited x402 payment ${x402PaymentId}: ${usdMicros} USD micros = ${tokens} tokens to user ${userId}`);
+    return { tokens, alreadyCredited: false, tokenTransactionId: record.id };
   }
 
   /**

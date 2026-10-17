@@ -171,3 +171,49 @@ it('a GCS read failure becomes a 500 (v1 error handler)', async () => {
 it('formatTimestamp', () => {
   expect([0, 59.9, 60, 3599, 3600, 36000].map(formatTimestamp)).toEqual(['0:00:00', '0:00:59', '0:01:00', '0:59:59', '1:00:00', '10:00:00']);
 });
+
+describe('by collection token (T3)', () => {
+  const tokenPrincipal = {
+    authMode: 'x402', keyId: 'ct', publicKeyId: 'ct', ownerUserId: 'u-1', scopes: ['read'],
+    allChannels: false, allowedChannelIds: ['coll-1'], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  };
+  async function callAs(principal: unknown, query: Record<string, unknown>): Promise<Result> {
+    const result: Result = { status: 200, headers: {} };
+    const res = {
+      setHeader: (k: string, v: string) => { result.headers[k] = v; },
+      json: (b: unknown) => { result.body = b; return res; },
+    } as unknown as Response;
+    const req = { principal, params: { youtubeId: YT }, query } as unknown as Request;
+    await getVideoTranscript(req, res, (error?: unknown) => {
+      result.error = error;
+      result.status = error instanceof ProblemError ? error.status : 500;
+    });
+    return result;
+  }
+
+  it("200 without collection_id: the token's own collection is authorized and read", async () => {
+    const r = await callAs(tokenPrincipal, {});
+    expect(r.status).toBe(200);
+    expect(mockAuthorize).toHaveBeenCalledWith(tokenPrincipal, 'coll-1', 'read');
+    expect(mockVideoFindOne).toHaveBeenCalledWith({ where: { channelId: 'coll-1', youtubeId: YT, processingStatus: 'completed' } });
+    expect(r.body).toMatchObject({ collection_id: 'coll-1', youtube_id: YT });
+  });
+
+  it("404 for a video that is not in the token's collection", async () => {
+    mockVideoFindOne.mockResolvedValue(null);
+    const r = await callAs(tokenPrincipal, {});
+    expect(r.status).toBe(404);
+  });
+
+  it('an explicit collection_id still goes through the authorization gate (which scopes the token)', async () => {
+    mockAuthorize.mockRejectedValue(problems.forbidden("This key is not scoped to channel 'coll-2'."));
+    const r = await callAs(tokenPrincipal, { collection_id: 'coll-2' });
+    expect(mockAuthorize).toHaveBeenCalledWith(tokenPrincipal, 'coll-2', 'read');
+    expect(r.status).toBe(403);
+  });
+
+  it('a key principal without collection_id is still a 400 (no default)', async () => {
+    const r = await callAs({ keyId: 'key-1', ownerUserId: 'u-1', scopes: ['read'], allChannels: true, allowedChannelIds: [] }, {});
+    expect(r.status).toBe(400);
+  });
+});

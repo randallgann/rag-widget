@@ -18,6 +18,27 @@ function warnFailOpen(reason: string): void {
   }
 }
 
+/**
+ * Response fields a replay never repeats: a collection token's plaintext is sent once
+ * (T3) and must not sit in Redis for the replay window.
+ */
+const SEND_ONCE_FIELDS = ['collection_token'];
+
+function replayableBody(body: unknown): unknown {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return body;
+  }
+  const record = body as Record<string, unknown>;
+  if (!SEND_ONCE_FIELDS.some(field => field in record)) {
+    return body;
+  }
+  const copy = { ...record };
+  for (const field of SEND_ONCE_FIELDS) {
+    delete copy[field];
+  }
+  return copy;
+}
+
 /** v1:idem:<keyId>:<sha256(Idempotency-Key)> — hashing bounds key length/charset */
 function idempotencyRedisKey(keyId: string, idempotencyKey: string): string {
   const digest = crypto.createHash('sha256').update(idempotencyKey.substring(0, 255)).digest('hex');
@@ -29,7 +50,8 @@ function idempotencyRedisKey(keyId: string, idempotencyKey: string): string {
  * are recognized across replicas: (key id, Idempotency-Key) -> the original
  * response, held for 24h. A replay returns that response verbatim (marked
  * X-Idempotency-Replayed: true) without re-executing the action — no second
- * Pub/Sub publish, no duplicate row. Successful (2xx) JSON responses only;
+ * Pub/Sub publish, no duplicate row. Send-once fields (a collection token) are
+ * dropped from the stored copy, so a replay answers without them. Successful (2xx) JSON responses only;
  * errors are not cached, so a failed request may be retried with the same
  * key.
  *
@@ -74,7 +96,7 @@ export const v1Idempotency = async (req: Request, res: Response, next: NextFunct
   res.json = (body: unknown) => {
     if (res.statusCode >= 200 && res.statusCode < 300) {
       redis
-        .set(redisKey, JSON.stringify({ status: res.statusCode, body }), 'EX', TTL_SECONDS)
+        .set(redisKey, JSON.stringify({ status: res.statusCode, body: replayableBody(body) }), 'EX', TTL_SECONDS)
         .catch((error: Error) => warnFailOpen(`failed to store response: ${error.message}`));
     }
     return originalJson(body);

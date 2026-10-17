@@ -162,6 +162,13 @@ jest.mock('../../../../src/services/programmaticApiKey/programmaticApiKeyService
 jest.mock('../../../../src/services/v1/v1IngestionService', () => ({ __esModule: true, v1IngestionService: {} }));
 jest.mock('../../../../src/services/v1/v1QueryService', () => ({ __esModule: true, v1QueryService: {} }));
 
+// T3: collections mint their first collection token in the creation transaction.
+const mockMintToken = jest.fn();
+jest.mock('../../../../src/services/x402/collectionTokenService', () => ({
+  __esModule: true,
+  collectionTokenService: { mint: (...a: unknown[]) => mockMintToken(...a) },
+}));
+
 import { transcribe } from '../../../../src/api/controllers/v1/v1CollectionController';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
 import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
@@ -186,6 +193,7 @@ async function post(headers: Record<string, string> = {}, p: ProgrammaticPrincip
 }
 
 beforeEach(() => {
+  mockMintToken.mockImplementation(async () => ({ token: 'ct_test-token', id: 'tok-1' }));
   jest.clearAllMocks();
   store.channels.clear(); store.kcs.clear(); store.allowlist = []; store.jobs.clear(); store.videos.clear();
   seq = 0;

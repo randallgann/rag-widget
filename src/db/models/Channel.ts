@@ -35,6 +35,8 @@ export interface ChannelAttributes {
    * NEVER a naming input — the collection name comes only from the knowledge-context resolver.
    */
   kind: 'channel' | 'collection';
+  /** Migration 018 (T3): last read by collection token or paid query; null = never. */
+  lastAccessedAt: Date | null;
   channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
@@ -56,7 +58,7 @@ export interface ChannelAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
-  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' | 'kind' |
+  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' | 'kind' | 'lastAccessedAt' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -72,6 +74,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public qdrantCollectionName!: string | null;
   public knowledgeContextId!: string | null;
   public kind!: 'channel' | 'collection';
+  public lastAccessedAt!: Date | null;
   public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
@@ -180,6 +183,11 @@ Channel.init(
       allowNull: false,
       defaultValue: 'channel',
       field: 'kind'
+    },
+    lastAccessedAt: {
+      type: DataTypes.DATE,
+      allowNull: true,
+      field: 'last_accessed_at'
     },
     channelType: {
       type: DataTypes.ENUM('public', 'owned'),

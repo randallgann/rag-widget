@@ -6,7 +6,7 @@ jest.mock('../../../../src/db/models/Channel', () => ({
 }));
 
 import Channel from '../../../../src/db/models/Channel';
-import { authorizeChannelAccess, requireScope } from '../../../../src/services/programmaticApiKey/authorization';
+import { authorizeChannelAccess, authorizeCollectionAccess, requireScope } from '../../../../src/services/programmaticApiKey/authorization';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
 import { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
 
@@ -109,5 +109,32 @@ describe('requireScope', () => {
       expect(error).toBeInstanceOf(ProblemError);
       expect((error as ProblemError).status).toBe(403);
     }
+  });
+});
+
+describe('a collection-token principal through the unchanged gate (T3)', () => {
+  const token = principal({
+    authMode: 'x402', keyId: 'ct', publicKeyId: 'ct', scopes: ['read'], allChannels: false, allowedChannelIds: ['col-1'],
+  });
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('reads its own collection', async () => {
+    findOneMock.mockReturnValue(Promise.resolve({ id: 'col-1', userId: 'user-1', kind: 'collection' }));
+    await expect(authorizeCollectionAccess(token, 'col-1', 'read')).resolves.toMatchObject({ id: 'col-1' });
+  });
+
+  it("403 for the same owner's other collection (allowlist), 404 for another owner's", async () => {
+    findOneMock.mockReturnValue(Promise.resolve({ id: 'col-2', userId: 'user-1', kind: 'collection' }));
+    await expectProblem(authorizeCollectionAccess(token, 'col-2', 'read'), 403);
+    findOneMock.mockReturnValue(Promise.resolve({ id: 'col-9', userId: 'user-9', kind: 'collection' }));
+    await expectProblem(authorizeCollectionAccess(token, 'col-9', 'read'), 404);
+  });
+
+  it('403 for query or write even on its own collection', async () => {
+    findOneMock.mockReturnValue(Promise.resolve({ id: 'col-1', userId: 'user-1', kind: 'collection' }));
+    await expectProblem(authorizeCollectionAccess(token, 'col-1', 'query'), 403);
+    await expectProblem(authorizeCollectionAccess(token, 'col-1', 'write'), 403);
   });
 });

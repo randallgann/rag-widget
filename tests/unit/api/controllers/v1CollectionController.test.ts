@@ -103,6 +103,13 @@ jest.mock('../../../../src/services/v1/v1QueryService', () => ({
   v1QueryService: { query: (...a: unknown[]) => mockQuery(...a) },
 }));
 
+// T3: collections mint their first collection token in the creation transaction.
+const mockMintToken = jest.fn();
+jest.mock('../../../../src/services/x402/collectionTokenService', () => ({
+  __esModule: true,
+  collectionTokenService: { mint: (...a: unknown[]) => mockMintToken(...a) },
+}));
+
 import {
   createCollection, listCollections, getCollection, postQuote, addSources, transcribe, getJob, queryCollection,
 } from '../../../../src/api/controllers/v1/v1CollectionController';
@@ -142,6 +149,7 @@ async function call(
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockMintToken.mockImplementation(async () => ({ token: 'ct_test-token', id: 'tok-1' }));
   channels.clear();
   kcRows.length = 0;
   channels.set('col-1', makeChannel({ id: 'col-1', kind: 'collection', name: 'My collection' }));
@@ -258,12 +266,14 @@ describe('addSources', () => {
 });
 
 describe('transcribe', () => {
-  it('creates a collection then accepts into it; 202 with collection_id and no collection_token', async () => {
+  // T3 inverts the T1 assertion here: the 202 now carries the collection token (once).
+  it('creates a collection then accepts into it; 202 with collection_id and its collection_token', async () => {
     const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
 
     expect(out.status).toBe(202);
     expect(out.body).toMatchObject({ collection_id: 'col-new', job_id: 'job-1' });
-    expect(out.body).not.toHaveProperty('collection_token');
+    expect(out.body).toHaveProperty('collection_token', 'ct_test-token');
+    expect(mockMintToken).toHaveBeenCalledWith('col-new', TX);
     expect(channels.get('col-new')?.name).toMatch(/^Transcription \d{4}-\d{2}-\d{2}T/);
     expect(mockAccept).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ id: 'col-new' }), { url: 'https://youtu.be/aaaaaaaaaaa' }, 'k1');
   });
@@ -319,6 +329,63 @@ describe('transcribe', () => {
     await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
     expect(mockChannelDestroy).not.toHaveBeenCalled();
     expect(channels.has('col-new')).toBe(true);
+  });
+});
+
+describe('collection tokens (T3)', () => {
+  it('createCollection returns the token minted in the creation transaction', async () => {
+    const out = await call(createCollection, { body: { title: 'Talks' } });
+    expect(out.status).toBe(201);
+    expect(out.body).toMatchObject({ id: 'col-new', collection_token: 'ct_test-token' });
+    expect(mockMintToken).toHaveBeenCalledTimes(1);
+    expect(mockMintToken).toHaveBeenCalledWith('col-new', TX);
+  });
+
+  it('a replayed Idempotency-Key answers without a token and mints none', async () => {
+    mockFindByIdem.mockImplementationOnce(() => Promise.resolve({ ...JOB, id: 'job-old', channelId: 'col-1' }));
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+    expect(out.body).not.toHaveProperty('collection_token');
+    expect(mockMintToken).not.toHaveBeenCalled();
+  });
+
+  it("a same-key race loser answers with the winner's job and no token (its own token died with its collection)", async () => {
+    mockAccept.mockImplementationOnce(() => Promise.resolve({ ...JOB, id: 'job-winner', channelId: 'col-1' }));
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+    expect(out.body).toMatchObject({ job_id: 'job-winner' });
+    expect(out.body).not.toHaveProperty('collection_token');
+  });
+
+  it('a 402 from accept returns no token (the empty collection, and its token, are removed)', async () => {
+    mockAccept.mockImplementationOnce(() => Promise.reject(problems.paymentRequired('Insufficient tokens')));
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+    expect(out.body).toBeUndefined();
+    expect(channels.has('col-new')).toBe(false);
+  });
+
+  it('an x402 principal (R1) writes no allowlist row and stamps no key usage', async () => {
+    const { programmaticApiKeyService } = jest.requireMock('../../../../src/services/programmaticApiKey/programmaticApiKeyService') as {
+      programmaticApiKeyService: { recordUsage: (...a: unknown[]) => Promise<void> };
+    };
+    const recordUsage = jest.spyOn(programmaticApiKeyService, 'recordUsage');
+    const payer = principal({ authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', allChannels: false, allowedChannelIds: [] });
+
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, principal: payer });
+
+    expect(out.status).toBe(202);
+    expect(mockApiKeyChannelCreate).not.toHaveBeenCalled();
+    expect(recordUsage).not.toHaveBeenCalled();
+    recordUsage.mockRestore();
+  });
+
+  it('a key principal still writes its allowlist row and stamps usage', async () => {
+    const { programmaticApiKeyService } = jest.requireMock('../../../../src/services/programmaticApiKey/programmaticApiKeyService') as {
+      programmaticApiKeyService: { recordUsage: (...a: unknown[]) => Promise<void> };
+    };
+    const recordUsage = jest.spyOn(programmaticApiKeyService, 'recordUsage');
+    await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, principal: principal({ allChannels: false, allowedChannelIds: [] }) });
+    expect(mockApiKeyChannelCreate).toHaveBeenCalledWith({ apiKeyId: 'key-1', channelId: 'col-new' }, { transaction: TX });
+    expect(recordUsage).toHaveBeenCalledWith('key-1', '1.2.3.4');
+    recordUsage.mockRestore();
   });
 });
 

@@ -4,6 +4,9 @@ import sequelize from '../../config/db';
 // Subscription status enum matching database
 export type SubscriptionStatus = 'none' | 'active' | 'past_due' | 'canceled' | 'unpaid' | 'incomplete' | 'paused' | 'payment_required';
 
+// Migration 018 (T3): 'x402_payer' = the shadow user of a wallet that paid through the x402 rail
+export type UserKind = 'person' | 'x402_payer';
+
 interface UserAttributes {
   id: string;
   email: string;
@@ -12,6 +15,7 @@ interface UserAttributes {
   lastLogin: Date | null;
   role: 'admin' | 'user';
   productSurface: 'creator' | 'studio';
+  userKind: UserKind;
   preferences: object;
   picture: string | null;
   isActive: boolean;
@@ -30,7 +34,7 @@ interface UserAttributes {
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd' | 'productSurface'> {}
+interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd' | 'productSurface' | 'userKind'> {}
 
 class User extends Model<UserAttributes, UserCreationAttributes> implements UserAttributes {
   public id!: string;
@@ -40,6 +44,7 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public lastLogin!: Date | null;
   public role!: 'admin' | 'user';
   public productSurface!: 'creator' | 'studio';
+  public userKind!: UserKind;
   public preferences!: object;
   public picture!: string | null;
   public isActive!: boolean;
@@ -121,6 +126,13 @@ User.init(
       defaultValue: 'studio',
       allowNull: false,
       field: 'product_surface',
+    },
+    // Migration 018. VARCHAR(16) + CHECK, not a Postgres enum — see Channel.kind.
+    userKind: {
+      type: DataTypes.STRING(16),
+      allowNull: false,
+      defaultValue: 'person',
+      field: 'user_kind',
     },
     preferences: {
       type: DataTypes.JSONB,

@@ -1,7 +1,7 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
 
-export type TransactionType = 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall' | 'subscription_grant' | 'subscription_renewal' | 'ingest';
+export type TransactionType = 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment' | 'adjustment_shortfall' | 'subscription_grant' | 'subscription_renewal' | 'ingest' | 'x402_credit';
 
 interface TokenTransactionAttributes {
   id: string;
@@ -16,10 +16,11 @@ interface TokenTransactionAttributes {
   multiplierApplied: number | null;
   apiKeyId: string | null;
   ingestJobId: string | null;
+  x402PaymentId: string | null;
   createdAt: Date;
 }
 
-interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied' | 'apiKeyId' | 'ingestJobId'> {}
+interface TokenTransactionCreationAttributes extends Optional<TokenTransactionAttributes, 'id' | 'createdAt' | 'description' | 'chatSessionId' | 'stripeChargeId' | 'modelId' | 'actualTokensUsed' | 'multiplierApplied' | 'apiKeyId' | 'ingestJobId' | 'x402PaymentId'> {}
 
 class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactionCreationAttributes> implements TokenTransactionAttributes {
   public id!: string;
@@ -34,6 +35,7 @@ class TokenTransaction extends Model<TokenTransactionAttributes, TokenTransactio
   public multiplierApplied!: number | null;
   public apiKeyId!: string | null;
   public ingestJobId!: string | null;
+  public x402PaymentId!: string | null;
   public createdAt!: Date;
 
   // Define associations
@@ -66,7 +68,7 @@ TokenTransaction.init(
       }
     },
     transactionType: {
-      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest'),
+      type: DataTypes.ENUM('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment', 'adjustment_shortfall', 'subscription_grant', 'subscription_renewal', 'ingest', 'x402_credit'),
       allowNull: false,
       field: 'transaction_type'
     },
@@ -124,6 +126,16 @@ TokenTransaction.init(
       field: 'ingest_job_id',
       references: {
         model: 'ingest_jobs',
+        key: 'id'
+      }
+    },
+    // Migration 018: the x402 payment an 'x402_credit' belongs to.
+    x402PaymentId: {
+      type: DataTypes.UUID,
+      allowNull: true,
+      field: 'x402_payment_id',
+      references: {
+        model: 'x402_payments',
         key: 'id'
       }
     },
