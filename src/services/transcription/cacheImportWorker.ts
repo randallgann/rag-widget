@@ -1,0 +1,110 @@
+import { Worker, Job } from 'bullmq';
+import { Op } from 'sequelize';
+import { logger } from '../../config/logger';
+import Video from '../../db/models/Video';
+import TranscriptCache from '../../db/models/TranscriptCache';
+import { transcriptCacheService } from './transcriptCacheService';
+import { transcriptMemoryService } from './transcriptMemoryService';
+import { CACHE_IMPORT_QUEUE, CacheImportJobData, redisConnection } from './cacheImportQueue';
+
+/**
+ * BullMQ worker for cache imports (T2-P3): reads the canonical transcript object of a
+ * completed cache row and imports it for one video through the same path a worker
+ * completion takes (importTranscriptForVideo, with fromCache so the row is not
+ * re-recorded). Started beside the USP worker in app.ts; never under NODE_ENV=test.
+ */
+
+let worker: Worker<CacheImportJobData> | null = null;
+
+export async function handleCacheImport(job: Pick<Job<CacheImportJobData>, 'id' | 'data'>): Promise<{ skipped?: string; imported?: boolean }> {
+  const { videoId, cacheId } = job.data;
+  const video = await Video.findByPk(videoId);
+  if (!video) {
+    return { skipped: 'video not found' };
+  }
+  if (video.processingStatus === 'completed') {
+    return { skipped: 'already completed' };
+  }
+  if (video.transcriptCacheId !== cacheId) {
+    // Taken over (e.g. a Redis-down fallback published it to the worker); never import twice.
+    return { skipped: 'video no longer points at this cache row' };
+  }
+  const row = await TranscriptCache.findByPk(cacheId);
+  if (!row || row.status !== 'completed') {
+    throw new Error(`Transcript cache ${cacheId} is not completed (${row ? row.status : 'missing'})`);
+  }
+  const data = await transcriptCacheService.readTranscript(row);
+  await transcriptMemoryService.importTranscriptForVideo(video, data, {
+    fromCache: true,
+    videoUrl: `https://www.youtube.com/watch?v=${video.youtubeId}`,
+  });
+  logger.info(`Cache import ${job.id}: video ${videoId} imported from cache ${cacheId} (${data.segments.length} segments)`);
+  return { imported: true };
+}
+
+/**
+ * After the last attempt: fail the video (never over a completed one) and refund it.
+ */
+export async function handleCacheImportFailure(data: CacheImportJobData, error: Error): Promise<void> {
+  const message = `Cache import failed: ${error.message}`;
+  try {
+    const [affected] = await Video.update(
+      { processingStatus: 'failed', processingError: message, processingLastUpdated: new Date() },
+      { where: { id: data.videoId, processingStatus: { [Op.ne]: 'completed' } } }
+    );
+    if (affected === 0) {
+      return;
+    }
+    // Imported lazily so this module does not load the billing/ingest graph at startup.
+    const { ingestJobService } = await import('../ingest/ingestJobService');
+    await ingestJobService.onVideoTerminal(data.videoId, 'failed', message);
+    await transcriptCacheService.onVideoTerminal(data.videoId, 'failed', message);
+    const video = await Video.findByPk(data.videoId, { attributes: ['id', 'youtubeId'] });
+    transcriptMemoryService.emit('statusUpdate', {
+      videoId: video?.youtubeId,
+      databaseId: data.videoId,
+      youtubeId: video?.youtubeId,
+      processingStatus: 'failed',
+      processingProgress: 0,
+      processingStage: null,
+      processingError: message,
+      processingLastUpdated: new Date(),
+    });
+    logger.error(`Cache import for video ${data.videoId} failed after retries: ${error.message}`);
+  } catch (failError: unknown) {
+    logger.error(`Could not fail video ${data.videoId} after cache import failure: ${failError instanceof Error ? failError.message : failError}`);
+  }
+}
+
+export function startCacheImportWorker(): void {
+  if (worker) {
+    logger.warn('Cache import worker already running');
+    return;
+  }
+  const connection = redisConnection();
+  worker = new Worker<CacheImportJobData>(CACHE_IMPORT_QUEUE, handleCacheImport, {
+    connection,
+    concurrency: Number(process.env.CACHE_IMPORT_CONCURRENCY || 2),
+  });
+  worker.on('failed', (job: Job<CacheImportJobData> | undefined, error: Error) => {
+    if (!job) return;
+    const attempts = job.opts.attempts ?? 1;
+    if (job.attemptsMade >= attempts) {
+      void handleCacheImportFailure(job.data, error);
+    } else {
+      logger.warn(`Cache import ${job.id} attempt ${job.attemptsMade}/${attempts} failed: ${error.message}`);
+    }
+  });
+  worker.on('error', (error: Error) => {
+    logger.error('Cache import worker error:', error);
+  });
+  logger.info(`Cache import worker started, connected to Redis at ${connection.host}:${connection.port}`);
+}
+
+export async function stopCacheImportWorker(): Promise<void> {
+  if (worker) {
+    logger.info('Stopping cache import worker...');
+    await worker.close();
+    worker = null;
+  }
+}

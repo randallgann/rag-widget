@@ -477,6 +477,13 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         } catch (ingestError: unknown) {
           logger.error(`Ingest job accounting failed for video ${video.id}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
         }
+        // Transcript cache (T2-P3): a failing creator releases (fails + refunds) its waiters.
+        try {
+          const { transcriptCacheService } = await import('../transcription/transcriptCacheService');
+          await transcriptCacheService.onVideoTerminal(video.id, processingStatus, error);
+        } catch (cacheError: unknown) {
+          logger.error(`Transcript cache terminal hook failed for video ${video.id}: ${cacheError instanceof Error ? cacheError.message : cacheError}`);
+        }
       }
 
       // Resolve owning userId from video.channelId -> Channel.userId for per-user WS delivery

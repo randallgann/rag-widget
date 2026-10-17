@@ -21,6 +21,9 @@ import { kernelStatusMonitor } from './services/kernel/kernelStatusMonitor';
 import { seedStripePriceIds } from './services/billing/stripeService';
 import { startUSPWorker, stopUSPWorker } from './services/usp';
 import { demoCleanupJob } from './services/demo/demoCleanupJob';
+import { staleVideoSweep } from './services/transcription/staleVideoSweep';
+import { startCacheImportWorker, stopCacheImportWorker } from './services/transcription/cacheImportWorker';
+import { cacheImportQueue } from './services/transcription/cacheImportQueue';
 
 // Initialize GCP environment for authentication
 try {
@@ -509,6 +512,13 @@ if (process.env.NODE_ENV !== 'test') {
         // Continue application execution even if job fails
       }
 
+      // Stale video sweep (T2-P3): nothing paid for stays processing/waiting forever
+      try {
+        staleVideoSweep.start();
+      } catch (error) {
+        logger.error('Failed to start stale video sweep:', error);
+      }
+
       // Periodic eval run retention purge (every 24 hours)
       const RETENTION_PURGE_INTERVAL = 24 * 60 * 60 * 1000;
       setInterval(() => {
@@ -525,6 +535,12 @@ if (process.env.NODE_ENV !== 'test') {
         } catch (error) {
           logger.error('Failed to start USP worker:', error);
           // Continue application execution even if worker fails
+        }
+        // Transcript cache imports (T2-P3), same Redis as USP
+        try {
+          startCacheImportWorker();
+        } catch (error) {
+          logger.error('Failed to start cache import worker:', error);
         }
       } else {
         logger.info('USP worker not started (REDIS_HOST not configured)');
@@ -558,6 +574,11 @@ process.on('SIGTERM', () => {
   // Stop USP worker
   stopUSPWorker().catch(err => logger.error('Error stopping USP worker:', err));
 
+  // Stop transcript cache imports and the stale video sweep (T2-P3)
+  stopCacheImportWorker().catch(err => logger.error('Error stopping cache import worker:', err));
+  cacheImportQueue.close().catch(err => logger.error('Error closing cache import queue:', err));
+  staleVideoSweep.stop();
+
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {
     videoProcStatusSubscriber.stop();
@@ -588,6 +609,11 @@ process.on('SIGINT', () => {
 
   // Stop USP worker
   stopUSPWorker().catch(err => logger.error('Error stopping USP worker:', err));
+
+  // Stop transcript cache imports and the stale video sweep (T2-P3)
+  stopCacheImportWorker().catch(err => logger.error('Error stopping cache import worker:', err));
+  cacheImportQueue.close().catch(err => logger.error('Error closing cache import queue:', err));
+  staleVideoSweep.stop();
 
   // Stop video processing status subscriber
   if (videoProcStatusSubscriber && typeof videoProcStatusSubscriber.stop === 'function') {

@@ -18,6 +18,7 @@ import {
   refForDocumentDefault,
   collectionNameForWidget,
 } from '../context/knowledgeContextResolver';
+import { parseTranscriptObject } from './transcriptFormat';
 
 /**
  * Interface for video processing completion messages
@@ -1125,31 +1126,9 @@ export class TranscriptMemoryService extends EventEmitter {
       // Download file content
       const [content] = await file.download();
       const rawData = JSON.parse(content.toString());
-      
-      // Handle different transcript formats
-      let transcriptData: TranscriptData;
-      
-      if (Array.isArray(rawData)) {
-        // Handle array format from transcription service
-        // Convert to expected format
-        const videoMetadata = rawData[0]?.metadata || {};
-        transcriptData = {
-          video_id: videoMetadata.video_id || '',
-          video_title: videoMetadata.title || '',
-          video_url: videoMetadata.video_url || '',
-          segments: rawData.map((item, index) => ({
-            text: item.text || '',
-            start_time: item.metadata?.timestamp_start || (index * 30),
-            end_time: item.metadata?.timestamp_end || ((index + 1) * 30)
-          }))
-        };
-      } else if (rawData.segments) {
-        // Already in expected format
-        transcriptData = rawData as TranscriptData;
-      } else {
-        // Unknown format
-        throw new Error('Unknown transcript format');
-      }
+
+      // Handle different transcript formats (shared with the transcript cache read)
+      const transcriptData = parseTranscriptObject(rawData);
       
       logger.debug(`Downloaded transcript with ${transcriptData.segments?.length || 0} segments`);
       
@@ -1344,6 +1323,16 @@ export class TranscriptMemoryService extends EventEmitter {
           await ingestJobService.onVideoTerminal(databaseId, status, error);
         } catch (ingestError: unknown) {
           logger.error(`Ingest job accounting failed for video ${databaseId}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
+        }
+      }
+
+      // Transcript cache (T2-P3): a failing creator releases (fails + refunds) its waiters.
+      if (status === 'failed') {
+        try {
+          const { transcriptCacheService } = await import('./transcriptCacheService');
+          await transcriptCacheService.onVideoTerminal(databaseId, status, error);
+        } catch (cacheError: unknown) {
+          logger.error(`Transcript cache terminal hook failed for video ${databaseId}: ${cacheError instanceof Error ? cacheError.message : cacheError}`);
         }
       }
 

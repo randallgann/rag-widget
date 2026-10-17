@@ -25,6 +25,14 @@ jest.mock('../../../../src/db/models/Video', () => ({
 }));
 jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: { name: 'Channel' } }));
 jest.mock('../../../../src/db/models/IngestJob', () => ({ __esModule: true, default: { name: 'IngestJob' } }));
+// T2-P3: the transcript cache decides first; 'create' is the path that publishes.
+jest.mock('../../../../src/services/transcription/transcriptCacheService', () => ({
+  __esModule: true,
+  CACHE_IMPORT_STAGE: 'cache_import',
+  WAITING_CACHE_STAGE: 'waiting_cache',
+  transcriptCacheService: { claim: () => Promise.resolve({ kind: 'create', row: { id: 'cache-1' } }) },
+}));
+jest.mock('../../../../src/services/transcription/cacheImportQueue', () => ({ __esModule: true, cacheImportQueue: { enqueue: jest.fn() } }));
 
 import { videoProcessorService } from '../../../../src/services/processing/videoProcessor';
 import IngestJob from '../../../../src/db/models/IngestJob';

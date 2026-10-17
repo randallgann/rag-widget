@@ -1,4 +1,4 @@
-import { QueryTypes, Transaction } from 'sequelize';
+import { Op, QueryTypes, Transaction } from 'sequelize';
 import { Storage } from '@google-cloud/storage';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
@@ -9,7 +9,9 @@ import TranscriptCache, {
 } from '../../db/models/TranscriptCache';
 import Video from '../../db/models/Video';
 import IngestJob from '../../db/models/IngestJob';
-import type { VideoCompletionMessage } from './transcriptMemoryService';
+import type { TranscriptData, VideoCompletionMessage } from './transcriptMemoryService';
+import { parseTranscriptObject } from './transcriptFormat';
+import { cacheImportQueue } from './cacheImportQueue';
 
 /**
  * Transcript cache (T2): one shared transcript per public YouTube video and requested
@@ -47,6 +49,15 @@ function parseGcsUri(uri: string): { bucket: string; path: string } {
   }
   return { bucket: match[1], path: match[2] };
 }
+
+export type ClaimResult =
+  | { kind: 'hit'; row: TranscriptCache }
+  | { kind: 'wait'; row: TranscriptCache }
+  | { kind: 'create'; row: TranscriptCache };
+
+/** Processing stages a cache-served video passes through (R1: waiting is pending + stage). */
+export const WAITING_CACHE_STAGE = 'waiting_cache';
+export const CACHE_IMPORT_STAGE = 'cache_import';
 
 export interface RecordCompletionInput {
   video: Video;
@@ -200,10 +211,194 @@ export class TranscriptCacheService {
         { where: { id: video.id } }
       );
       logger.info(`Transcript cache ${key} completed (source=${source}, track=${trackLanguage ?? 'unknown'}) at ${gcsPath}`);
+      // Step 4 (T2-P3): release every video waiting on this row. Also runs for a late
+      // duplicate completion of an already-completed row; idempotent by job id.
+      await this.fanOut(row.id);
       return row.id;
     } catch (error: unknown) {
       logger.error(`Transcript cache record failed for ${key}: ${error instanceof Error ? error.message : error}`);
       throw error;
+    }
+  }
+
+  /**
+   * The completed / in-flight rows that can serve a request (rulings R5 + §13):
+   * standard is served by a completed standard or whisper row (whisper preferred: strictly
+   * better at the same price) and waits on a processing standard or whisper row; whisper
+   * is served by a completed whisper row or a completed standard row whose source was
+   * whisper (the same artefact), and waits only on a processing whisper row.
+   */
+  private servingWhere(youtubeId: string, quality: TranscriptCacheQuality, language: string, status: 'completed' | 'processing') {
+    if (quality === 'standard') {
+      return { youtubeId, language, status, quality: ['standard', 'whisper'] };
+    }
+    if (status === 'completed') {
+      return { youtubeId, language, status, [Op.or]: [{ quality: 'whisper' }, { quality: 'standard', source: 'whisper' }] };
+    }
+    return { youtubeId, language, status, quality: 'whisper' };
+  }
+
+  /**
+   * Decide how a video gets its transcript (T2-P3), keyed on the REQUESTED tier and
+   * language (R7): `hit` (import the cached object), `wait` (someone is transcribing it
+   * now), or `create` (this video transcribes it; the row is claimed for it). One small
+   * transaction; a failed row is reset to processing atomically so two claims on it
+   * cannot both create.
+   */
+  async claim(video: Video, quality: TranscriptCacheQuality, language: string): Promise<ClaimResult> {
+    const lang = normalizeLanguage(language);
+    const { youtubeId } = video;
+    return sequelize.transaction(async (transaction) => {
+      // Whisper first, then the most recent: deterministic when both tiers are cached.
+      const order: [string, string][] = [['quality', 'DESC'], ['updatedAt', 'DESC']];
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const completed = await TranscriptCache.findOne({
+          where: this.servingWhere(youtubeId, quality, lang, 'completed'), order, transaction,
+        });
+        if (completed) {
+          return { kind: 'hit', row: completed };
+        }
+        const inflight = await TranscriptCache.findOne({
+          where: this.servingWhere(youtubeId, quality, lang, 'processing'), order, transaction,
+        });
+        if (inflight) {
+          return { kind: 'wait', row: inflight };
+        }
+        const { row, created } = await this.findOrCreate(youtubeId, quality, lang, { transaction });
+        if (created) {
+          return { kind: 'create', row };
+        }
+        if (row.status === 'failed') {
+          const [affected] = await TranscriptCache.update(
+            { status: 'processing', error: null },
+            { where: { id: row.id, status: 'failed' }, transaction }
+          );
+          if (affected === 1) {
+            row.status = 'processing';
+            row.error = null;
+            return { kind: 'create', row };
+          }
+        }
+        // Lost a race: the row is now processing or completed (or another claim reset it).
+      }
+      throw new Error(`Could not claim transcript cache ${youtubeId}/${quality}/${lang}`);
+    });
+  }
+
+  /** The cached transcript object of a completed row, parsed like a worker completion. */
+  async readTranscript(row: TranscriptCache): Promise<TranscriptData> {
+    if (!row.gcsPath) {
+      throw new Error(`Transcript cache ${row.id} has no object`);
+    }
+    const { bucket, path } = parseGcsUri(row.gcsPath);
+    const [content] = await this.storageClient().bucket(bucket).file(path).download();
+    return this.parseTranscriptObject(JSON.parse(content.toString()));
+  }
+
+  parseTranscriptObject(raw: unknown): TranscriptData {
+    return parseTranscriptObject(raw);
+  }
+
+  /**
+   * Move every video waiting on a completed row to cache_import and enqueue it. A failed
+   * enqueue leaves that waiter in waiting_cache for the stale sweep; never throws.
+   */
+  async fanOut(rowId: string): Promise<number> {
+    let released = 0;
+    try {
+      const waiters = await Video.findAll({
+        where: { transcriptCacheId: rowId, processingStatus: 'pending', processingStage: WAITING_CACHE_STAGE },
+        attributes: ['id'],
+      });
+      for (const waiter of waiters) {
+        try {
+          await cacheImportQueue.enqueue({ videoId: waiter.id, cacheId: rowId });
+          await Video.update(
+            { processingStatus: 'processing', processingStage: CACHE_IMPORT_STAGE, processingLastUpdated: new Date() },
+            { where: { id: waiter.id, processingStatus: 'pending' } }
+          );
+          released++;
+        } catch (error: unknown) {
+          logger.warn(`Could not release waiter ${waiter.id} of cache ${rowId}; the stale sweep will retry: ${error instanceof Error ? error.message : error}`);
+        }
+      }
+      if (waiters.length > 0) {
+        logger.info(`Transcript cache ${rowId}: released ${released}/${waiters.length} waiting video(s)`);
+      }
+    } catch (error: unknown) {
+      logger.error(`Fan-out failed for cache ${rowId}: ${error instanceof Error ? error.message : error}`);
+    }
+    return released;
+  }
+
+  /** Release waiters if the row has completed (closes the claim -> stamp race). Never throws. */
+  async releaseIfCompleted(rowId: string): Promise<number> {
+    try {
+      const row = await TranscriptCache.findByPk(rowId, { attributes: ['id', 'status'] });
+      return row?.status === 'completed' ? await this.fanOut(rowId) : 0;
+    } catch (error: unknown) {
+      logger.warn(`Could not re-check cache ${rowId} after a wait claim: ${error instanceof Error ? error.message : error}`);
+      return 0;
+    }
+  }
+
+  /**
+   * Mark a row failed and fail + refund every video waiting on it. The waiters were
+   * charged at accept time; the shared transcription they waited for will not come.
+   */
+  async failRowAndWaiters(rowId: string, error: string): Promise<number> {
+    await this.markFailed(rowId, error);
+    const waiters = await Video.findAll({
+      where: { transcriptCacheId: rowId, processingStatus: 'pending', processingStage: WAITING_CACHE_STAGE },
+      attributes: ['id'],
+    });
+    let failed = 0;
+    for (const waiter of waiters) {
+      if (await this.failWaiter(waiter.id, `Shared transcription failed: ${error}`)) {
+        failed++;
+      }
+    }
+    return failed;
+  }
+
+  /** Fail one waiting video (guarded on pending) and refund it through the T1 accounting. */
+  async failWaiter(videoId: string, message: string): Promise<boolean> {
+    const [affected] = await Video.update(
+      { processingStatus: 'failed', processingStage: WAITING_CACHE_STAGE, processingError: message, processingLastUpdated: new Date() },
+      { where: { id: videoId, processingStatus: 'pending' } }
+    );
+    if (affected === 0) {
+      return false;
+    }
+    try {
+      // Imported lazily so the cache module does not load the billing/ingest graph.
+      const { ingestJobService } = await import('../ingest/ingestJobService');
+      await ingestJobService.onVideoTerminal(videoId, 'failed', message);
+    } catch (refundError: unknown) {
+      logger.error(`Refund failed for waiter ${videoId}: ${refundError instanceof Error ? refundError.message : refundError}`);
+    }
+    logger.info(`Failed waiting video ${videoId}: ${message}`);
+    return true;
+  }
+
+  /**
+   * Terminal-status hook beside ingestJobService.onVideoTerminal. When the CREATOR of an
+   * in-flight row fails (it points at a processing row and is not itself waiting), the row
+   * is marked failed and its waiters are failed and refunded. A waiter or a cache-import
+   * video failing never touches the row (a cache-import video points at a completed row).
+   * Never throws.
+   */
+  async onVideoTerminal(videoId: string, status: 'completed' | 'failed', error?: string): Promise<void> {
+    if (status !== 'failed') return;
+    try {
+      const video = await Video.findByPk(videoId, { attributes: ['id', 'transcriptCacheId', 'processingStage'] });
+      if (!video || !video.transcriptCacheId || video.processingStage === WAITING_CACHE_STAGE) return;
+      const row = await TranscriptCache.findByPk(video.transcriptCacheId, { attributes: ['id', 'status'] });
+      if (!row || row.status !== 'processing') return;
+      const failed = await this.failRowAndWaiters(row.id, error || 'transcription failed');
+      logger.warn(`Creator video ${videoId} failed: cache ${row.id} marked failed, ${failed} waiter(s) failed and refunded`);
+    } catch (hookError: unknown) {
+      logger.error(`Transcript cache terminal hook failed for video ${videoId}: ${hookError instanceof Error ? hookError.message : hookError}`);
     }
   }
 
