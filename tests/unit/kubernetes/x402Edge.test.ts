@@ -159,6 +159,22 @@ describe('ingress (both files) and the overlay', () => {
     expect(text.slice(wk, wk + 220)).toMatch(/name: apisix-gateway-svc[\s\S]*number: 9080/);
   });
 
+  // T3 live rework 1: the 402's response headers overflowed nginx's 4k default at both layers.
+  it.each([['kubernetes/ingress.yml'], ['kubernetes/overlays/production/ingress-prod.yaml']])('%s: rag-widget-ingress (which carries /v1 and /.well-known/x402) sets proxy-buffer-size 16k', (file) => {
+    const text = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
+    const doc = text.split(/^---$/m).find(d => /\n {2}name: rag-widget-ingress\n/.test(d))!;
+    const annotations = doc.slice(doc.indexOf('  annotations:'), doc.indexOf('\nspec:'));
+    expect(annotations).toMatch(/\n {4}nginx\.ingress\.kubernetes\.io\/proxy-buffer-size: "16k"\n/);
+    expect(doc).toMatch(/- path: \/v1\n/);
+    expect(doc).toMatch(/- path: \/\.well-known\/x402\n/);
+  });
+
+  it('APISIX config.yaml raises the upstream response-header buffers in the server-block snippet (16k / 4 16k / 32k)', () => {
+    const text = fs.readFileSync(path.join(ROOT, 'kubernetes/base/apisix/config.yaml'), 'utf8');
+    const block = text.slice(text.indexOf('\nnginx_config:\n'));
+    expect(block).toMatch(/\n {2}http_server_configuration_snippet: \|\n {4}proxy_buffer_size 16k;\n {4}proxy_buffers 4 16k;\n {4}proxy_busy_buffers_size 32k;\n {2}http:\n/);
+  });
+
   it('the base configMapGenerator ships all five route files', () => {
     const text = fs.readFileSync(path.join(ROOT, 'kubernetes/base/kustomization.yaml'), 'utf8');
     for (const f of ['v1-api.json', 'mcp-shim.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) {
@@ -192,6 +208,8 @@ describe('ingress (both files) and the overlay', () => {
     expect(cm).toMatch(/X402_NETWORK: eip155:84532/);
     const routes = docs.find(d => /kind: ConfigMap/.test(d) && /name: apisix-config/.test(d))!;
     for (const f of ['v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
+    expect(docs.find(d => /kind: Ingress/.test(d) && /\n {2}name: rag-widget-ingress\n/.test(d))).toMatch(/nginx\.ingress\.kubernetes\.io\/proxy-buffer-size: "?16k"?\n/);
+    expect(routes).toMatch(/proxy_buffer_size 16k;\s+proxy_buffers 4 16k;\s+proxy_busy_buffers_size 32k;/);
     // no secret value anywhere in the render for the CDP key
     expect(rendered).not.toMatch(/CDP_API_KEY_SECRET: [^R\n]/);
   });

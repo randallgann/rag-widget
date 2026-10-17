@@ -43,6 +43,9 @@ metadata:
     nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
     nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"
+    # The x402 402 carries PaymentRequired base64 in PAYMENT-REQUIRED; with the app's other headers
+    # it overflowed the 4k default (T3 live rework 1: "upstream sent too big header"). APISIX matches.
+    nginx.ingress.kubernetes.io/proxy-buffer-size: "16k"
     nginx.ingress.kubernetes.io/websocket-services: "chat-copilot-webapi"
     nginx.ingress.kubernetes.io/upstream-keepalive-connections: "10"
     nginx.ingress.kubernetes.io/upstream-keepalive-time: "1h"

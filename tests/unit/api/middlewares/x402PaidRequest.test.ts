@@ -209,6 +209,14 @@ afterEach(() => { process.env = { ...ORIGINAL_ENV }; });
 
 const TRANSCRIBE = { url: 'https://youtu.be/aaaaaaaaaaa' };
 
+// T3 live rework 1: the signed payment (which echoes Bazaar) must fit nginx's default
+// large_client_header_buffers (8k per header line) at ingress-nginx and APISIX.
+it.each([['/transcribe', TRANSCRIBE], ['/collections/col-1/query', { query: 'q' }]])('%s: PAYMENT-SIGNATURE (echoing the extensions) stays under 8 KiB', async (path, body) => {
+  const s = await signFor(path, body);
+  expect(JSON.stringify(JSON.parse(Buffer.from(s.header, 'base64').toString('utf8')).extensions ?? null)).toContain('bazaar');
+  expect(s.header.length).toBeLessThan(8 * 1024);
+});
+
 describe('settled transcribe, end to end', () => {
   it('verify -> claim -> settle -> ledger settled + credit once -> collection + accept(nonce) -> ct_ -> 202 + PAYMENT-RESPONSE', async () => {
     const s = await signFor('/transcribe', TRANSCRIBE);
