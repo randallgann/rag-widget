@@ -50,38 +50,26 @@ declare global {
 
 export const X402_AUTH_MODE_HEADER = 'x-llm-auth-mode';
 
-/** Bazaar discovery metadata (R9/§2e): what an agent sends and gets back on each paid route. */
+/**
+ * Bazaar discovery metadata (R9/§2e): what an agent sends on each paid route. Kept minimal
+ * on purpose (T3 live rework 1): the whole PaymentRequired travels base64 in the
+ * PAYMENT-REQUIRED header, which v2 clients read exclusively and echo `extensions` from, so
+ * Bazaar must stay in it, and the header must stay under 3 KiB (size-asserted in the tests).
+ * No output example; one input example; the smallest schema. The full contract is OpenAPI.
+ */
 async function discoveryFor(eligible: Eligible): Promise<Record<string, unknown>> {
   const { declareDiscoveryExtension } = await import('@x402/extensions/bazaar');
   if (eligible.kind === 'transcribe') {
     return withPost(declareDiscoveryExtension({
       bodyType: 'json',
-      input: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', quality: 'standard' },
-      inputSchema: {
-        properties: {
-          url: { type: 'string', description: 'A YouTube video URL' },
-          urls: { type: 'array', items: { type: 'string' } },
-          channel_url: { type: 'string', description: 'One YouTube channel (at most 3 videos when paying without a key)' },
-          max_videos_per_channel: { type: 'integer', minimum: 1, maximum: X402_MAX_VIDEOS_PER_CHANNEL },
-          quality: { type: 'string', enum: ['standard', 'whisper'] },
-          language: { type: 'string' },
-          title: { type: 'string' },
-        },
-      },
-      output: {
-        example: {
-          job_id: '00000000-0000-0000-0000-000000000000', collection_id: '00000000-0000-0000-0000-000000000000',
-          status: 'queued', collection_token: 'ct_…',
-          payment: { id: '00000000-0000-0000-0000-000000000000', network: 'eip155:8453', tx_hash: '0x…', amount_atomic: '316000', payer: '0x…' },
-        },
-      },
+      input: { url: 'https://youtu.be/dQw4w9WgXcQ' },
+      inputSchema: { properties: { url: { type: 'string' }, quality: { enum: ['standard', 'whisper'] } }, required: ['url'] },
     }));
   }
   return withPost(declareDiscoveryExtension({
     bodyType: 'json',
     input: { query: 'What is said about pricing?' },
-    inputSchema: { properties: { query: { type: 'string' }, session_id: { type: 'string' } }, required: ['query'] },
-    output: { example: { answer: '…', citations: [], session_id: '…', usage: { fee_usd: '0.05' }, payment: { tx_hash: '0x…' } } },
+    inputSchema: { properties: { query: { type: 'string' } }, required: ['query'] },
   }));
 }
 

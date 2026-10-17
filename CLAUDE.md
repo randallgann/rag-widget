@@ -323,6 +323,11 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   lower-cased, video ids kept as they are) re-uses its live quote for the quote TTL.
 - **Discovery:** the plain 402 carries `extensions.bazaar` (`@x402/extensions`, method filled
   in as POST) and `resource.serviceName: llmexpert` plus tags; failure 402s carry none.
+  Bazaar must stay in the PAYMENT-REQUIRED header (v2 clients read only the header and echo
+  `extensions` from it), so it is minimal (no output example, one input example, smallest
+  schema) and a test holds the header under 3 KiB. Response-header buffers are 16k at both
+  nginx layers (APISIX `http_server_configuration_snippet`, ingress `proxy-buffer-size`, and
+  the compose edge): the 4k default 502'd with "upstream sent too big header".
   `/.well-known/x402` lists both paid routes, or `[]` when x402 is off or misconfigured.
 - **Buyer (live check):** `X402_BUYER_KEY=… npx ts-node scripts/x402/buyer.ts --url <yt> [--poll]`
   or `--collection <id> --query "…"`. The key comes from the shell only and is never printed;

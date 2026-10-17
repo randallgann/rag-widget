@@ -359,5 +359,22 @@ describe('Bazaar discovery on the plain 402 (R9, section 2e)', () => {
     expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true });
     expect(validateDiscoveryExtensionSpec(bazaar)).toMatchObject({ valid: true });
     expect((b.extensions.bazaar as { info: { input: Record<string, unknown> } }).info.input).toMatchObject({ type: 'http', method: 'POST', bodyType: 'json' });
+    expect((b.extensions.bazaar as { info: Record<string, unknown> }).info.output).toBeUndefined();
+  });
+
+  // T3 live rework 1: the deployed gateway 502'd ("upstream sent too big header") on a 2712-byte
+  // PAYMENT-REQUIRED plus the app's other headers. Bazaar stays in the header (v2 clients read
+  // only the header and echo extensions from it), so the header itself is held under 3 KiB.
+  it.each([
+    ['/transcribe', { url: 'https://youtu.be/aaaaaaaaaaa' }],
+    ['/transcribe', { channel_url: 'https://www.youtube.com/@SomeChannel', quality: 'whisper', language: 'de' }],
+    ['/collections/col-1/query', { query: 'q' }],
+  ] as [string, Record<string, unknown>][])('%s: the plain 402 (the largest, with Bazaar) keeps PAYMENT-REQUIRED under 3 KiB, with one accepts entry', async (path, body) => {
+    const out = await run('POST', path, x402Headers(), body);
+    expect(out.status).toBe(402);
+    expect((out.body as { accepts: unknown[]; extensions?: unknown }).accepts).toHaveLength(1);
+    expect((out.body as { extensions?: unknown }).extensions).toBeDefined();
+    expect(out.headers['PAYMENT-REQUIRED'].length).toBeLessThan(3 * 1024);
+    expect(decodePaymentRequiredHeader(out.headers['PAYMENT-REQUIRED'])).toEqual(out.body);
   });
 });

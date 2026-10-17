@@ -42,6 +42,15 @@ plugin_attr:
       port: 9091
 
 nginx_config:
+  # Upstream response-header buffers (T3 live rework 1). The x402 402 sends the whole
+  # PaymentRequired base64 in PAYMENT-REQUIRED; with the app's other headers that overflowed
+  # nginx's 4k default and APISIX answered 502 "upstream sent too big header while reading
+  # response header from upstream". APISIX 3.13 has no first-class key for these, so they go
+  # in the server-block snippet. ingress-nginx in front gets the same 16k (both ingress files).
+  http_server_configuration_snippet: |
+    proxy_buffer_size 16k;
+    proxy_buffers 4 16k;
+    proxy_busy_buffers_size 32k;
   http:
     enable_access_log: true
     access_log: logs/access.log        # symlinked to stdout in the docker image
