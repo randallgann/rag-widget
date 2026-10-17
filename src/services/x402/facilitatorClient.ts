@@ -1,9 +1,21 @@
 import { HTTPFacilitatorClient } from '@x402/core/server';
+import {
+  FacilitatorResponseError,
+  FacilitatorTimeoutError,
+  SettleError,
+  VerifyError,
+} from '@x402/core/types';
+import type { PaymentPayload, PaymentRequirements, SettleResponse, VerifyResponse } from '@x402/core/types';
 import { X402Config, CdpCredentials } from '../../config/x402';
 
 /**
- * The facilitator client the x402 rail uses (T3). The SDK's HTTPFacilitatorClient does the
- * HTTP; this subclass only decides the auth headers, per call:
+ * The facilitator client the x402 rail uses (T3), a subclass of the SDK's
+ * HTTPFacilitatorClient. It owns three things the SDK would otherwise do differently:
+ *
+ *   - verify / settle transport: the SDK's own logs response-header diagnostics verbatim, so
+ *     these two calls are made here, header-blind (see verify below);
+ *   - getSupported errors: rethrown with fixed text, since the SDK's initialize() logs them;
+ *   - the auth headers, per call:
  *
  *   - CDP key configured: a FRESH JWT for every call, bound to that call's method, host and
  *     path (POST /verify, POST /settle, GET /supported), expiring in 120 s. Never cached, so a
@@ -58,6 +70,69 @@ function sanitizedSupportedError(thrown: unknown): Error {
 }
 
 const PATH_METHODS: Record<string, 'GET' | 'POST'> = { verify: 'POST', settle: 'POST', supported: 'GET' };
+
+type Fields = Record<string, unknown>;
+
+function isFields(v: unknown): v is Fields {
+  return !!v && typeof v === 'object' && !Array.isArray(v);
+}
+
+function optionalString(v: unknown): boolean {
+  return v === undefined || v === null || typeof v === 'string';
+}
+
+function optionalRecord(v: unknown): boolean {
+  return v === undefined || v === null || isFields(v);
+}
+
+/** The SDK's verifyResponseSchema, by hand (null -> undefined, as its transforms do). */
+function parseVerify(data: unknown): VerifyResponse | null {
+  if (!isFields(data) || typeof data.isValid !== 'boolean') return null;
+  if (![data.invalidReason, data.invalidMessage, data.payer].every(optionalString)) return null;
+  if (![data.extensions, data.extra].every(optionalRecord)) return null;
+  return {
+    isValid: data.isValid,
+    invalidReason: (data.invalidReason ?? undefined) as string | undefined,
+    invalidMessage: (data.invalidMessage ?? undefined) as string | undefined,
+    payer: (data.payer ?? undefined) as string | undefined,
+    extensions: (data.extensions ?? undefined) as Fields | undefined,
+    extra: (data.extra ?? undefined) as Fields | undefined,
+  } as VerifyResponse;
+}
+
+/** The SDK's settleResponseSchema, by hand. */
+function parseSettle(data: unknown): SettleResponse | null {
+  if (!isFields(data) || typeof data.success !== 'boolean') return null;
+  if (typeof data.transaction !== 'string' || typeof data.network !== 'string') return null;
+  if (![data.errorReason, data.errorMessage, data.payer, data.amount].every(optionalString)) return null;
+  if (![data.extensions, data.extra].every(optionalRecord)) return null;
+  return {
+    success: data.success,
+    errorReason: (data.errorReason ?? undefined) as string | undefined,
+    errorMessage: (data.errorMessage ?? undefined) as string | undefined,
+    payer: (data.payer ?? undefined) as string | undefined,
+    transaction: data.transaction,
+    network: data.network,
+    amount: (data.amount ?? undefined) as string | undefined,
+    extensions: (data.extensions ?? undefined) as Fields | undefined,
+    extra: (data.extra ?? undefined) as Fields | undefined,
+  } as SettleResponse;
+}
+
+function isAbortOrTimeout(error: unknown): boolean {
+  let current: unknown = error;
+  for (let depth = 0; depth < 10 && isFields(current); depth++) {
+    const name = current.name;
+    if (name === 'AbortError' || name === 'TimeoutError') return true;
+    current = current.cause;
+  }
+  return false;
+}
+
+/** BigInt-safe JSON copy, as the SDK sends it. */
+function jsonSafe<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value, (_k, v) => (typeof v === 'bigint' ? v.toString() : v)));
+}
 const FACILITATOR_TIMEOUT_MS = 30_000;
 const JWT_TTL_SECONDS = 120;
 
@@ -65,12 +140,79 @@ export class X402FacilitatorClient extends HTTPFacilitatorClient {
   private readonly cdp: CdpCredentials | null;
   private readonly base: URL;
 
-  constructor(url: string, cdp: CdpCredentials | null) {
-    // createAuthHeaders is passed only so the SDK asks for headers at all; the override
-    // below answers instead of it.
-    super({ url, timeoutMs: FACILITATOR_TIMEOUT_MS, createAuthHeaders: cdp ? async () => ({}) : undefined });
+  constructor(url: string, cdp: CdpCredentials | null, timeoutMs: number = FACILITATOR_TIMEOUT_MS) {
+    // createAuthHeaders is passed only so the SDK asks for headers at all (getSupported); the
+    // override below answers instead of it.
+    super({ url, timeoutMs, createAuthHeaders: cdp ? async () => ({}) : undefined });
     this.cdp = cdp;
     this.base = new URL(this.url);
+  }
+
+  /**
+   * POST /verify and /settle, replacing the SDK's own (review finding, T3-P2): the SDK
+   * console.logs fields of an EXTENSION-RESPONSES response header on every successful call,
+   * values unsanitized, whether or not any extension was requested. This transport never
+   * reads response headers at all. Everything else matches the SDK: the request body, auth
+   * per call, the deadline covering the body read (FacilitatorTimeoutError), a non-2xx JSON
+   * body carrying isValid / success -> VerifyError / SettleError(status, body), a 2xx that is
+   * not JSON or fails the response schema -> FacilitatorResponseError. A non-2xx without that
+   * body throws "Facilitator <op> failed (<status>)" WITHOUT the SDK's excerpt of the raw
+   * text, so no facilitator text rides along in an error message either.
+   */
+  override async verify(paymentPayload: PaymentPayload, paymentRequirements: PaymentRequirements): Promise<VerifyResponse> {
+    return this.post('verify', paymentPayload, paymentRequirements, parseVerify);
+  }
+
+  override async settle(paymentPayload: PaymentPayload, paymentRequirements: PaymentRequirements): Promise<SettleResponse> {
+    return this.post('settle', paymentPayload, paymentRequirements, parseSettle);
+  }
+
+  private async post<T>(
+    operation: 'verify' | 'settle',
+    paymentPayload: PaymentPayload,
+    paymentRequirements: PaymentRequirements,
+    parse: (data: unknown) => T | null
+  ): Promise<T> {
+    // Signing (FacilitatorAuthError) happens before the deadline and before any fetch.
+    const { headers: authHeaders } = await this.createAuthHeaders(operation);
+    const signal = AbortSignal.timeout(this.timeoutMs);
+    try {
+      const response = await fetch(`${this.url}/${operation}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
+        redirect: 'follow',
+        body: JSON.stringify({
+          x402Version: paymentPayload.x402Version,
+          paymentPayload: jsonSafe(paymentPayload),
+          paymentRequirements: jsonSafe(paymentRequirements),
+        }),
+        signal,
+      });
+      const text = await response.text();
+      let data: unknown;
+      let isJson = true;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        isJson = false;
+      }
+      if (!response.ok) {
+        if (isJson && isFields(data)) {
+          if (operation === 'verify' && 'isValid' in data) throw new VerifyError(response.status, data as never);
+          if (operation === 'settle' && 'success' in data) throw new SettleError(response.status, data as never);
+        }
+        throw new Error(`Facilitator ${operation} failed (${response.status})`);
+      }
+      if (!isJson) throw new FacilitatorResponseError(`Facilitator ${operation} returned invalid JSON`);
+      const parsed = parse(data);
+      if (!parsed) throw new FacilitatorResponseError(`Facilitator ${operation} returned invalid data`);
+      return parsed;
+    } catch (error) {
+      if (signal.aborted && isAbortOrTimeout(error)) {
+        throw new FacilitatorTimeoutError(operation, this.timeoutMs);
+      }
+      throw error;
+    }
   }
 
   /** The SDK's getSupported (its 429 retries included), with a sanitized error. */

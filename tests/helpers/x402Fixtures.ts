@@ -44,7 +44,7 @@ export interface FetchCall { url: string; method: string; headers: Record<string
  * Replaces global fetch: /supported answers supportedBody(), anything else fails the test
  * loudly (no verify or settle is ever expected in P2's middleware). Returns the call log.
  */
-export function stubFacilitatorFetch(handlers: Record<string, (call: FetchCall) => { status: number; body: unknown }> = {}): FetchCall[] {
+export function stubFacilitatorFetch(handlers: Record<string, (call: FetchCall) => { status: number; body: unknown; headers?: Record<string, string> }> = {}): FetchCall[] {
   const calls: FetchCall[] = [];
   const stub = async (input: unknown, init?: { method?: string; headers?: Record<string, string>; body?: string }) => {
     const url = String(input);
@@ -53,9 +53,9 @@ export function stubFacilitatorFetch(handlers: Record<string, (call: FetchCall) 
     const path = url.split('/').pop() ?? '';
     const handler = handlers[path] ?? (path === 'supported' ? () => ({ status: 200, body: supportedBody() }) : undefined);
     if (!handler) throw new Error(`unexpected outbound call in a test: ${call.method} ${url}`);
-    const { status, body } = handler(call);
+    const { status, body, headers } = handler(call);
     const text = typeof body === 'string' ? body : JSON.stringify(body);
-    return new Response(text, { status, headers: { 'content-type': 'application/json' } });
+    return new Response(text, { status, headers: { 'content-type': 'application/json', ...(headers ?? {}) } });
   };
   (globalThis as { fetch: unknown }).fetch = stub;
   return calls;
