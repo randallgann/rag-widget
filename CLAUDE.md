@@ -281,12 +281,16 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   and there are no on-chain refunds.
 - **Payment state machine** (`x402_payments.status`, conditional updates in `x402Ledger.ts`):
   - `verified`: verify passed; the nonce is claimed before settle, so one nonce is never settled
-    twice;
+    twice. The quote is then spent atomically (`consumeQuote`: Lua delete + used marker), so one
+    quote is never settled twice under any nonce either. A spent quote answers 409;
   - `verified → failed` (refused) | `unknown` (R8) | `settled`;
   - `settled` + `creditUsd` happen in one transaction, then the job or query debits that credit;
   - `settled → credited`: the job or query failed after settle, and the money stays as credit;
-  - `unknown → settled → credited`: by hand only, with `scripts/x402-reconcile-credit.ts`
-    (dry-run by default; `--apply` after checking the tx on chain).
+  - `unknown` or stale `verified` (a crash mid-settle) → reconciled by hand with
+    `scripts/x402-reconcile-credit.ts` (dry-run by default). The chain decides, through USDC
+    `authorizationState(payer, nonce)`. If used, the operator passes `--tx`, whose receipt must
+    carry `AuthorizationUsed`, and the row goes `→ settled → credited`. If unused and the signed
+    window (kept on the row) has passed, the row goes `→ failed`.
 - **Payer identity:** the payer is the address the facilitator recovered, which must equal
   `authorization.from`. Each address has a shadow user (`user_kind = 'x402_payer'`), and the
   request runs under a synthesized principal. Its sentinel key id `x402` is never written to an

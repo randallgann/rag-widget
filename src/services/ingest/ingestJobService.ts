@@ -156,6 +156,29 @@ function quoteCacheKey(keyId: string, quoteId: string): string {
   return `v1:quote:${keyId}:${quoteId}`;
 }
 
+/** Set when a quote is spent (consumeQuote), so a later presentation is a replay (409), not "expired". */
+function quoteUsedKey(keyId: string, quoteId: string): string {
+  return `v1:quote-used:${keyId}:${quoteId}`;
+}
+
+/**
+ * Spend a quote atomically: delete it and leave the used marker, in one Redis script, so of
+ * any number of concurrent callers exactly one gets 1.
+ */
+const CONSUME_QUOTE_LUA = `
+if redis.call('DEL', KEYS[1]) == 1 then
+  redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
+  return 1
+end
+return 0`;
+
+/**
+ * A cached quote as accept() reads it: the x402 signed path (T3-P3) reads it once, BEFORE the
+ * quote is spent, and hands it to accept() after settle, so the job is created from exactly
+ * the expansion and price list the payment bought.
+ */
+export type QuoteSnapshot = Readonly<CachedQuote>;
+
 // Lives in pricingService (pure) so /v1 mappers and the query service can format money
 // without loading this module's pipeline graph; re-exported for existing callers.
 export { microsToUsdString };
@@ -410,7 +433,7 @@ class IngestJobService {
   async peekQuote(
     principal: ProgrammaticPrincipal,
     quoteId: string
-  ): Promise<{ quoteId: string; priceUsdMicros: number; billedMinutes: number; videosAccepted: number } | null> {
+  ): Promise<{ quoteId: string; priceUsdMicros: number; billedMinutes: number; videosAccepted: number; snapshot: QuoteSnapshot } | null> {
     const redis = getRedisClient();
     if (!redis || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) return null;
     try {
@@ -428,6 +451,7 @@ class IngestJobService {
         priceUsdMicros: priced.priceUsdMicros,
         billedMinutes: priced.billedMinutes,
         videosAccepted: priced.lines.filter(l => !l.free).length,
+        snapshot: entry,
       };
     } catch (error: unknown) {
       logger.warn(`ingest quote cache read failed: ${error instanceof Error ? error.message : error}`);
@@ -435,10 +459,22 @@ class IngestJobService {
     }
   }
 
+  /** Whether this quote was already spent (its used marker is live). False when unknown or unreadable. */
+  async isQuoteConsumed(principal: ProgrammaticPrincipal, quoteId: string): Promise<boolean> {
+    const redis = getRedisClient();
+    if (!redis || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) return false;
+    try {
+      return (await redis.get(quoteUsedKey(principal.keyId, quoteId))) !== null;
+    } catch {
+      return false;
+    }
+  }
+
   /**
-   * Spend a quote: delete it so it can be presented once (ruling R10, used by P3's settle
-   * path). True only for the call that deleted it; false when it was already consumed or
-   * expired. Throws when Redis is unavailable, so a payment is never bound to a quote whose
+   * Spend a quote (ruling R10): atomically delete it and set its used marker, so it can be
+   * presented once. True only for the one call that spent it; false when it was already spent
+   * or has expired. The x402 signed path calls this BEFORE settle, right after it claims the
+   * nonce. Throws when Redis is unavailable, so a payment is never bound to a quote whose
    * single use cannot be enforced.
    */
   async consumeQuote(principal: ProgrammaticPrincipal, quoteId: string): Promise<boolean> {
@@ -446,8 +482,12 @@ class IngestJobService {
     if (!redis) {
       throw new Error('quote store unavailable');
     }
-    const deleted = await redis.del(quoteCacheKey(principal.keyId, quoteId));
-    return deleted === 1;
+    const spent = await redis.eval(
+      CONSUME_QUOTE_LUA, 2,
+      quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId),
+      String(limits().quoteTtlSeconds)
+    );
+    return Number(spent) === 1;
   }
 
   /**
@@ -462,7 +502,9 @@ class IngestJobService {
     principal: ProgrammaticPrincipal,
     channel: Channel,
     input: AcceptInput,
-    idempotencyKey?: string
+    idempotencyKey?: string,
+    // The x402 signed path passes the quote it read before spending it (T3-P3, R10).
+    options: { quote?: QuoteSnapshot } = {}
   ): Promise<IngestJob> {
     if (channel.userId !== principal.ownerUserId) {
       throw problems.forbidden('This API key cannot ingest into that collection.');
@@ -474,7 +516,9 @@ class IngestJobService {
     }
 
     const lim = limits();
-    let expansion: CachedQuote | null = input.quote_id ? await this.readQuote(principal, channel, input.quote_id) : null;
+    let expansion: CachedQuote | null = options.quote
+      ? { ...options.quote }
+      : input.quote_id ? await this.readQuote(principal, channel, input.quote_id) : null;
     if (!expansion) {
       const hasSources = Boolean(input.url || input.urls?.length || input.channel_url || input.channel_urls?.length);
       if (input.quote_id && !hasSources) {

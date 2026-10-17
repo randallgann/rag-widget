@@ -61,6 +61,8 @@ const mockQuote = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockPeekQuote = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockAccept = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockConsumeQuote = jest.fn<(...a: unknown[]) => Promise<boolean>>();
+const mockIsQuoteConsumed = jest.fn<(...a: unknown[]) => Promise<boolean>>();
+const SNAPSHOT = { keyId: 'x402', userId: null, channelId: null, quality: 'standard', videos: [], rejected: [], pricing: {} };
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
@@ -68,6 +70,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
     peekQuote: (...a: unknown[]) => mockPeekQuote(...a),
     accept: (...a: unknown[]) => mockAccept(...a),
     consumeQuote: (...a: unknown[]) => mockConsumeQuote(...a),
+    isQuoteConsumed: (...a: unknown[]) => mockIsQuoteConsumed(...a),
   },
 }));
 const mockCreateCollectionRow = jest.fn<(...a: unknown[]) => Promise<unknown>>();
@@ -185,7 +188,8 @@ beforeEach(() => {
   process.env = { ...ORIGINAL_ENV, ...x402Env() };
   calls = stubFacilitatorFetch();
   mockQuote.mockImplementation(async () => ({ ...QUOTE }));
-  mockPeekQuote.mockImplementation(async () => ({ quoteId: QUOTE_ID, priceUsdMicros: 316_000, billedMinutes: 12, videosAccepted: 2 }));
+  mockPeekQuote.mockImplementation(async () => ({ quoteId: QUOTE_ID, priceUsdMicros: 316_000, billedMinutes: 12, videosAccepted: 2, snapshot: SNAPSHOT }));
+  mockIsQuoteConsumed.mockImplementation(async () => false);
   mockEnsurePayer.mockImplementation(async () => ({ id: 'payer-1' }));
   mockCreditUsd.mockImplementation(async (...a: unknown[]) => { record('TokenTransaction.create')(...a); return { tokens: 1000, alreadyCredited: false, tokenTransactionId: 'tt-1' }; });
   mockCreateCollectionRow.mockImplementation(async () => ({ collection: { id: 'col-new', userId: 'payer-1', kind: 'collection' }, collectionToken: 'ct_new-token' }));
@@ -224,9 +228,13 @@ describe('settled transcribe, end to end', () => {
     const [principal, title] = mockCreateCollectionRow.mock.calls[0] as [Row, string];
     expect(principal).toMatchObject({ authMode: 'x402', keyId: 'x402', ownerUserId: 'payer-1', allChannels: true, tokenBudgetPeriod: null });
     expect(title).toBe('Transcription');
-    expect(mockAccept).toHaveBeenCalledWith(principal, expect.objectContaining({ id: 'col-new' }), { quote_id: QUOTE_ID }, s.nonce);
+    // built from the quote as read before it was spent, never a Redis re-read (R10)
+    expect(mockAccept).toHaveBeenCalledWith(principal, expect.objectContaining({ id: 'col-new' }), { quote_id: QUOTE_ID }, s.nonce, { quote: SNAPSHOT });
     expect(mockJobUpdate).toHaveBeenCalledWith({ x402PaymentId: 'pay-1' }, { where: { id: 'job-1' } });
+    // the quote was spent BEFORE settle, after the nonce claim
     expect(mockConsumeQuote).toHaveBeenCalledWith(principal, QUOTE_ID);
+    expect(mockConsumeQuote.mock.invocationCallOrder[0]).toBeLessThan(mockSettle.mock.invocationCallOrder[0]);
+    expect(mockLedger.recordVerified.mock.invocationCallOrder[0]).toBeLessThan(mockConsumeQuote.mock.invocationCallOrder[0]);
     expect(mockTouch).toHaveBeenCalledWith('col-new');
     expect(out.body).toMatchObject({
       job_id: 'job-1', collection_id: 'col-new', collection_token: 'ct_new-token',
@@ -235,10 +243,15 @@ describe('settled transcribe, end to end', () => {
     expect(decodePaymentResponseHeader(out.headers['PAYMENT-RESPONSE'])).toMatchObject({ success: true, transaction: HASH });
   });
 
-  it('consumeQuote failing after settle is logged, not fatal (the nonce guard stops a replay)', async () => {
+  it('the quote store failing at the pre-settle spend -> 503, ledger failed, nothing settled or created', async () => {
     const s = await signFor('/transcribe', TRANSCRIBE); payer = s.payer; valid(); settled();
     mockConsumeQuote.mockImplementation(async () => { throw new Error('quote store unavailable'); });
-    expect((await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE)).status).toBe(202);
+    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE);
+    expect(out.status).toBe(503);
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(payments[0]).toMatchObject({ status: 'failed' });
+    expect(mockCreditUsd).not.toHaveBeenCalled();
+    expect(mockCreateCollectionRow).not.toHaveBeenCalled();
   });
 });
 
@@ -278,6 +291,72 @@ describe('replay guard (R10)', () => {
     expect([a.status, b.status].sort()).toEqual([202, 409]);
     expect(mockSettle).toHaveBeenCalledTimes(1);
     expect(mockCreditUsd).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('one quote, one settle (R10 condition 4)', () => {
+  it('two DIFFERENT nonces for the same quote, concurrently: exactly one settle, the other 409', async () => {
+    const unpaid = await run('POST', '/transcribe', x402Headers(), TRANSCRIBE);
+    const a = await signedPayment(unpaid.body as never);
+    const b = await signedPayment(unpaid.body as never);
+    mockVerify.mockImplementation(async (...args: unknown[]) => {
+      const from = (args[0] as { payload: { authorization: { from: string } } }).payload.authorization.from;
+      return { outcome: {}, classification: { isValid: true, answer: 'valid', reason: null, httpStatus: 200, payer: from } };
+    });
+    settled();
+    let spent = false;
+    mockConsumeQuote.mockImplementation(async () => { if (spent) return false; spent = true; return true; });
+
+    const outs = await Promise.all([a, b].map(p => run('POST', '/transcribe', x402Headers({ 'payment-signature': p.header }), TRANSCRIBE)));
+
+    expect(outs.map(o => o.status).sort()).toEqual([202, 409]);
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+    expect(mockCreditUsd).toHaveBeenCalledTimes(1);
+    expect(mockAccept).toHaveBeenCalledTimes(1);
+    const loser = outs.find(o => o.status === 409)!;
+    expect(loser.body).toMatchObject({ detail: 'This quote was already paid for; request a new quote.', quote_id: QUOTE_ID });
+    expect(payments.map(p => p.status).sort()).toEqual(['failed', 'settled']); // the loser's claim, nothing moved
+  });
+
+  it('a later presentation of a spent quote (new nonce) -> 409 before verify, no ledger row', async () => {
+    const s = await signFor('/transcribe', TRANSCRIBE); payer = s.payer; valid(); settled();
+    mockPeekQuote.mockImplementation(async () => null);
+    mockIsQuoteConsumed.mockImplementation(async () => true);
+    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE);
+    expect(out.status).toBe(409);
+    expect(out.headers['PAYMENT-REQUIRED']).toBeUndefined();
+    expect(mockVerify).not.toHaveBeenCalled();
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(payments).toHaveLength(0);
+  });
+
+  it('consumeQuote false at the spend -> 409, the claim marked failed, nothing settled, credited or created', async () => {
+    const s = await signFor('/transcribe', TRANSCRIBE); payer = s.payer; valid(); settled();
+    mockConsumeQuote.mockImplementation(async () => false);
+    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE);
+    expect(out.status).toBe(409);
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(payments[0]).toMatchObject({ status: 'failed', error: 'quote already paid for' });
+    expect(mockCreditUsd).not.toHaveBeenCalled();
+    expect(mockCreateCollectionRow).not.toHaveBeenCalled();
+  });
+
+  it('a query payment spends no quote', async () => {
+    const s = await signFor('/collections/col-1/query', { query: 'q' }); payer = s.payer; valid(); settled();
+    expect((await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), { query: 'q' })).status).toBe(200);
+    expect(mockConsumeQuote).not.toHaveBeenCalled();
+  });
+});
+
+describe('the ledger row keeps the signed window, never the signature (R16)', () => {
+  it('raw_requirements carries authorization_window { valid_after, valid_before } and no signature', async () => {
+    const s = await signFor('/transcribe', TRANSCRIBE); payer = s.payer; valid(); settled();
+    await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE);
+    const raw = (mockLedger.recordVerified.mock.calls[0][0] as Row).rawRequirements as Row;
+    expect(raw.authorization_window).toEqual({ valid_after: expect.stringMatching(/^\d+$/), valid_before: expect.stringMatching(/^\d+$/) });
+    const text = JSON.stringify(raw);
+    expect(text).not.toMatch(/signature/i);
+    expect(text).not.toContain(s.header);
   });
 });
 

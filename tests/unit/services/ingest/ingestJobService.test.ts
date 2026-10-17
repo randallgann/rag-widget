@@ -717,21 +717,55 @@ describe('x402 quotes (T3-P2, ruling R10)', () => {
     expect(JSON.parse((mockRedis.set.mock.calls[0] as [string, string])[1])).toMatchObject({ keyId: 'key-1', userId: 'user-1' });
   });
 
-  describe('consumeQuote', () => {
-    it('deletes the quote: true for the first presentation, false for any replay', async () => {
-      const del = jest.fn<(key: string) => Promise<number>>().mockResolvedValueOnce(1).mockResolvedValueOnce(0);
-      mockRedis = { get: jest.fn(), set: jest.fn(), del } as unknown as typeof mockRedis;
-      expect(await ingestJobService.consumeQuote(payer, 'qt_x')).toBe(true);
-      expect(await ingestJobService.consumeQuote(payer, 'qt_x')).toBe(false);
-      expect(del).toHaveBeenCalledWith('v1:quote:x402:qt_x');
+  describe('consumeQuote (atomic: delete + used marker in one script, T3-P3 R10)', () => {
+    /** A tiny Redis: the script's effect on two keys, applied atomically per call. */
+    function scriptRedis() {
+      const store = new Map<string, string>([['v1:quote:x402:qt_x', '{}']]);
+      const evalFn = jest.fn(async (_lua: string, _n: number, quoteKey: string, usedKey: string, ttl: string) => {
+        if (!store.delete(quoteKey)) return 0;
+        store.set(usedKey, `1 EX ${ttl}`);
+        return 1;
+      });
+      return { store, redis: { get: jest.fn(async (k: string) => store.get(k) ?? null), set: jest.fn(), eval: evalFn } };
+    }
+
+    it('true exactly once, also when called concurrently; leaves the used marker with the quote TTL', async () => {
+      const { store, redis } = scriptRedis();
+      mockRedis = redis as unknown as typeof mockRedis;
+      const results = await Promise.all([1, 2, 3, 4].map(() => ingestJobService.consumeQuote(payer, 'qt_x')));
+      expect(results.filter(Boolean)).toHaveLength(1);
+      expect(store.get('v1:quote-used:x402:qt_x')).toBe('1 EX 900');
+      const [lua, n, quoteKey, usedKey] = redis.eval.mock.calls[0] as unknown as [string, number, string, string];
+      expect(lua).toMatch(/redis\.call\('DEL', KEYS\[1\]\) == 1/);
+      expect([n, quoteKey, usedKey]).toEqual([2, 'v1:quote:x402:qt_x', 'v1:quote-used:x402:qt_x']);
+    });
+
+    it('isQuoteConsumed sees the marker (a replay), not an expired quote', async () => {
+      const { redis } = scriptRedis();
+      mockRedis = redis as unknown as typeof mockRedis;
+      const id = 'qt_AbCdEfGhIjKlMnOpQrStUvWx';
+      expect(await ingestJobService.isQuoteConsumed(payer, id)).toBe(false);
+      redis.get.mockImplementation(async (k: string) => (k === `v1:quote-used:x402:${id}` ? '1' : null));
+      expect(await ingestJobService.isQuoteConsumed(payer, id)).toBe(true);
+      mockRedis = null;
+      expect(await ingestJobService.isQuoteConsumed(payer, id)).toBe(false);
     });
 
     it('fails closed: throws when the quote store is unavailable or errors', async () => {
       mockRedis = null;
       await expect(ingestJobService.consumeQuote(payer, 'qt_x')).rejects.toThrow('quote store unavailable');
-      mockRedis = { get: jest.fn(), set: jest.fn(), del: jest.fn(() => Promise.reject(new Error('ECONNRESET'))) } as unknown as typeof mockRedis;
+      mockRedis = { get: jest.fn(), set: jest.fn(), eval: jest.fn(() => Promise.reject(new Error('ECONNRESET'))) } as unknown as typeof mockRedis;
       await expect(ingestJobService.consumeQuote(payer, 'qt_x')).rejects.toThrow('ECONNRESET');
     });
+  });
+
+  it('accept with a quote SNAPSHOT (the x402 path, after the quote was spent) never re-reads Redis', async () => {
+    mockRedis = { get: jest.fn(() => Promise.resolve(null)), set: jest.fn() };
+    const snapshot = JSON.parse(cachedX402());
+    await ingestJobService.accept(payer, { id: 'col-p', userId: 'payer-1', kind: 'collection' } as unknown as Channel, { quote_id: 'qt_x' }, 'nonce-1', { quote: snapshot });
+    expect(mockRedis.get).not.toHaveBeenCalled();
+    expect(mockResolveVideos).not.toHaveBeenCalled();
+    expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({ priceUsdMicros: 1_000_000, quoteId: 'qt_x', apiKeyId: null }), { transaction: tx });
   });
 
   it('a quote id carries at least 128 bits of entropy (R10): 24 base62 characters from random bytes', () => {
@@ -791,7 +825,9 @@ describe('F13: an x402 payer principal never persists the sentinel key id (T3-P3
     it('prices a live, ownerless, collection-less x402 quote from its own price list', async () => {
       mockRedis = { get: jest.fn(() => Promise.resolve(cachedX402())), set: jest.fn() };
       const id = 'qt_AbCdEfGhIjKlMnOpQrStUvWx';
-      expect(await ingestJobService.peekQuote(quotePrincipal, id)).toEqual({ quoteId: id, priceUsdMicros: 1_000_000, billedMinutes: 10, videosAccepted: 1 });
+      expect(await ingestJobService.peekQuote(quotePrincipal, id)).toEqual({
+        quoteId: id, priceUsdMicros: 1_000_000, billedMinutes: 10, videosAccepted: 1, snapshot: JSON.parse(cachedX402()),
+      });
       expect(mockRedis.get).toHaveBeenCalledWith(`v1:quote:x402:${id}`);
       expect(mockResolveVideos).not.toHaveBeenCalled();
     });

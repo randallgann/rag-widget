@@ -26,6 +26,7 @@ import {
   SettleClassification,
 } from '../../services/x402/x402Outcomes';
 import type { ProgrammaticPrincipal } from '../../types/programmaticApi';
+import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
 
 /**
  * The paid half of the x402 rail (T3-P3, T3_BASELINE.md section 10), in this order and no
@@ -43,14 +44,16 @@ import type { ProgrammaticPrincipal } from '../../types/programmaticApi';
  *      collection (403) and it must hold a completed video (409); the quote store must be up
  *   -- the nonce is CLAIMED: a `verified` ledger row (UNIQUE (network, nonce)). A concurrent
  *      copy of the same payment loses the insert and gets 409, so one nonce is never settled
- *      twice.
+ *      twice. Then the QUOTE is spent (atomic consumeQuote): a second payment for the same
+ *      quote, under any nonce, gets 409, so one quote is never settled twice either.
  *   6. settle (the SDK retries settlement_pending once, inside): refused -> ledger failed +
  *      fresh 402 with PAYMENT-RESPONSE success:false; unknown -> ledger unknown + 502 with the
  *      facts (R8). Nothing is created in either case.
  *   7. settled -> ONE transaction: ledger settled + creditUsd to the shadow wallet (R2).
  *      From here the money is the payer's wallet credit whatever happens next.
  *   8. the existing code: createCollectionRow + ingestJobService.accept (idempotency key =
- *      the nonce), or v1QueryService.query (flat fee), both debiting that credit. A failure
+ *      the nonce, built from the quote snapshot read before it was spent), or
+ *      v1QueryService.query (flat fee), both debiting that credit. A failure
  *      here -> ledger credited + 500 with credited_usd. NEVER a 402 after settle.
  *   9. PAYMENT-RESPONSE + 202 (job + collection_token + payment) / 200 (answer + payment).
  */
@@ -68,6 +71,8 @@ interface Bound {
   requirements: PaymentRequirements;
   priceUsdMicros: number;
   quoteId: string | null;
+  /** The cached quote as read before it is spent: accept() builds the job from it (R10). */
+  snapshot: QuoteSnapshot | null;
 }
 
 function payerPrincipalFor(userId: string): ProgrammaticPrincipal {
@@ -84,6 +89,18 @@ function payerPrincipalFor(userId: string): ProgrammaticPrincipal {
   };
 }
 
+/**
+ * The signed EIP-3009 window (unix seconds as decimal strings), kept on the ledger row so
+ * reconciliation can tell "may still settle" from "can no longer settle" (R16). Only these
+ * two numbers: never the signature or any other authorization field.
+ */
+function authorizationWindow(payload: PaymentPayload): { valid_after: string; valid_before: string } | null {
+  const auth = (payload.payload as { authorization?: { validAfter?: unknown; validBefore?: unknown } } | undefined)?.authorization;
+  const after = String(auth?.validAfter ?? '');
+  const before = String(auth?.validBefore ?? '');
+  return /^\d{1,12}$/.test(after) && /^\d{1,12}$/.test(before) ? { valid_after: after, valid_before: before } : null;
+}
+
 function authorizationFrom(payload: PaymentPayload): string | null {
   const from = (payload.payload as { authorization?: { from?: unknown } } | undefined)?.authorization?.from;
   return typeof from === 'string' && ADDRESS.test(from) ? from : null;
@@ -96,6 +113,16 @@ function mismatchedField(ours: PaymentRequirements, accepted: unknown): string {
     if (String(a[field] ?? '').toLowerCase() !== String(ours[field]).toLowerCase()) return field;
   }
   return 'extra';
+}
+
+function sendQuoteSpent(res: Response, quoteId: string): void {
+  sendProblem(res, new ProblemError({
+    status: 409,
+    title: 'Conflict',
+    detail: 'This quote was already paid for; request a new quote.',
+    typeSlug: 'x402-quote-replay',
+    extensions: { quote_id: quoteId },
+  }));
 }
 
 function paymentFacts(row: Pick<X402Payment, 'id' | 'status' | 'txHash' | 'nonce' | 'payTo' | 'amountAtomic'>): Record<string, unknown> {
@@ -127,19 +154,26 @@ async function sendReplay(res: Response, row: X402Payment): Promise<void> {
 }
 
 /** Step 2: rebuild our requirements for what this payment claims to pay for, and match. */
-async function bind(req: Request, ctx: Context, payload: PaymentPayload): Promise<Bound | { failed: string }> {
+async function bind(req: Request, ctx: Context, payload: PaymentPayload): Promise<Bound | { failed: string } | { spentQuote: string }> {
   const protocol = await import('../../services/x402/x402Protocol');
   const acceptedExtra = ((payload.accepted ?? {}) as { extra?: Record<string, unknown> }).extra ?? {};
   let priceUsdMicros: number;
   let quoteId: string | null = null;
+  let snapshot: QuoteSnapshot | null = null;
   if (ctx.eligible.kind === 'transcribe') {
     const presented = acceptedExtra.quote_id;
     if (typeof presented !== 'string') return { failed: 'extra.quote_id is missing' };
     const { ingestJobService } = await import('../../services/ingest/ingestJobService');
-    const quote = await ingestJobService.peekQuote({ ...X402_QUOTE_PRINCIPAL, allowedChannelIds: [] }, presented);
-    if (!quote) return { failed: 'the quote is unknown or has expired; pay the new quote' };
+    const quotePrincipal = { ...X402_QUOTE_PRINCIPAL, allowedChannelIds: [] };
+    const quote = await ingestJobService.peekQuote(quotePrincipal, presented);
+    if (!quote) {
+      // A spent quote is a replay (409, R10); an unknown or expired one gets a fresh 402.
+      if (await ingestJobService.isQuoteConsumed(quotePrincipal, presented)) return { spentQuote: presented };
+      return { failed: 'the quote is unknown or has expired; pay the new quote' };
+    }
     priceUsdMicros = quote.priceUsdMicros;
     quoteId = quote.quoteId;
+    snapshot = quote.snapshot;
   } else {
     priceUsdMicros = (await priceQuery(ctx.eligible.collectionId)).priceUsdMicros;
   }
@@ -152,7 +186,7 @@ async function bind(req: Request, ctx: Context, payload: PaymentPayload): Promis
   }, ctx.config);
   const matched = await protocol.findMatching([requirements], payload, ctx.config);
   if (!matched) return { failed: `${mismatchedField(requirements, payload.accepted)} does not match the price` };
-  return { requirements, priceUsdMicros, quoteId };
+  return { requirements, priceUsdMicros, quoteId, snapshot };
 }
 
 function logLine(ctx: Context, requirements: PaymentRequirements | null, payload: PaymentPayload, resource: string) {
@@ -189,11 +223,14 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
 
   // 2. Binding.
   const bound = await bind(req, ctx, payload);
+  if ('spentQuote' in bound) {
+    return sendQuoteSpent(res, bound.spentQuote);
+  }
   if ('failed' in bound) {
     logPaymentFailure({ event: 'x402-verify-failed', cause: 'buyer', category: 'binding', ...logLine(ctx, null, payload, resource), payer: from });
     return sendPaymentRequired(req, res, config, eligible, `Payment does not match: ${bound.failed}.`);
   }
-  const { requirements, priceUsdMicros, quoteId } = bound;
+  const { requirements, priceUsdMicros, quoteId, snapshot } = bound;
   req.x402 = { requirements, payload, quote: null, resourceUrl: resource };
 
   // 3. Verify.
@@ -261,7 +298,7 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       resource,
       quoteId,
       nonce,
-      rawRequirements: requirements as unknown as Record<string, unknown>,
+      rawRequirements: { ...(requirements as unknown as Record<string, unknown>), authorization_window: authorizationWindow(payload) },
     });
   } catch (error: unknown) {
     if (error instanceof UniqueConstraintError) {
@@ -270,6 +307,23 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
     }
     logger.error(`x402: could not record a verified payment: ${error instanceof Error ? error.name : 'error'}`);
     return sendProblem(res, unavailable('payment ledger unavailable; nothing was charged', RETRY_AFTER_SECONDS));
+  }
+
+  // Spend the quote in the same pre-settle step (R10): exactly one payment can ever settle a
+  // quote, whatever its nonce. A spent quote -> 409; no quote store -> 503; nothing moved.
+  if (quoteId) {
+    const { ingestJobService } = await import('../../services/ingest/ingestJobService');
+    let spent: boolean;
+    try {
+      spent = await ingestJobService.consumeQuote(payer, quoteId);
+    } catch {
+      await x402Ledger.markFailed(payment.id, 'quote store unavailable before settle').catch(() => false);
+      return sendProblem(res, unavailable('quote store unavailable; nothing was charged', RETRY_AFTER_SECONDS));
+    }
+    if (!spent) {
+      await x402Ledger.markFailed(payment.id, 'quote already paid for').catch(() => false);
+      return sendQuoteSpent(res, quoteId);
+    }
   }
 
   // 6. Settle: money moves here.
@@ -359,7 +413,7 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       created = row.collection;
       collectionToken = row.collectionToken;
       const { ingestJobService } = await import('../../services/ingest/ingestJobService');
-      job = await ingestJobService.accept(payer, created, { quote_id: quoteId! }, nonce);
+      job = await ingestJobService.accept(payer, created, { quote_id: quoteId! }, nonce, { quote: snapshot! });
     } catch (error: unknown) {
       if (created) await controller.cleanupQuietly(created, 'x402 job could not be created after settle');
       await keepCredit(error);
@@ -375,13 +429,6 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       await x402Ledger.linkJob(payment.id, job.id);
     } catch (error: unknown) {
       logger.warn(`x402: job ${job.id} could not be linked to payment ${payment.id}: ${error instanceof Error ? error.name : 'error'}`);
-    }
-    if (quoteId) {
-      const { ingestJobService } = await import('../../services/ingest/ingestJobService');
-      // Spent; if Redis fails here the TTL expires it, and the nonce guard stops a replay.
-      await ingestJobService.consumeQuote(payer, quoteId).catch(() => {
-        logger.warn(`x402: quote ${quoteId} could not be consumed; it expires with its TTL`);
-      });
     }
     await touchAccess(job.channelId);
     if (paymentResponse) res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader(paymentResponse));
