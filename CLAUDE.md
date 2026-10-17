@@ -281,8 +281,10 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   and there are no on-chain refunds.
 - **Payment state machine** (`x402_payments.status`, conditional updates in `x402Ledger.ts`):
   - `verified`: verify passed; the nonce is claimed before settle, so one nonce is never settled
-    twice. The quote is then spent atomically (`consumeQuote`: Lua delete + used marker), so one
-    quote is never settled twice under any nonce either. A spent quote answers 409;
+    twice. The quote is then spent atomically (`consumeQuote`: a Lua script moves it into a used
+    marker owned by that payment), so one quote is never settled twice under any nonce. A spent
+    quote answers 409. A definitive refusal restores it (`restoreQuote`, owner-checked, same
+    expiry) for a new nonce; an unknown outcome never does;
   - `verified → failed` (refused) | `unknown` (R8) | `settled`;
   - `settled` + `creditUsd` happen in one transaction, then the job or query debits that credit;
   - `settled → credited`: the job or query failed after settle, and the money stays as credit;

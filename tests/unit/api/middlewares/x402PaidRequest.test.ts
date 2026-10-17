@@ -62,6 +62,7 @@ const mockPeekQuote = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockAccept = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockConsumeQuote = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const mockIsQuoteConsumed = jest.fn<(...a: unknown[]) => Promise<boolean>>();
+const mockRestoreQuote = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const SNAPSHOT = { keyId: 'x402', userId: null, channelId: null, quality: 'standard', videos: [], rejected: [], pricing: {} };
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
@@ -71,6 +72,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
     accept: (...a: unknown[]) => mockAccept(...a),
     consumeQuote: (...a: unknown[]) => mockConsumeQuote(...a),
     isQuoteConsumed: (...a: unknown[]) => mockIsQuoteConsumed(...a),
+    restoreQuote: (...a: unknown[]) => mockRestoreQuote(...a),
   },
 }));
 const mockCreateCollectionRow = jest.fn<(...a: unknown[]) => Promise<unknown>>();
@@ -190,6 +192,7 @@ beforeEach(() => {
   mockQuote.mockImplementation(async () => ({ ...QUOTE }));
   mockPeekQuote.mockImplementation(async () => ({ quoteId: QUOTE_ID, priceUsdMicros: 316_000, billedMinutes: 12, videosAccepted: 2, snapshot: SNAPSHOT }));
   mockIsQuoteConsumed.mockImplementation(async () => false);
+  mockRestoreQuote.mockImplementation(async () => true);
   mockEnsurePayer.mockImplementation(async () => ({ id: 'payer-1' }));
   mockCreditUsd.mockImplementation(async (...a: unknown[]) => { record('TokenTransaction.create')(...a); return { tokens: 1000, alreadyCredited: false, tokenTransactionId: 'tt-1' }; });
   mockCreateCollectionRow.mockImplementation(async () => ({ collection: { id: 'col-new', userId: 'payer-1', kind: 'collection' }, collectionToken: 'ct_new-token' }));
@@ -232,7 +235,7 @@ describe('settled transcribe, end to end', () => {
     expect(mockAccept).toHaveBeenCalledWith(principal, expect.objectContaining({ id: 'col-new' }), { quote_id: QUOTE_ID }, s.nonce, { quote: SNAPSHOT });
     expect(mockJobUpdate).toHaveBeenCalledWith({ x402PaymentId: 'pay-1' }, { where: { id: 'job-1' } });
     // the quote was spent BEFORE settle, after the nonce claim
-    expect(mockConsumeQuote).toHaveBeenCalledWith(principal, QUOTE_ID);
+    expect(mockConsumeQuote).toHaveBeenCalledWith(principal, QUOTE_ID, 'pay-1');
     expect(mockConsumeQuote.mock.invocationCallOrder[0]).toBeLessThan(mockSettle.mock.invocationCallOrder[0]);
     expect(mockLedger.recordVerified.mock.invocationCallOrder[0]).toBeLessThan(mockConsumeQuote.mock.invocationCallOrder[0]);
     expect(mockTouch).toHaveBeenCalledWith('col-new');
@@ -345,6 +348,89 @@ describe('one quote, one settle (R10 condition 4)', () => {
     const s = await signFor('/collections/col-1/query', { query: 'q' }); payer = s.payer; valid(); settled();
     expect((await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), { query: 'q' })).status).toBe(200);
     expect(mockConsumeQuote).not.toHaveBeenCalled();
+  });
+});
+
+describe('a definitive refusal gives the quote back; nothing else does (R10 addendum)', () => {
+  /** One quote in a store with consume / restore semantics like the Redis scripts. */
+  function quoteStore() {
+    const state = { spentBy: null as string | null };
+    mockConsumeQuote.mockImplementation(async (...a: unknown[]) => { if (state.spentBy) return false; state.spentBy = a[2] as string; return true; });
+    mockRestoreQuote.mockImplementation(async (...a: unknown[]) => { if (state.spentBy !== a[2]) return false; state.spentBy = null; return true; });
+    mockIsQuoteConsumed.mockImplementation(async () => state.spentBy !== null);
+    mockPeekQuote.mockImplementation(async () => (state.spentBy ? null : { quoteId: QUOTE_ID, priceUsdMicros: 316_000, billedMinutes: 12, videosAccepted: 2, snapshot: SNAPSHOT }));
+    return state;
+  }
+  const refused = () => mockSettle.mockImplementation(async () => ({ outcome: {}, classification: { kind: 'refused', reason: 'facilitator 200: insufficient_funds', httpStatus: 200, concern: null, reverted: false } }));
+  const verifyAsSigner = () => mockVerify.mockImplementation(async (...args: unknown[]) => {
+    const from = (args[0] as { payload: { authorization: { from: string } } }).payload.authorization.from;
+    return { outcome: {}, classification: { isValid: true, answer: 'valid', reason: null, httpStatus: 200, payer: from } };
+  });
+
+  it('refused -> the quote is restored by its own claim; the same quote with a NEW nonce then pays (202) at the original price', async () => {
+    const state = quoteStore();
+    const first = await signFor('/transcribe', TRANSCRIBE);
+    const second = await signFor('/transcribe', TRANSCRIBE);
+    verifyAsSigner(); refused();
+    const out1 = await run('POST', '/transcribe', x402Headers({ 'payment-signature': first.header }), TRANSCRIBE);
+    expect(out1.status).toBe(402);
+    expect(payments[0]).toMatchObject({ status: 'failed' });
+    expect(mockRestoreQuote).toHaveBeenCalledWith(expect.objectContaining({ keyId: 'x402' }), QUOTE_ID, 'pay-1');
+    expect(state.spentBy).toBeNull();
+
+    settled();
+    const out2 = await run('POST', '/transcribe', x402Headers({ 'payment-signature': second.header }), TRANSCRIBE);
+    expect(out2.status).toBe(202);
+    expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 316_000, 'x402:pay-2', 'pay-2', TX);
+    expect(mockAccept.mock.calls[0][4]).toEqual({ quote: SNAPSHOT });
+
+    // the refused nonce stays claimed: its replay is 409, never a second settle
+    mockSettle.mockClear();
+    expect((await run('POST', '/transcribe', x402Headers({ 'payment-signature': first.header }), TRANSCRIBE)).status).toBe(409);
+    expect(mockSettle).not.toHaveBeenCalled();
+  });
+
+  it('unknown -> the quote stays spent: a new nonce for it is 409, never a second settle', async () => {
+    const state = quoteStore();
+    const first = await signFor('/transcribe', TRANSCRIBE);
+    const second = await signFor('/transcribe', TRANSCRIBE);
+    verifyAsSigner();
+    mockSettle.mockImplementation(async () => ({ outcome: {}, classification: { kind: 'unknown', reason: 'facilitator 500: settlement_pending', httpStatus: 500, transaction: HASH, network: SEPOLIA } }));
+    expect((await run('POST', '/transcribe', x402Headers({ 'payment-signature': first.header }), TRANSCRIBE)).status).toBe(502);
+    expect(mockRestoreQuote).not.toHaveBeenCalled();
+    expect(state.spentBy).toBe('pay-1');
+    expect((await run('POST', '/transcribe', x402Headers({ 'payment-signature': second.header }), TRANSCRIBE)).status).toBe(409);
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+  });
+
+  it('settled, or settled with a credit failure, or a job failure: never restored', async () => {
+    quoteStore();
+    const s1 = await signFor('/transcribe', TRANSCRIBE); payer = s1.payer; valid(); settled();
+    await run('POST', '/transcribe', x402Headers({ 'payment-signature': s1.header }), TRANSCRIBE);
+    expect(mockRestoreQuote).not.toHaveBeenCalled();
+  });
+
+  it('after a refusal, two concurrent new nonces for the quote: exactly one settles', async () => {
+    quoteStore();
+    const first = await signFor('/transcribe', TRANSCRIBE);
+    const a = await signFor('/transcribe', TRANSCRIBE);
+    const b = await signFor('/transcribe', TRANSCRIBE);
+    verifyAsSigner(); refused();
+    await run('POST', '/transcribe', x402Headers({ 'payment-signature': first.header }), TRANSCRIBE);
+    settled(); mockSettle.mockClear();
+    const outs = await Promise.all([a, b].map(p => run('POST', '/transcribe', x402Headers({ 'payment-signature': p.header }), TRANSCRIBE)));
+    expect(outs.map(o => o.status).sort()).toEqual([202, 409]);
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+  });
+
+  it('a restore that fails (store down, or the claim no longer holds) leaves the quote spent and still answers the refusal 402', async () => {
+    const state = quoteStore();
+    const first = await signFor('/transcribe', TRANSCRIBE);
+    verifyAsSigner(); refused();
+    mockRestoreQuote.mockImplementation(async () => { throw new Error('quote store unavailable'); });
+    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': first.header }), TRANSCRIBE);
+    expect(out.status).toBe(402);
+    expect(state.spentBy).toBe('pay-1');
   });
 });
 

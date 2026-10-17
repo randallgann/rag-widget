@@ -162,15 +162,33 @@ function quoteUsedKey(keyId: string, quoteId: string): string {
 }
 
 /**
- * Spend a quote atomically: delete it and leave the used marker, in one Redis script, so of
- * any number of concurrent callers exactly one gets 1.
+ * Spend a quote atomically: move it into its used marker, in one Redis script, so of any
+ * number of concurrent callers exactly one gets 1. The marker holds `<claim>|<quote JSON>` and
+ * keeps the quote's remaining TTL, so restoreQuote can give it back with its original expiry.
  */
 const CONSUME_QUOTE_LUA = `
-if redis.call('DEL', KEYS[1]) == 1 then
-  redis.call('SET', KEYS[2], '1', 'EX', ARGV[1])
-  return 1
-end
-return 0`;
+local quote = redis.call('GET', KEYS[1])
+if not quote then return 0 end
+local ttl = redis.call('PTTL', KEYS[1])
+if ttl < 1 then ttl = 1000 end
+redis.call('DEL', KEYS[1])
+redis.call('SET', KEYS[2], ARGV[1] .. '|' .. quote, 'PX', ttl)
+return 1`;
+
+/**
+ * Give a spent quote back, only while its used marker still belongs to `claim`: an old
+ * request can never reopen a quote another payment has since claimed, and a second restore
+ * is a no-op. The quote returns with the marker's remaining TTL (its original expiry).
+ */
+const RESTORE_QUOTE_LUA = `
+local marker = redis.call('GET', KEYS[2])
+local prefix = ARGV[1] .. '|'
+if not marker or string.sub(marker, 1, #prefix) ~= prefix then return 0 end
+local ttl = redis.call('PTTL', KEYS[2])
+redis.call('DEL', KEYS[2])
+if ttl < 1 then return 0 end
+redis.call('SET', KEYS[1], string.sub(marker, #prefix + 1), 'PX', ttl)
+return 1`;
 
 /**
  * A cached quote as accept() reads it: the x402 signed path (T3-P3) reads it once, BEFORE the
@@ -471,23 +489,45 @@ class IngestJobService {
   }
 
   /**
-   * Spend a quote (ruling R10): atomically delete it and set its used marker, so it can be
+   * Spend a quote (ruling R10): atomically move it into its used marker, so it can be
    * presented once. True only for the one call that spent it; false when it was already spent
-   * or has expired. The x402 signed path calls this BEFORE settle, right after it claims the
-   * nonce. Throws when Redis is unavailable, so a payment is never bound to a quote whose
-   * single use cannot be enforced.
+   * or has expired. `claim` (the x402 payment id) owns the marker, for restoreQuote. The x402
+   * signed path calls this BEFORE settle, right after it claims the nonce. Throws when Redis is
+   * unavailable, so a payment is never bound to a quote whose single use cannot be enforced.
    */
-  async consumeQuote(principal: ProgrammaticPrincipal, quoteId: string): Promise<boolean> {
+  async consumeQuote(principal: ProgrammaticPrincipal, quoteId: string, claim: string = crypto.randomUUID()): Promise<boolean> {
     const redis = getRedisClient();
     if (!redis) {
       throw new Error('quote store unavailable');
     }
+    if (!/^[A-Za-z0-9-]{1,64}$/.test(claim)) {
+      throw new Error('quote claim must be an id');
+    }
     const spent = await redis.eval(
       CONSUME_QUOTE_LUA, 2,
       quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId),
-      String(limits().quoteTtlSeconds)
+      claim
     );
     return Number(spent) === 1;
+  }
+
+  /**
+   * Undo consumeQuote after a DEFINITIVE refusal (settle refused: nothing moved), so the payer
+   * can pay the same quote, at the same price, with a new nonce. True when the quote is back;
+   * false when the marker is gone, expired or claimed by someone else (nothing changes then).
+   * Never called for an unknown outcome or after a settle.
+   */
+  async restoreQuote(principal: ProgrammaticPrincipal, quoteId: string, claim: string): Promise<boolean> {
+    const redis = getRedisClient();
+    if (!redis) {
+      throw new Error('quote store unavailable');
+    }
+    const restored = await redis.eval(
+      RESTORE_QUOTE_LUA, 2,
+      quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId),
+      claim
+    );
+    return Number(restored) === 1;
   }
 
   /**

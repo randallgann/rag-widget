@@ -47,8 +47,9 @@ import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
  *      twice. Then the QUOTE is spent (atomic consumeQuote): a second payment for the same
  *      quote, under any nonce, gets 409, so one quote is never settled twice either.
  *   6. settle (the SDK retries settlement_pending once, inside): refused -> ledger failed +
- *      fresh 402 with PAYMENT-RESPONSE success:false; unknown -> ledger unknown + 502 with the
- *      facts (R8). Nothing is created in either case.
+ *      the quote restored (same price and expiry, a new nonce may pay it) + fresh 402 with
+ *      PAYMENT-RESPONSE success:false; unknown -> ledger unknown + 502 with the facts (R8),
+ *      the quote stays spent. Nothing is created in either case.
  *   7. settled -> ONE transaction: ledger settled + creditUsd to the shadow wallet (R2).
  *      From here the money is the payer's wallet credit whatever happens next.
  *   8. the existing code: createCollectionRow + ingestJobService.accept (idempotency key =
@@ -315,7 +316,7 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
     const { ingestJobService } = await import('../../services/ingest/ingestJobService');
     let spent: boolean;
     try {
-      spent = await ingestJobService.consumeQuote(payer, quoteId);
+      spent = await ingestJobService.consumeQuote(payer, quoteId, payment.id);
     } catch {
       await x402Ledger.markFailed(payment.id, 'quote store unavailable before settle').catch(() => false);
       return sendProblem(res, unavailable('quote store unavailable; nothing was charged', RETRY_AFTER_SECONDS));
@@ -331,6 +332,15 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
   const outcome: SettleClassification = settled.classification;
   if (outcome.kind === 'refused') {
     await x402Ledger.markFailed(payment.id, outcome.reason).catch(() => false);
+    if (quoteId) {
+      // Definitive refusal, nothing moved: the quote is the payer's again, same price and
+      // expiry, for a new nonce (R10 addendum). This nonce stays claimed (failed): its replay
+      // is still 409. A restore failure leaves the quote spent, which is the safe side.
+      const { ingestJobService } = await import('../../services/ingest/ingestJobService');
+      await ingestJobService.restoreQuote(payer, quoteId, payment.id).catch(() => {
+        logger.warn(`x402: quote ${quoteId} could not be restored after a refused settle`);
+      });
+    }
     logPaymentFailure({
       event: 'x402-settle-failed', ...classifySettleRefusal(outcome), ...logLine(ctx, requirements, payload, resource),
       payer: verified.payer, httpStatus: outcome.httpStatus, reason: outcome.reason,

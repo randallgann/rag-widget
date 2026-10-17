@@ -717,27 +717,63 @@ describe('x402 quotes (T3-P2, ruling R10)', () => {
     expect(JSON.parse((mockRedis.set.mock.calls[0] as [string, string])[1])).toMatchObject({ keyId: 'key-1', userId: 'user-1' });
   });
 
-  describe('consumeQuote (atomic: delete + used marker in one script, T3-P3 R10)', () => {
-    /** A tiny Redis: the script's effect on two keys, applied atomically per call. */
+  describe('consumeQuote / restoreQuote (atomic Redis scripts, T3-P3 R10)', () => {
+    /** A tiny Redis: each script's effect on the two keys (value + TTL), applied atomically per call. */
     function scriptRedis() {
-      const store = new Map<string, string>([['v1:quote:x402:qt_x', '{}']]);
-      const evalFn = jest.fn(async (_lua: string, _n: number, quoteKey: string, usedKey: string, ttl: string) => {
-        if (!store.delete(quoteKey)) return 0;
-        store.set(usedKey, `1 EX ${ttl}`);
+      const store = new Map<string, { v: string; ttl: number }>([['v1:quote:x402:qt_x', { v: '{"q":1}', ttl: 600_000 }]]);
+      const evalFn = jest.fn(async (lua: string, _n: number, quoteKey: string, usedKey: string, claim: string) => {
+        if (lua.includes("redis.call('GET', KEYS[1])")) { // consume
+          const q = store.get(quoteKey);
+          if (!q) return 0;
+          store.delete(quoteKey);
+          store.set(usedKey, { v: `${claim}|${q.v}`, ttl: q.ttl });
+          return 1;
+        }
+        const m = store.get(usedKey); // restore
+        if (!m || !m.v.startsWith(`${claim}|`)) return 0;
+        store.delete(usedKey);
+        store.set(quoteKey, { v: m.v.slice(claim.length + 1), ttl: m.ttl });
         return 1;
       });
-      return { store, redis: { get: jest.fn(async (k: string) => store.get(k) ?? null), set: jest.fn(), eval: evalFn } };
+      return { store, redis: { get: jest.fn(async (k: string) => store.get(k)?.v ?? null), set: jest.fn(), eval: evalFn } };
     }
 
-    it('true exactly once, also when called concurrently; leaves the used marker with the quote TTL', async () => {
+    it('consume: true exactly once, also concurrently; the marker holds the claim and keeps the TTL', async () => {
       const { store, redis } = scriptRedis();
       mockRedis = redis as unknown as typeof mockRedis;
-      const results = await Promise.all([1, 2, 3, 4].map(() => ingestJobService.consumeQuote(payer, 'qt_x')));
+      const results = await Promise.all(['c1', 'c2', 'c3', 'c4'].map(c => ingestJobService.consumeQuote(payer, 'qt_x', c)));
       expect(results.filter(Boolean)).toHaveLength(1);
-      expect(store.get('v1:quote-used:x402:qt_x')).toBe('1 EX 900');
-      const [lua, n, quoteKey, usedKey] = redis.eval.mock.calls[0] as unknown as [string, number, string, string];
-      expect(lua).toMatch(/redis\.call\('DEL', KEYS\[1\]\) == 1/);
+      const winner = ['c1', 'c2', 'c3', 'c4'][results.indexOf(true)];
+      expect(store.get('v1:quote-used:x402:qt_x')).toEqual({ v: `${winner}|{"q":1}`, ttl: 600_000 });
+      expect(store.has('v1:quote:x402:qt_x')).toBe(false);
+      const [, n, quoteKey, usedKey] = redis.eval.mock.calls[0] as unknown as [string, number, string, string];
       expect([n, quoteKey, usedKey]).toEqual([2, 'v1:quote:x402:qt_x', 'v1:quote-used:x402:qt_x']);
+    });
+
+    it('restore by the claim: the same quote, same TTL, is spendable again; a second restore is a no-op', async () => {
+      const { store, redis } = scriptRedis();
+      mockRedis = redis as unknown as typeof mockRedis;
+      await ingestJobService.consumeQuote(payer, 'qt_x', 'pay-1');
+      expect(await ingestJobService.restoreQuote(payer, 'qt_x', 'pay-1')).toBe(true);
+      expect(store.get('v1:quote:x402:qt_x')).toEqual({ v: '{"q":1}', ttl: 600_000 });
+      expect(store.has('v1:quote-used:x402:qt_x')).toBe(false);
+      expect(await ingestJobService.restoreQuote(payer, 'qt_x', 'pay-1')).toBe(false);
+      expect(await ingestJobService.consumeQuote(payer, 'qt_x', 'pay-2')).toBe(true);
+    });
+
+    it('restore by another claim never reopens a quote someone else holds', async () => {
+      const { store, redis } = scriptRedis();
+      mockRedis = redis as unknown as typeof mockRedis;
+      await ingestJobService.consumeQuote(payer, 'qt_x', 'pay-2');
+      expect(await ingestJobService.restoreQuote(payer, 'qt_x', 'pay-1')).toBe(false);
+      expect(store.has('v1:quote:x402:qt_x')).toBe(false);
+      expect(store.get('v1:quote-used:x402:qt_x')?.v.startsWith('pay-2|')).toBe(true);
+    });
+
+    it('a claim must be an id (it is part of the marker)', async () => {
+      const { redis } = scriptRedis();
+      mockRedis = redis as unknown as typeof mockRedis;
+      await expect(ingestJobService.consumeQuote(payer, 'qt_x', 'a|b')).rejects.toThrow(/claim/);
     });
 
     it('isQuoteConsumed sees the marker (a replay), not an expired quote', async () => {
