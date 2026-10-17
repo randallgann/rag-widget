@@ -1257,6 +1257,7 @@ CREATE TABLE IF NOT EXISTS transcript_cache (
     quality VARCHAR(16) NOT NULL
         CONSTRAINT transcript_cache_quality_check CHECK (quality IN ('standard', 'whisper')),
     language VARCHAR(16) NOT NULL,
+    track_language VARCHAR(16),
     source VARCHAR(16)
         CONSTRAINT transcript_cache_source_check CHECK (source IS NULL OR source IN ('captions', 'whisper')),
     status VARCHAR(16) NOT NULL DEFAULT 'processing'
@@ -1275,7 +1276,7 @@ CREATE TABLE IF NOT EXISTS transcript_cache (
 CREATE INDEX IF NOT EXISTS idx_transcript_cache_status ON transcript_cache(status);
 
 COMMENT ON TABLE transcript_cache IS
-    'Shared transcript per public YouTube video, keyed by (youtube_id, quality, language) = the requested tier. source = what was actually produced, set at completion. gcs_path is the canonical copy.';
+    'Shared transcript per public YouTube video, keyed by (youtube_id, quality, language) = the requested tier and requested language. source and track_language = what was actually produced, set at completion. gcs_path is the canonical copy.';
 
 UPDATE videos SET transcript_cache_id = NULL
 WHERE transcript_cache_id IS NOT NULL

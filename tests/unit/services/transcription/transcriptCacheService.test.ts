@@ -60,7 +60,7 @@ jest.mock('@google-cloud/storage', () => ({
 import { normalizeLanguage, transcriptCacheService } from '../../../../src/services/transcription/transcriptCacheService';
 import type Video from '../../../../src/db/models/Video';
 
-const ROW = { id: 'cache-1', quality: 'standard' };
+const ROW = { id: 'cache-1', youtubeId: 'dQw4w9WgXcQ', quality: 'standard', language: 'en' };
 const video = (over: Record<string, unknown> = {}) =>
   ({ id: 'vid-1', youtubeId: 'dQw4w9WgXcQ', title: 'DB title', language: null, durationSeconds: 212,
      sourceYoutubeChannelTitle: 'DB channel', transcriptCacheId: null, ingestJobId: null, ...over }) as unknown as Video;
@@ -151,33 +151,25 @@ describe('copyToCache', () => {
 describe('recordCompletion', () => {
   const run = (v: Video, c = completion()) =>
     transcriptCacheService.recordCompletion({ video: v, transcriptLocation: c.transcript_location, completion: c });
+  const POINTED = { id: 'cache-req', youtubeId: 'dQw4w9WgXcQ', quality: 'standard', language: 'en', status: 'processing' };
 
   it('with the P1 fields: copy, then mark completed with them, then stamp the video', async () => {
-    const id = await run(video(), completion({ transcript_source: 'captions', language: 'en-US', duration_seconds: 199.6,
+    const id = await run(video(), completion({ transcript_source: 'captions', language: 'en', duration_seconds: 199.6,
                                                 title: 'Worker title', channel_title: 'Worker channel' }));
     expect(id).toBe('cache-1');
     expect(order).toEqual(['copy', 'cache.update', 'video.update']);
-    expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { youtubeId: 'dQw4w9WgXcQ', quality: 'standard', language: 'en-us' } });
     expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      status: 'completed', source: 'captions', durationSeconds: 200, title: 'Worker title', channelTitle: 'Worker channel',
-      gcsPath: 'gs://rag-widget-transcription-outputs/transcript-cache/dQw4w9WgXcQ/standard-en-us.json',
-      error: null, completedAt: expect.any(Date) }), { where: { id: 'cache-1' } });
+      status: 'completed', source: 'captions', trackLanguage: 'en', durationSeconds: 200, title: 'Worker title',
+      channelTitle: 'Worker channel', error: null, completedAt: expect.any(Date) }), { where: { id: 'cache-1' } });
     expect(mockVideoUpdate).toHaveBeenCalledWith(
-      { transcriptCacheId: 'cache-1', transcriptSource: 'captions', language: 'en-us' }, { where: { id: 'vid-1' } });
+      { transcriptCacheId: 'cache-1', transcriptSource: 'captions', language: 'en' }, { where: { id: 'vid-1' } });
   });
 
-  it('without the P1 fields (legacy worker): whisper, video language else en, video duration and titles', async () => {
+  it('without the P1 fields (legacy worker): whisper, no track language, video duration and titles', async () => {
     await run(video());
     expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({
-      source: 'whisper', durationSeconds: 212, title: 'DB title', channelTitle: 'DB channel' }), expect.anything());
-    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ transcriptSource: 'whisper', language: 'en' }), expect.anything());
-
-    jest.clearAllMocks();
-    mockQuery.mockResolvedValue([]);
-    mockCacheFindOne.mockResolvedValue(ROW);
-    await run(video({ language: 'DE', durationSeconds: null, title: null, sourceYoutubeChannelTitle: null }));
-    expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ language: 'de' }), expect.anything());
-    expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({ durationSeconds: null, title: null, channelTitle: null }), expect.anything());
+      source: 'whisper', trackLanguage: null, durationSeconds: 212, title: 'DB title', channelTitle: 'DB channel' }), expect.anything());
+    expect(mockVideoUpdate).toHaveBeenCalledWith({ transcriptCacheId: 'cache-1', transcriptSource: 'whisper' }, expect.anything());
   });
 
   it('an unknown transcript_source is recorded as whisper (the CHECK would reject it)', async () => {
@@ -185,41 +177,76 @@ describe('recordCompletion', () => {
     expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({ source: 'whisper' }), expect.anything());
   });
 
-  describe('quality derivation', () => {
-    it('defaults to standard (dashboard video: no cache pointer, no job)', async () => {
-      await run(video());
-      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard' } });
+  it('an invalid reported language is not recorded as a track language (never a guess)', async () => {
+    await run(video(), completion({ language: 'english please' }));
+    expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({ trackLanguage: null }), expect.anything());
+    expect(mockVideoUpdate).toHaveBeenCalledWith({ transcriptCacheId: 'cache-1', transcriptSource: 'whisper' }, expect.anything());
+  });
+
+  describe('R7: the requested key is the row that completes; the track language is an attribute', () => {
+    it('pointed standard/en row + reported en-US: completes THAT row at its own path, no new row, pointer kept', async () => {
+      mockCacheFindByPk.mockResolvedValue(POINTED);
+      await run(video({ transcriptCacheId: 'cache-req' }), completion({ transcript_source: 'captions', language: 'en-US' }));
+      expect(mockQuery).not.toHaveBeenCalled();
+      expect(mockCacheFindByPk).toHaveBeenCalledWith('cache-req');
+      const [, dest] = mockCopy.mock.calls[0] as [unknown, { path: string }];
+      expect(dest.path).toBe('transcript-cache/dQw4w9WgXcQ/standard-en.json');
+      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({
+        status: 'completed', source: 'captions', trackLanguage: 'en-us',
+        gcsPath: 'gs://rag-widget-transcription-outputs/transcript-cache/dQw4w9WgXcQ/standard-en.json' }),
+        { where: { id: 'cache-req' } });
+      expect(mockVideoUpdate).toHaveBeenCalledWith(
+        { transcriptCacheId: 'cache-req', transcriptSource: 'captions', language: 'en-us' }, { where: { id: 'vid-1' } });
+    });
+
+    it('a pointed whisper row keeps its tier even when the job says standard', async () => {
+      mockCacheFindByPk.mockResolvedValue({ ...POINTED, id: 'cache-w', quality: 'whisper' });
+      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'standard', language: 'en' });
+      await run(video({ transcriptCacheId: 'cache-w', ingestJobId: 'job-1' }));
+      expect(mockJobFindByPk).not.toHaveBeenCalled();
+      expect((mockCopy.mock.calls[0] as [unknown, { path: string }])[1].path).toBe('transcript-cache/dQw4w9WgXcQ/whisper-en.json');
+      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.anything(), { where: { id: 'cache-w' } });
+    });
+
+    it('no pointer, job requesting en, reported en-US: findOrCreate on the REQUESTED (job) key', async () => {
+      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'whisper', language: 'en' });
+      await run(video({ ingestJobId: 'job-1', language: 'fr' }), completion({ transcript_source: 'whisper', language: 'en-US' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { youtubeId: 'dQw4w9WgXcQ', quality: 'whisper', language: 'en' } });
+      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({ trackLanguage: 'en-us' }), expect.anything());
+      expect(mockVideoUpdate).toHaveBeenCalledWith(expect.objectContaining({ language: 'en-us' }), expect.anything());
+    });
+
+    it("no pointer, job without a language: the video's language is the requested one", async () => {
+      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'standard', language: null });
+      await run(video({ ingestJobId: 'job-1', language: 'DE' }), completion({ language: 'de-AT' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard', language: 'de' } });
+    });
+
+    it("no pointer, no job (dashboard): standard and the video's language, else en", async () => {
+      await run(video({ language: null }), completion({ language: 'en-GB' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard', language: 'en' } });
       expect(mockCacheFindByPk).not.toHaveBeenCalled();
       expect(mockJobFindByPk).not.toHaveBeenCalled();
-    });
+      expect(mockCacheUpdate).toHaveBeenCalledWith(expect.objectContaining({ trackLanguage: 'en-gb' }), expect.anything());
 
-    it("uses the ingest job's quality", async () => {
-      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'whisper' });
-      await run(video({ ingestJobId: 'job-1' }));
-      expect(mockJobFindByPk).toHaveBeenCalledWith('job-1', expect.anything());
-      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'whisper' } });
-      expect((mockCacheUpdate.mock.calls[0][0] as { gcsPath: string }).gcsPath).toMatch(/\/whisper-en\.json$/);
-    });
-
-    it('the pointed cache row wins over the job', async () => {
-      mockCacheFindByPk.mockResolvedValue({ id: 'cache-0', quality: 'whisper' });
-      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'standard' });
-      await run(video({ transcriptCacheId: 'cache-0', ingestJobId: 'job-1' }));
-      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'whisper' } });
-      expect(mockJobFindByPk).not.toHaveBeenCalled();
-    });
-
-    it('a dangling pointer falls through to the job, then standard', async () => {
-      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'whisper' });
-      await run(video({ transcriptCacheId: 'gone', ingestJobId: 'job-1' }));
-      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'whisper' } });
       jest.clearAllMocks();
-      mockQuery.mockResolvedValue([{ id: 'cache-1' }]);
+      mockQuery.mockResolvedValue([]);
       mockCacheFindOne.mockResolvedValue(ROW);
+      await run(video({ language: 'pt-BR' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard', language: 'pt-br' } });
+    });
+
+    it('a dangling pointer falls back to the requested key', async () => {
       mockCacheFindByPk.mockResolvedValue(null);
+      mockJobFindByPk.mockResolvedValue({ id: 'job-1', quality: 'whisper', language: 'es' });
+      await run(video({ transcriptCacheId: 'gone', ingestJobId: 'job-1' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'whisper', language: 'es' } });
+    });
+
+    it('a missing job falls back to standard', async () => {
       mockJobFindByPk.mockResolvedValue(null);
-      await run(video({ transcriptCacheId: 'gone', ingestJobId: 'job-gone' }));
-      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard' } });
+      await run(video({ ingestJobId: 'job-gone' }));
+      expect(mockQuery.mock.calls[0][1]).toMatchObject({ replacements: { quality: 'standard', language: 'en' } });
     });
   });
 

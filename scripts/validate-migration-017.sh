@@ -23,7 +23,8 @@
 #        R  main init.sql + the COMPILED runner (dist/database/migrate.js) — the
 #           init-container path. A second runner pass is a no-op.
 #      and the harness can tell schemas apart (A differs from the bare baseline).
-#   2. Shape (ruling R5): UNIQUE (youtube_id, quality, language); the quality, source and
+#   2. Shape (rulings R5, R7): UNIQUE (youtube_id, quality, language); nullable
+#      track_language beside the key; the quality, source and
 #      status CHECKs reject bad values; source accepts NULL; a duplicate key is rejected
 #      while the same video under the other quality is accepted; fk_videos_transcript_cache
 #      exists and ON DELETE SET NULL clears videos.transcript_cache_id.
@@ -231,6 +232,10 @@ fkdef=$(psql_scalar fresh "SELECT pg_get_constraintdef(oid) FROM pg_constraint W
 [ "${fkdef}" = "FOREIGN KEY (transcript_cache_id) REFERENCES transcript_cache(id) ON DELETE SET NULL" ] \
   && pass "FK fk_videos_transcript_cache: ${fkdef}" \
   || fail "FK fk_videos_transcript_cache is '${fkdef}'"
+[ "$(psql_scalar fresh "SELECT data_type || '|' || character_maximum_length || '|' || is_nullable FROM information_schema.columns WHERE table_name='transcript_cache' AND column_name='track_language';")" \
+  = "character varying|16|YES" ] \
+  && pass "track_language VARCHAR(16) NULL exists (R7: the actual track language, separate from the key)" \
+  || fail "track_language column missing or wrong shape"
 [ "$(psql_scalar fresh "SELECT column_default FROM information_schema.columns WHERE table_name='transcript_cache' AND column_name='id';")" \
   = "$(psql_scalar fresh "SELECT column_default FROM information_schema.columns WHERE table_name='ingest_jobs' AND column_name='id';")" ] \
   && pass "transcript_cache.id default matches ingest_jobs.id (uuid_generate_v4())" \
@@ -247,6 +252,10 @@ expect_ok    fresh "source accepts NULL (a processing row: source unknown until 
   && pass "defaults: status='processing', source NULL" || fail "defaults are not processing/NULL"
 expect_error fresh "UNIQUE rejects a duplicate (youtube_id, quality, language)" \
   "INSERT INTO transcript_cache (youtube_id, quality, language) VALUES ('dQw4w9WgXcQ', 'standard', 'en');"
+expect_ok    fresh "R7: completing a requested-en row with track_language en-us keeps its key" \
+  "UPDATE transcript_cache SET status='completed', source='captions', track_language='en-us' WHERE youtube_id='dQw4w9WgXcQ' AND quality='standard' AND language='en';"
+[ "$(psql_scalar fresh "SELECT language || '/' || track_language FROM transcript_cache WHERE youtube_id='dQw4w9WgXcQ' AND quality='standard' AND language='en';")" = "en/en-us" ] \
+  && pass "R7: key language stays 'en', track_language records 'en-us'" || fail "R7: key/track language not as expected"
 expect_ok    fresh "the same video under the other quality is a different key" \
   "INSERT INTO transcript_cache (youtube_id, quality, language, source, status) VALUES ('dQw4w9WgXcQ', 'whisper', 'en', 'whisper', 'completed');"
 expect_ok    fresh "the same video and quality in another language is a different key" \

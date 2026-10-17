@@ -5,9 +5,10 @@ import sequelize from '../../config/db';
  * TranscriptCache (migration 017, T2 — Transcription API).
  *
  * One shared transcript per public YouTube video and REQUESTED tier: the key is
- * (youtubeId, quality, language) (ruling R5). `quality` is what the buyer asked for;
- * `source` is what the worker actually produced ('captions' | 'whisper'), unknown until
- * completion, so it is null while the row is processing. `gcsPath` is the canonical copy
+ * (youtubeId, quality, language) (ruling R5): the REQUESTED tier and REQUESTED language,
+ * fixed at claim time (ruling R7). `source` and `trackLanguage` are what the worker
+ * actually produced ('captions' | 'whisper'; the caption track's language, e.g. 'en-us'
+ * for an 'en' request), unknown until completion, so they are null while processing. `gcsPath` is the canonical copy
  * (transcript-cache/<ytId>/<quality>-<lang>.json), never the worker's per-message path.
  *
  * `quality`, `source` and `status` are VARCHAR + CHECK in the migration, NOT Postgres
@@ -24,6 +25,7 @@ export interface TranscriptCacheAttributes {
   youtubeId: string;
   quality: TranscriptCacheQuality;
   language: string;
+  trackLanguage: string | null;
   source: TranscriptCacheSource | null;
   status: TranscriptCacheStatus;
   gcsPath: string | null;
@@ -39,7 +41,7 @@ export interface TranscriptCacheAttributes {
 interface TranscriptCacheCreationAttributes
   extends Optional<
     TranscriptCacheAttributes,
-    | 'id' | 'source' | 'status' | 'gcsPath' | 'durationSeconds' | 'title' | 'channelTitle' | 'error'
+    | 'id' | 'trackLanguage' | 'source' | 'status' | 'gcsPath' | 'durationSeconds' | 'title' | 'channelTitle' | 'error'
     | 'createdAt' | 'updatedAt' | 'completedAt'
   > {}
 
@@ -51,6 +53,7 @@ class TranscriptCache
   public youtubeId!: string;
   public quality!: TranscriptCacheQuality;
   public language!: string;
+  public trackLanguage!: string | null;
   public source!: TranscriptCacheSource | null;
   public status!: TranscriptCacheStatus;
   public gcsPath!: string | null;
@@ -91,6 +94,11 @@ TranscriptCache.init(
       type: DataTypes.STRING(16),
       allowNull: false,
       field: 'language'
+    },
+    trackLanguage: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+      field: 'track_language'
     },
     source: {
       type: DataTypes.STRING(16),

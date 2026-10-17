@@ -11,9 +11,12 @@
 --              quality is the tier the buyer asked for ('standard' = captions first with a
 --              Whisper fallback, 'whisper' = Whisper only); it is the key. source is what
 --              the worker actually produced ('captions' | 'whisper'), unknown until the
---              transcript completes, so it is NULL until then. gcs_path is the canonical
---              copy (transcript-cache/<ytId>/<quality>-<lang>.json), never the worker's
---              per-message result path.
+--              transcript completes, so it is NULL until then. language is the REQUESTED
+--              language, part of the key and fixed at claim time (ruling R7); the caption
+--              track actually used (e.g. en-us for an 'en' request) is track_language, set
+--              at completion, NULL when the worker does not report one. gcs_path is the
+--              canonical copy (transcript-cache/<ytId>/<quality>-<lang>.json), never the
+--              worker's per-message result path.
 --
 --              The id default and timestamp types match ingest_jobs (015):
 --              uuid_generate_v4() and TIMESTAMP WITH TIME ZONE.
@@ -35,6 +38,7 @@ CREATE TABLE IF NOT EXISTS transcript_cache (
     quality VARCHAR(16) NOT NULL
         CONSTRAINT transcript_cache_quality_check CHECK (quality IN ('standard', 'whisper')),
     language VARCHAR(16) NOT NULL,
+    track_language VARCHAR(16),
     source VARCHAR(16)
         CONSTRAINT transcript_cache_source_check CHECK (source IS NULL OR source IN ('captions', 'whisper')),
     status VARCHAR(16) NOT NULL DEFAULT 'processing'
@@ -53,7 +57,7 @@ CREATE TABLE IF NOT EXISTS transcript_cache (
 CREATE INDEX IF NOT EXISTS idx_transcript_cache_status ON transcript_cache(status);
 
 COMMENT ON TABLE transcript_cache IS
-    'Shared transcript per public YouTube video, keyed by (youtube_id, quality, language) = the requested tier. source = what was actually produced, set at completion. gcs_path is the canonical copy.';
+    'Shared transcript per public YouTube video, keyed by (youtube_id, quality, language) = the requested tier and requested language. source and track_language = what was actually produced, set at completion. gcs_path is the canonical copy.';
 
 UPDATE videos SET transcript_cache_id = NULL
 WHERE transcript_cache_id IS NOT NULL

@@ -34,6 +34,12 @@ export function normalizeLanguage(lang?: string | null): string {
   return LANGUAGE_PATTERN.test(trimmed) ? trimmed.toLowerCase() : 'en';
 }
 
+/** The worker-reported track language in the same form, or null when absent/invalid (never a guess). */
+function reportedTrackLanguage(lang?: string | null): string | null {
+  const trimmed = (lang ?? '').trim();
+  return LANGUAGE_PATTERN.test(trimmed) ? trimmed.toLowerCase() : null;
+}
+
 function parseGcsUri(uri: string): { bucket: string; path: string } {
   const match = uri.match(/^gs:\/\/([^/]+)\/(.+)$/);
   if (!match) {
@@ -126,49 +132,60 @@ export class TranscriptCacheService {
   }
 
   /**
-   * The tier a completed video was requested at: the cache row it already points to (P3
-   * sets that at claim time), else its ingest job, else 'standard' (dashboard videos).
+   * The row a completion completes (ruling R7): the row the video already points to (P3
+   * claims it before publishing; its key is the requested tier and language and never
+   * changes). With no valid pointer (dashboard / pre-P3 video), the row for the REQUESTED
+   * key: quality and language from the video's ingest job, else 'standard' and the
+   * video's language, else 'en' — never the completion's track language.
    */
-  private async qualityFor(video: Video): Promise<TranscriptCacheQuality> {
+  private async rowForCompletion(video: Video): Promise<TranscriptCache> {
     if (video.transcriptCacheId) {
-      const pointed = await TranscriptCache.findByPk(video.transcriptCacheId, { attributes: ['id', 'quality'] });
+      const pointed = await TranscriptCache.findByPk(video.transcriptCacheId);
       if (pointed) {
-        return pointed.quality;
+        return pointed;
       }
     }
+    let quality: TranscriptCacheQuality = 'standard';
+    let requestedLanguage: string | null | undefined = video.language;
     if (video.ingestJobId) {
-      const job = await IngestJob.findByPk(video.ingestJobId, { attributes: ['id', 'quality'] });
+      const job = await IngestJob.findByPk(video.ingestJobId, { attributes: ['id', 'quality', 'language'] });
       if (job) {
-        return job.quality;
+        quality = job.quality;
+        requestedLanguage = job.language ?? video.language;
       }
     }
-    return 'standard';
+    const { row } = await this.findOrCreate(video.youtubeId, quality, normalizeLanguage(requestedLanguage ?? 'en'));
+    return row;
   }
 
   /**
    * Record a successful worker completion. Order is fixed (lead ruling): copy the object,
    * then mark the row completed, then stamp the video — a row is never 'completed' without
-   * its object. Throws on any failure; the caller guards so the import is unaffected.
+   * its object. The row keeps its requested key and canonical path; what the worker
+   * actually produced goes in `source` / `track_language` and on the video
+   * (`transcript_source`, and `language` when a track language was reported). Throws on
+   * any failure; the caller guards so the import is unaffected.
    */
   async recordCompletion({ video, transcriptLocation, completion }: RecordCompletionInput): Promise<string> {
-    const quality = await this.qualityFor(video);
     const reported = completion.transcript_source;
     const source: TranscriptCacheSource = reported && SOURCES.includes(reported) ? reported : 'whisper';
     if (reported && source !== reported) {
       logger.warn(`Unknown transcript_source '${reported}' for video ${video.id}; recording 'whisper'`);
     }
-    const language = normalizeLanguage(completion.language ?? video.language);
+    const trackLanguage = reportedTrackLanguage(completion.language);
     const rawDuration = completion.duration_seconds ?? video.durationSeconds ?? null;
     const durationSeconds = typeof rawDuration === 'number' && Number.isFinite(rawDuration) ? Math.round(rawDuration) : null;
-    const key = `${video.youtubeId}/${quality}/${language}`;
+    let key = `${video.youtubeId} (video ${video.id})`;
 
     try {
-      const { row } = await this.findOrCreate(video.youtubeId, quality, language);
-      const gcsPath = await this.copyToCache(transcriptLocation, video.youtubeId, quality, language);
+      const row = await this.rowForCompletion(video);
+      key = `${row.youtubeId}/${row.quality}/${row.language}`;
+      const gcsPath = await this.copyToCache(transcriptLocation, row.youtubeId, row.quality, row.language);
       await TranscriptCache.update(
         {
           status: 'completed',
           source,
+          trackLanguage,
           gcsPath,
           durationSeconds,
           title: (completion.title ?? video.title ?? null)?.slice(0, 512) ?? null,
@@ -179,10 +196,10 @@ export class TranscriptCacheService {
         { where: { id: row.id } }
       );
       await Video.update(
-        { transcriptCacheId: row.id, transcriptSource: source, language },
+        { transcriptCacheId: row.id, transcriptSource: source, ...(trackLanguage ? { language: trackLanguage } : {}) },
         { where: { id: video.id } }
       );
-      logger.info(`Transcript cache ${key} completed (source=${source}) at ${gcsPath}`);
+      logger.info(`Transcript cache ${key} completed (source=${source}, track=${trackLanguage ?? 'unknown'}) at ${gcsPath}`);
       return row.id;
     } catch (error: unknown) {
       logger.error(`Transcript cache record failed for ${key}: ${error instanceof Error ? error.message : error}`);
