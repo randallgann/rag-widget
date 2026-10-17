@@ -26,6 +26,10 @@ configMapGenerator:
       - apisix/apply-config.sh
       - apisix/routes/v1-api.json
       - apisix/routes/mcp-shim.json
+      # x402 rail (T3, R15): keyless pay + collection-token read routes, discovery
+      - apisix/routes/v1-x402-pay.json
+      - apisix/routes/v1-x402-read.json
+      - apisix/routes/well-known.json
 
 generatorOptions:
   disableNameSuffixHash: true

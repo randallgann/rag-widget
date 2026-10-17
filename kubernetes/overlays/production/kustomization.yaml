@@ -277,6 +277,71 @@ patches:
               secretKeyRef:
                 name: apisix-secret
                 key: gateway-secret
+          # x402 rail (T3): public config from gcp-config; the CDP key from the
+          # x402-cdp Secret, optional so a Sepolia-only deploy (x402.org, no key)
+          # starts without it.
+          - name: X402_ENABLED
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_ENABLED
+          - name: X402_NETWORK
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_NETWORK
+          - name: X402_PAY_TO
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_PAY_TO
+          - name: X402_FACILITATOR_URL
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_FACILITATOR_URL
+          - name: X402_PUBLIC_ORIGIN
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_PUBLIC_ORIGIN
+          - name: X402_MAX_TIMEOUT_SECONDS
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_MAX_TIMEOUT_SECONDS
+          - name: X402_RPC_URL
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_RPC_URL
+          - name: X402_RETENTION_DAYS
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_RETENTION_DAYS
+          - name: X402_RETENTION_SWEEP_MINUTES
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_RETENTION_SWEEP_MINUTES
+          - name: X402_RETENTION_BATCH
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: X402_RETENTION_BATCH
+          - name: CDP_API_KEY_ID
+            valueFrom:
+              secretKeyRef:
+                name: x402-cdp
+                key: CDP_API_KEY_ID
+                optional: true
+          - name: CDP_API_KEY_SECRET
+            valueFrom:
+              secretKeyRef:
+                name: x402-cdp
+                key: CDP_API_KEY_SECRET
+                optional: true
 
   # Update init container image pull policy
   - target:

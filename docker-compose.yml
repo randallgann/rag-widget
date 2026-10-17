@@ -183,6 +183,8 @@ services:
       - APISIX_ADMIN_URL=http://apisix:9180
       - APISIX_ADMIN_KEY=${APISIX_ADMIN_KEY:-dev-admin-key-change-me}
       - V1_GATEWAY_SHARED_SECRET=${V1_GATEWAY_SHARED_SECRET:-dev-gateway-secret-change-me}
+      # x402 routes' real-ip trusted_addresses (T3): the docker networks' private range locally
+      - APISIX_TRUSTED_INGRESS_CIDR=${APISIX_TRUSTED_INGRESS_CIDR:-172.16.0.0/12}
     volumes:
       - ./kubernetes/base/apisix:/apisix-config:ro
     depends_on:

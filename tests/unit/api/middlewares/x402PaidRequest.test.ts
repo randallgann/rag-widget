@@ -454,6 +454,7 @@ describe('binding (R10): mismatch -> fresh 402, zero verify and settle calls', (
     expect(out.status).toBe(402);
     expect((out.body as Row).error).toMatch(/unknown or has expired/);
     expect(decodePaymentRequiredHeader(out.headers['PAYMENT-REQUIRED'])).toEqual(out.body); // fresh, re-quoted
+    expect((out.body as Row).extensions).toBeUndefined(); // Bazaar rides only on the plain 402 (P4)
     expect(mockQuote).toHaveBeenCalledTimes(2);
     expect(mockVerify).not.toHaveBeenCalled();
     expect(mockSettle).not.toHaveBeenCalled();

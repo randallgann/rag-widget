@@ -1,0 +1,61 @@
+{
+  "name": "well-known-x402",
+  "desc": "GET /.well-known/x402 (T3, R9): the static x402 discovery document. No auth; 60/min per client address. Managed by apply-config.sh.",
+  "uris": [
+    "/.well-known/x402"
+  ],
+  "methods": [
+    "GET",
+    "OPTIONS"
+  ],
+  "plugins": {
+    "real-ip": {
+      "source": "http_x_forwarded_for",
+      "trusted_addresses": [
+        "__INGRESS_CIDR__"
+      ],
+      "recursive": true
+    },
+    "limit-count": {
+      "count": 60,
+      "time_window": 60,
+      "key_type": "var",
+      "key": "remote_addr",
+      "rejected_code": 429,
+      "rejected_msg": "{\"type\":\"https://api.llmexpert.io/errors/rate-limited\",\"title\":\"Too many requests\",\"status\":429,\"detail\":\"Rate-limit of 60 requests per minute per address exceeded.\"}",
+      "policy": "redis",
+      "redis_host": "redis",
+      "redis_port": 6379,
+      "redis_timeout": 1000,
+      "allow_degradation": true,
+      "show_limit_quota_header": false
+    },
+    "cors": {
+      "allow_origins": "*",
+      "allow_methods": "GET,OPTIONS",
+      "allow_headers": "Content-Type,X-Request-Id",
+      "expose_headers": "X-Request-Id",
+      "max_age": 3600
+    },
+    "request-id": {
+      "header_name": "X-Request-Id",
+      "include_in_response": true,
+      "algorithm": "uuid"
+    },
+    "prometheus": {
+      "prefer_name": true
+    }
+  },
+  "upstream": {
+    "type": "roundrobin",
+    "scheme": "http",
+    "nodes": {
+      "api-service:3001": 1
+    },
+    "timeout": {
+      "connect": 5,
+      "send": 60,
+      "read": 10
+    }
+  }
+}

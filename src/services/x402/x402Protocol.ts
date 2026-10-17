@@ -106,15 +106,23 @@ export interface PaymentRequiredAnswer {
   body: PaymentRequired;
 }
 
+/** Bazaar catalog metadata on every 402 resource (§2e): serviceName <= 32 ASCII, <= 5 tags. */
+export const DISCOVERY_SERVICE_NAME = 'llmexpert';
+export const DISCOVERY_TAGS = ['transcription', 'youtube', 'rag'];
+
 export async function paymentRequired(
-  opts: { requirements: PaymentRequirements; resourceUrl: string; description: string; error?: string },
+  opts: { requirements: PaymentRequirements; resourceUrl: string; description: string; error?: string; discovery?: Record<string, unknown> },
   config: X402Config
 ): Promise<PaymentRequiredAnswer> {
   const server = await resourceServer(config);
   const body = await server.createPaymentRequiredResponse(
     [opts.requirements],
-    { url: opts.resourceUrl, description: opts.description, mimeType: 'application/json' },
-    opts.error ?? 'Payment required'
+    {
+      url: opts.resourceUrl, description: opts.description, mimeType: 'application/json',
+      serviceName: DISCOVERY_SERVICE_NAME, tags: DISCOVERY_TAGS,
+    },
+    opts.error ?? 'Payment required',
+    opts.discovery
   );
   return { status: 402, header: encodePaymentRequiredHeader(body), body };
 }

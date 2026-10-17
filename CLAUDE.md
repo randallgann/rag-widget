@@ -309,6 +309,23 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   only. They are never in the repo, a packet, a fixture or a log. A fresh JWT is signed per
   facilitator call (`facilitatorClient.ts`). Failure logs (`x402Outcomes.logPaymentFailure`)
   carry the nonce, never the payload, signature, payment header or JWT.
+- **Edge (P4, R15):** keyless requests take two APISIX routes. `v1-x402-pay.json` covers POST
+  `/v1/transcribe` and `/v1/collections/{id}/query` at 10/min per client address.
+  `v1-x402-read.json` covers the six `ct_` token GETs at 60/min per client address. Both have
+  priority 10, apply only without `X-API-Key`, have no forward-auth, use real-ip from
+  `APISIX_TRUSTED_INGRESS_CIDR`, and set `X-LLM-Auth-Mode: x402` plus the gateway secret.
+  `well-known.json` serves `GET /.well-known/x402` (both ingress files route it to the gateway).
+  `apply-config.sh` applies five routes; `--dry-run <dir>` renders them without the admin API.
+  Keyed traffic still takes `v1-api.json`, unchanged.
+- **R14 (keyless transcribe):** at most one channel source and at most 3 videos per channel,
+  else 400 before any YouTube call. An identical body (normalised; URL scheme and host
+  lower-cased, video ids kept as they are) re-uses its live quote for the quote TTL.
+- **Discovery:** the plain 402 carries `extensions.bazaar` (`@x402/extensions`, method filled
+  in as POST) and `resource.serviceName: llmexpert` plus tags; failure 402s carry none.
+  `/.well-known/x402` lists both paid routes, or `[]` when x402 is off or misconfigured.
+- **Buyer (live check):** `X402_BUYER_KEY=… npx ts-node scripts/x402/buyer.ts --url <yt> [--poll]`
+  or `--collection <id> --query "…"`. The key comes from the shell only and is never printed;
+  token reads are bearer only.
 - **Probe:** `npx ts-node scripts/x402/facilitator-probe.ts [--domain-only]`. It is read-only
   (on-chain domain check, `/supported`, an unpaid verify) and is run by the owner before a
   live check, with values in the shell only.

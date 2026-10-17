@@ -1,0 +1,198 @@
+import { describe, it, expect } from '@jest/globals';
+import crypto from 'crypto';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { execFileSync, spawnSync } from 'child_process';
+
+/**
+ * T3-P4: the x402 edge as declared in git (no cluster): the APISIX route files, apply-config.sh
+ * (--dry-run), the kustomize overlay and both ingress files. Nothing is applied anywhere.
+ */
+
+const ROOT = path.resolve(__dirname, '../../..');
+const ROUTES = path.join(ROOT, 'kubernetes/base/apisix/routes');
+const load = (f: string) => JSON.parse(fs.readFileSync(path.join(ROUTES, f), 'utf8'));
+const pay = load('v1-x402-pay.json');
+const read = load('v1-x402-read.json');
+const wellKnown = load('well-known.json');
+const keyed = load('v1-api.json');
+const EIGHT = ['X-LLM-Key-Id', 'X-LLM-Public-Key-Id', 'X-LLM-Owner', 'X-LLM-Scopes', 'X-LLM-Channels', 'X-LLM-Rate-Limit', 'X-LLM-Budget', 'X-RateLimit-Remaining'];
+
+describe('route files', () => {
+  it('the keyed v1-api and mcp-shim routes are byte-for-byte unchanged from the P3 head', () => {
+    const sha = (f: string) => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROUTES, f))).digest('hex');
+    expect(sha('v1-api.json')).toBe('0f73e71e5f7a63c68b3ee105c4cf46e9a74c7018dc741b79c7c927d1bf25bafe');
+    expect(sha('mcp-shim.json')).toBe('dc6131a0647edfef2a0d5b0470d90550ff3e9ba728a079c521bab64a9e525bcf');
+  });
+
+  it.each([['pay', pay], ['read', read]])('%s: priority over the keyed route, only without X-API-Key, NO forward-auth', (_l, route) => {
+    expect(route.priority).toBe(10);
+    expect(keyed.priority ?? 0).toBeLessThan(route.priority);
+    expect(route.vars[0]).toEqual(['http_x_api_key', '!', '~~', '.+']);
+    expect(route.plugins['forward-auth']).toBeUndefined();
+    expect(route.desc.length).toBeLessThanOrEqual(256);
+  });
+
+  it.each([['pay', pay], ['read', read]])('%s: real-ip from the ingress CIDR, per-address limit, header hygiene, request-id, prometheus', (_l, route) => {
+    expect(route.plugins['real-ip']).toEqual({ source: 'http_x_forwarded_for', trusted_addresses: ['__INGRESS_CIDR__'], recursive: true });
+    expect(route.plugins['limit-count']).toMatchObject({ key_type: 'var', key: 'remote_addr', time_window: 60, rejected_code: 429, policy: 'redis', allow_degradation: true });
+    expect(JSON.parse(route.plugins['limit-count'].rejected_msg)).toMatchObject({ status: 429, title: 'Too many requests' });
+    expect(route.plugins['proxy-rewrite'].headers.set).toEqual({ 'X-Gateway-Secret': '__GATEWAY_SECRET__', 'X-LLM-Auth-Mode': 'x402' });
+    expect(route.plugins['proxy-rewrite'].headers.remove).toEqual(EIGHT);
+    expect(route.plugins['proxy-rewrite'].headers.remove).toEqual(keyed.plugins['proxy-rewrite'].headers.remove);
+    expect(route.plugins['request-id']).toEqual(keyed.plugins['request-id']);
+    expect(route.plugins.prometheus).toEqual({ prefer_name: true });
+    expect(route.upstream.nodes).toEqual({ 'api-service:3001': 1 });
+  });
+
+  it('pay (R15): POST/OPTIONS on exactly the two paid paths, 10/min, payment CORS, read timeout 90 s for settle', () => {
+    expect(pay.methods).toEqual(['POST', 'OPTIONS']);
+    expect(pay.plugins['limit-count'].count).toBe(10);
+    expect(pay.upstream.timeout.read).toBe(90);
+    expect(pay.plugins.cors).toMatchObject({
+      allow_methods: 'POST,OPTIONS',
+      allow_headers: 'PAYMENT-SIGNATURE,Content-Type,X-Request-Id,Idempotency-Key',
+      expose_headers: 'PAYMENT-REQUIRED,PAYMENT-RESPONSE,Retry-After,X-Request-Id',
+    });
+    const re = new RegExp(pay.vars[1][2]);
+    expect(pay.vars[1].slice(0, 2)).toEqual(['uri', '~~']);
+    for (const p of ['/v1/transcribe', '/v1/collections/abc/query']) expect(re.test(p)).toBe(true);
+    for (const p of ['/v1/collections/abc', '/v1/collections/abc/sources', '/v1/collections/abc/query/x', '/v1/transcribe/x', '/v1/query']) expect(re.test(p)).toBe(false);
+  });
+
+  it('read (R12/R15): GET/OPTIONS on exactly the six token paths, 60/min, Authorization CORS (bearer ct_, R13)', () => {
+    expect(read.methods).toEqual(['GET', 'OPTIONS']);
+    expect(read.plugins['limit-count'].count).toBe(60);
+    expect(read.plugins.cors).toMatchObject({ allow_methods: 'GET,OPTIONS', allow_headers: 'Authorization,Content-Type,X-Request-Id', expose_headers: 'Retry-After,X-Request-Id' });
+    const re = new RegExp(read.vars[1][2]);
+    for (const p of ['/v1/jobs/j1', '/v1/collections/c1', '/v1/channels/c1', '/v1/channels/c1/sources', '/v1/sources/s1', '/v1/videos/abcdefghijk/transcript']) {
+      expect(re.test(p)).toBe(true);
+    }
+    for (const p of ['/v1/collections/c1/query', '/v1/collections', '/v1/usage', '/v1/channels', '/v1/videos/abc', '/v1/collections/c1/sources']) {
+      expect(re.test(p)).toBe(false);
+    }
+    // every regex-admitted path is under one of the route's uri prefixes
+    const prefixes = read.uris.map((u: string) => u.replace(/\*$/, ''));
+    for (const p of ['/v1/jobs/j1', '/v1/videos/abcdefghijk/transcript']) expect(prefixes.some((x: string) => p.startsWith(x))).toBe(true);
+  });
+
+  it('pay and read never both match one request (methods + path regexes are disjoint)', () => {
+    const payRe = new RegExp(pay.vars[1][2]);
+    const readRe = new RegExp(read.vars[1][2]);
+    for (const p of ['/v1/transcribe', '/v1/collections/c1/query', '/v1/collections/c1', '/v1/jobs/j1']) {
+      expect(payRe.test(p) && readRe.test(p)).toBe(false);
+    }
+  });
+
+  it('well-known: GET/OPTIONS, no auth, 60/min per address, real-ip, no gateway secret', () => {
+    expect(wellKnown.uris).toEqual(['/.well-known/x402']);
+    expect(wellKnown.methods).toEqual(['GET', 'OPTIONS']);
+    expect(wellKnown.plugins['forward-auth']).toBeUndefined();
+    expect(wellKnown.plugins['proxy-rewrite']).toBeUndefined();
+    expect(wellKnown.plugins['limit-count']).toMatchObject({ count: 60, key: 'remote_addr' });
+    expect(wellKnown.plugins['real-ip'].trusted_addresses).toEqual(['__INGRESS_CIDR__']);
+  });
+
+  it('placeholders appear only where expected', () => {
+    const text = (f: string) => fs.readFileSync(path.join(ROUTES, f), 'utf8');
+    const count = (s: string, needle: string) => s.split(needle).length - 1;
+    expect([count(text('v1-x402-pay.json'), '__GATEWAY_SECRET__'), count(text('v1-x402-read.json'), '__GATEWAY_SECRET__'), count(text('well-known.json'), '__GATEWAY_SECRET__')]).toEqual([1, 1, 0]);
+    expect([count(text('v1-x402-pay.json'), '__INGRESS_CIDR__'), count(text('v1-x402-read.json'), '__INGRESS_CIDR__'), count(text('well-known.json'), '__INGRESS_CIDR__')]).toEqual([1, 1, 1]);
+    expect(count(text('v1-api.json'), '__INGRESS_CIDR__') + count(text('mcp-shim.json'), '__INGRESS_CIDR__')).toBe(0);
+  });
+});
+
+describe('apply-config.sh', () => {
+  const script = path.join(ROOT, 'kubernetes/base/apisix/apply-config.sh');
+  const run = (env: Record<string, string>) => {
+    const out = fs.mkdtempSync(path.join(os.tmpdir(), 'apisix-render-'));
+    const r = spawnSync('sh', [script, '--dry-run', out], { env: { PATH: process.env.PATH ?? '', ...env }, encoding: 'utf8' });
+    return { out, ...r };
+  };
+
+  it('applies exactly five routes', () => {
+    const lines = fs.readFileSync(script, 'utf8').split('\n').filter(l => /^apply "/.test(l));
+    expect(lines.map(l => l.split('"')[1])).toEqual(['routes/v1-api', 'routes/mcp-shim', 'routes/v1-x402-pay', 'routes/v1-x402-read', 'routes/well-known-x402']);
+  });
+
+  it('--dry-run renders valid JSON for all five, both placeholders substituted, no admin API needed', () => {
+    const r = run({ V1_GATEWAY_SHARED_SECRET: 'test-secret_1', APISIX_TRUSTED_INGRESS_CIDR: '10.42.0.0/24' });
+    expect(r.status).toBe(0);
+    const files = fs.readdirSync(r.out).sort();
+    expect(files).toEqual(['mcp-shim.json', 'v1-api.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known-x402.json']);
+    for (const f of files) {
+      const text = fs.readFileSync(path.join(r.out, f), 'utf8');
+      expect(text).not.toMatch(/__[A-Z_]+__/);
+      JSON.parse(text);
+    }
+    const payOut = JSON.parse(fs.readFileSync(path.join(r.out, 'v1-x402-pay.json'), 'utf8'));
+    expect(payOut.plugins['real-ip'].trusted_addresses).toEqual(['10.42.0.0/24']);
+    expect(payOut.plugins['proxy-rewrite'].headers.set['X-Gateway-Secret']).toBe('test-secret_1');
+    fs.rmSync(r.out, { recursive: true, force: true });
+  });
+
+  it.each([['REPLACE_WITH_NODE_POD_CIDR'], ['10.0.0.0/8 & touch x'], ['10.0.0.0/8/8'], ['10.0.0.0/8,10.1.0.0/16'], ['']])('refuses APISIX_TRUSTED_INGRESS_CIDR %p (the ConfigMap placeholder included)', (cidr) => {
+    const r = run({ V1_GATEWAY_SHARED_SECRET: 'test-secret', APISIX_TRUSTED_INGRESS_CIDR: cidr });
+    expect(r.status).not.toBe(0);
+    expect(fs.readdirSync(r.out)).toHaveLength(0);
+    fs.rmSync(r.out, { recursive: true, force: true });
+  });
+
+  it('accepts an IPv6 CIDR and a single address', () => {
+    for (const cidr of ['fd00:10:42::/56', '10.42.0.7']) {
+      const r = run({ V1_GATEWAY_SHARED_SECRET: 'test-secret', APISIX_TRUSTED_INGRESS_CIDR: cidr });
+      expect(r.status).toBe(0);
+      expect(JSON.parse(fs.readFileSync(path.join(r.out, 'v1-x402-read.json'), 'utf8')).plugins['real-ip'].trusted_addresses).toEqual([cidr]);
+      fs.rmSync(r.out, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('ingress (both files) and the overlay', () => {
+  it.each([['kubernetes/ingress.yml'], ['kubernetes/overlays/production/ingress-prod.yaml']])('%s routes /.well-known/x402 to the gateway BEFORE the / catch-all', (file) => {
+    const text = fs.readFileSync(path.join(ROOT, file), 'utf8').replace(/\r\n/g, '\n');
+    const wk = text.indexOf('- path: /.well-known/x402');
+    const catchAll = text.indexOf('- path: /\n');
+    expect(wk).toBeGreaterThan(-1);
+    expect(wk).toBeLessThan(catchAll);
+    expect(text.slice(wk, wk + 220)).toMatch(/name: apisix-gateway-svc[\s\S]*number: 9080/);
+  });
+
+  it('the base configMapGenerator ships all five route files', () => {
+    const text = fs.readFileSync(path.join(ROOT, 'kubernetes/base/kustomization.yaml'), 'utf8');
+    for (const f of ['v1-api.json', 'mcp-shim.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) {
+      expect(text).toContain(`apisix/routes/${f}`);
+    }
+  });
+
+  it('the Secret example carries only REPLACE_ME and the real file is gitignored', () => {
+    const example = fs.readFileSync(path.join(ROOT, 'kubernetes/x402-cdp-secret.example.yml'), 'utf8');
+    expect(example).toMatch(/CDP_API_KEY_ID: REPLACE_ME\n/);
+    expect(example).toMatch(/CDP_API_KEY_SECRET: REPLACE_ME\n/);
+    expect(fs.readFileSync(path.join(ROOT, '.gitignore'), 'utf8')).toMatch(/^kubernetes\/x402-cdp-secret\.yml$/m);
+  });
+
+  const kustomize = spawnSync('kustomize', ['version'], { encoding: 'utf8' }).status === 0;
+  (kustomize ? it : it.skip)('kustomize build kubernetes/overlays/k3s: api-service gets the X402_* config and the optional x402-cdp key; the Job gets the CIDR', () => {
+    const rendered = execFileSync('kustomize', ['build', path.join(ROOT, 'kubernetes/overlays/k3s')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const docs = rendered.split(/^---$/m);
+    const api = docs.find(d => /kind: Deployment/.test(d) && /\n {2}name: api-service\n/.test(d))!;
+    for (const key of ['X402_ENABLED', 'X402_NETWORK', 'X402_PAY_TO', 'X402_FACILITATOR_URL', 'X402_PUBLIC_ORIGIN', 'X402_MAX_TIMEOUT_SECONDS', 'X402_RPC_URL', 'X402_RETENTION_DAYS', 'X402_RETENTION_SWEEP_MINUTES', 'X402_RETENTION_BATCH']) {
+      expect(api).toMatch(new RegExp(`- name: ${key}\\n\\s+valueFrom:\\n\\s+configMapKeyRef:\\n\\s+key: ${key}\\n\\s+name: gcp-config`));
+    }
+    for (const key of ['CDP_API_KEY_ID', 'CDP_API_KEY_SECRET']) {
+      expect(api).toMatch(new RegExp(`- name: ${key}\\n\\s+valueFrom:\\n\\s+secretKeyRef:\\n\\s+key: ${key}\\n\\s+name: x402-cdp\\n\\s+optional: true`));
+    }
+    expect(api).toMatch(/- name: V1_TRUST_GATEWAY_AUTH\n\s+value: "true"/);
+    const job = docs.find(d => /kind: Job/.test(d) && /name: apisix-configure/.test(d))!;
+    expect(job).toMatch(/- name: APISIX_TRUSTED_INGRESS_CIDR\n\s+valueFrom:\n\s+configMapKeyRef:\n\s+key: APISIX_TRUSTED_INGRESS_CIDR\n\s+name: gcp-config/);
+    const cm = docs.find(d => /kind: ConfigMap/.test(d) && /\n {2}name: gcp-config\n/.test(d))!;
+    expect(cm).toMatch(/X402_PAY_TO: "?0xE83376A42D248166Df738112D922fb4f9a656B30"?/);
+    expect(cm).toMatch(/X402_NETWORK: eip155:84532/);
+    const routes = docs.find(d => /kind: ConfigMap/.test(d) && /name: apisix-config/.test(d))!;
+    for (const f of ['v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
+    // no secret value anywhere in the render for the CDP key
+    expect(rendered).not.toMatch(/CDP_API_KEY_SECRET: [^R\n]/);
+  });
+});

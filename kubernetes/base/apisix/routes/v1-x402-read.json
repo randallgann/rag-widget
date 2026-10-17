@@ -1,0 +1,97 @@
+{
+  "name": "v1-x402-read",
+  "desc": "x402 read route (T3, R12/R15): keyless GETs of the six collection-token (Authorization: Bearer ct_) paths reach the app's token auth (no forward-auth); 60/min per client address. Keyed requests fall through. Managed by apply-config.sh.",
+  "uris": [
+    "/v1/jobs/*",
+    "/v1/collections/*",
+    "/v1/channels/*",
+    "/v1/sources/*",
+    "/v1/videos/*"
+  ],
+  "methods": [
+    "GET",
+    "OPTIONS"
+  ],
+  "priority": 10,
+  "vars": [
+    [
+      "http_x_api_key",
+      "!",
+      "~~",
+      ".+"
+    ],
+    [
+      "uri",
+      "~~",
+      "^/v1/(jobs/[^/]+|collections/[^/]+|channels/[^/]+|channels/[^/]+/sources|sources/[^/]+|videos/[^/]+/transcript)/?$"
+    ]
+  ],
+  "plugins": {
+    "real-ip": {
+      "source": "http_x_forwarded_for",
+      "trusted_addresses": [
+        "__INGRESS_CIDR__"
+      ],
+      "recursive": true
+    },
+    "proxy-rewrite": {
+      "headers": {
+        "set": {
+          "X-Gateway-Secret": "__GATEWAY_SECRET__",
+          "X-LLM-Auth-Mode": "x402"
+        },
+        "remove": [
+          "X-LLM-Key-Id",
+          "X-LLM-Public-Key-Id",
+          "X-LLM-Owner",
+          "X-LLM-Scopes",
+          "X-LLM-Channels",
+          "X-LLM-Rate-Limit",
+          "X-LLM-Budget",
+          "X-RateLimit-Remaining"
+        ]
+      }
+    },
+    "limit-count": {
+      "count": 60,
+      "time_window": 60,
+      "key_type": "var",
+      "key": "remote_addr",
+      "rejected_code": 429,
+      "rejected_msg": "{\"type\":\"https://api.llmexpert.io/errors/rate-limited\",\"title\":\"Too many requests\",\"status\":429,\"detail\":\"x402 rate-limit of 60 token reads per minute per address exceeded.\"}",
+      "policy": "redis",
+      "redis_host": "redis",
+      "redis_port": 6379,
+      "redis_timeout": 1000,
+      "allow_degradation": true,
+      "show_limit_quota_header": false
+    },
+    "cors": {
+      "allow_origins": "*",
+      "allow_methods": "GET,OPTIONS",
+      "allow_headers": "Authorization,Content-Type,X-Request-Id",
+      "expose_headers": "Retry-After,X-Request-Id",
+      "max_age": 3600
+    },
+    "request-id": {
+      "header_name": "X-Request-Id",
+      "include_in_response": true,
+      "algorithm": "uuid"
+    },
+    "prometheus": {
+      "prefer_name": true
+    }
+  },
+  "upstream": {
+    "type": "roundrobin",
+    "scheme": "http",
+    "nodes": {
+      "api-service:3001": 1
+    },
+    "timeout": {
+      "connect": 5,
+      "send": 60,
+      "read": 60
+    }
+  }
+}

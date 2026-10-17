@@ -161,6 +161,13 @@ spec:
             secretKeyRef:
               name: apisix-secret
               key: gateway-secret
+        # x402 routes' real-ip trusted_addresses (T3, R3): the ingress pod CIDR,
+        # from the gcp-config ConfigMap (overlay). Public, not a secret.
+        - name: APISIX_TRUSTED_INGRESS_CIDR
+          valueFrom:
+            configMapKeyRef:
+              name: gcp-config
+              key: APISIX_TRUSTED_INGRESS_CIDR
         volumeMounts:
         - name: apisix-config
           mountPath: /apisix-config

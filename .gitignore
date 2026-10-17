@@ -109,3 +109,5 @@ AGENTS.md
 .claude/skills/
 .codex/
 .mcp.json
+# x402 CDP facilitator key (T3): the real Secret is never committed; see kubernetes/x402-cdp-secret.example.yml
+kubernetes/x402-cdp-secret.yml

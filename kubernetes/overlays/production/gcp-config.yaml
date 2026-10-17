@@ -40,3 +40,25 @@ data:
   # Model configuration
   DEFAULT_MODEL_TYPE: "openai"
   USE_WAV_FORMAT: "true"
+
+  # x402 rail (T3). Public values only: the CDP key is the x402-cdp Secret.
+  # Sepolia first (x402.org, no key); the lead flips X402_NETWORK to
+  # eip155:8453 for the mainnet proof, after the Sepolia sequence passes.
+  X402_ENABLED: "true"
+  X402_NETWORK: "eip155:84532"
+  # Receive-only address (owner-supplied, public; T3_BASELINE.md section 14)
+  X402_PAY_TO: "0xE83376A42D248166Df738112D922fb4f9a656B30"
+  # Empty = the default for the network (x402.org on Sepolia, CDP on Base)
+  X402_FACILITATOR_URL: ""
+  X402_PUBLIC_ORIGIN: "https://llmexpert.io"
+  X402_MAX_TIMEOUT_SECONDS: "120"
+  # Public read RPC for reconciliation; empty = sepolia.base.org / mainnet.base.org by network
+  X402_RPC_URL: ""
+  # Retention sweep for unused payer collections (R4)
+  X402_RETENTION_DAYS: "30"
+  X402_RETENTION_SWEEP_MINUTES: "60"
+  X402_RETENTION_BATCH: "50"
+  # The x402 routes' real-ip trusted_addresses: the k3s node's pod CIDR.
+  # LEAD FILLS AT DEPLOY: kubectl get node -o jsonpath='{.items[0].spec.podCIDR}'
+  # (apply-config.sh refuses this placeholder, so the configure Job fails loudly until set)
+  APISIX_TRUSTED_INGRESS_CIDR: "REPLACE_WITH_NODE_POD_CIDR"

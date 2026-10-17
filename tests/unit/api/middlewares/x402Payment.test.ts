@@ -9,16 +9,29 @@ import { decodePaymentRequiredHeader } from '@x402/core/http';
  */
 
 const mockQuote = jest.fn<(...a: unknown[]) => Promise<unknown>>();
+const mockPeekQuote = jest.fn<(...a: unknown[]) => Promise<unknown>>();
+// R14: an in-memory Redis for the body-hash quote cache (null = Redis down / not configured)
+let redisStore: Map<string, string> | null = null;
+jest.mock('../../../../src/config/redis', () => ({
+  __esModule: true,
+  getRedisClient: () => (redisStore ? {
+    get: async (k: string) => redisStore!.get(k) ?? null,
+    set: async (k: string, v: string) => { redisStore!.set(k, v); return 'OK'; },
+  } : null),
+}));
 const mockChannelFindOne = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockWarn = jest.fn();
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
-  ingestJobService: { quote: (...a: unknown[]) => mockQuote(...a) },
+  ingestJobService: { quote: (...a: unknown[]) => mockQuote(...a), peekQuote: (...a: unknown[]) => mockPeekQuote(...a) },
+  limits: () => ({ quoteTtlSeconds: 900 }),
 }));
 jest.mock('../../../../src/api/controllers/v1/v1CollectionController', () => ({
   __esModule: true,
   // The real sourceInput is covered by the collection controller tests.
-  sourceInput: (body: unknown) => ({ ...(body as object) }),
+  // Same field set as the real sourceInput (which the collection controller tests cover): no title.
+  sourceInput: (body: unknown) => Object.fromEntries(Object.entries((body ?? {}) as Record<string, unknown>)
+    .filter(([k]) => ['url', 'urls', 'channel_url', 'channel_urls', 'quote_id', 'language', 'max_videos_per_channel', 'quality'].includes(k))),
 }));
 jest.mock('../../../../src/db/models/Channel', () => ({
   __esModule: true,
@@ -36,7 +49,8 @@ jest.mock('../../../../src/config/logger', () => ({
   logger: { info: jest.fn(), debug: jest.fn(), warn: (...a: unknown[]) => mockWarn(...a), error: jest.fn() },
 }));
 
-import { x402Payment, resetX402PaymentForTests, X402_QUOTE_PRINCIPAL } from '../../../../src/api/middlewares/x402Payment';
+import { x402Payment, resetX402PaymentForTests, X402_QUOTE_PRINCIPAL, quoteBodyHash } from '../../../../src/api/middlewares/x402Payment';
+import { validateDiscoveryExtension, validateDiscoveryExtensionSpec } from '@x402/extensions/bazaar';
 import { resetX402ProtocolForTests } from '../../../../src/services/x402/x402Protocol';
 import { x402Env, stubFacilitatorFetch, FetchCall, GATEWAY_SECRET, PAY_TO } from '../../../helpers/x402Fixtures';
 
@@ -79,6 +93,8 @@ beforeEach(() => {
   process.env = { ...ORIGINAL_ENV, ...x402Env() };
   calls = stubFacilitatorFetch();
   mockQuote.mockImplementation(async () => ({ ...QUOTE }));
+  mockPeekQuote.mockImplementation(async () => ({ quoteId: QUOTE.quote_id }));
+  redisStore = null;
   mockChannelFindOne.mockImplementation(async () => ({ id: 'col-1', kind: 'collection' }));
 });
 afterEach(() => {
@@ -226,4 +242,82 @@ describe('a signed request goes to the paid half (P3: x402PaidRequest)', () => {
 it('the quote principal is the R1 sentinel with no owner', () => {
   expect(X402_QUOTE_PRINCIPAL).toMatchObject({ authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: '', tokenBudgetPeriod: null });
   expect(Object.isFrozen(X402_QUOTE_PRINCIPAL)).toBe(true);
+});
+
+describe('R14: keyless transcribe caps and the body-hash quote cache', () => {
+  it.each([
+    [{ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 3 }, 402],
+    [{ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 4 }, 400],
+    [{ channel_url: 'https://www.youtube.com/@x' }, 402],
+    [{ channel_urls: ['https://www.youtube.com/@x'] }, 402],
+    [{ channel_url: 'https://www.youtube.com/@x', channel_urls: ['https://www.youtube.com/@y'] }, 400],
+    [{ channel_urls: ['https://www.youtube.com/@x', 'https://www.youtube.com/@y'] }, 400],
+    [{ url: 'https://youtu.be/aaaaaaaaaaa', max_videos_per_channel: '2' }, 400],
+  ] as [Record<string, unknown>, number][])('%p -> %i, the 400 before any YouTube expansion', async (body, status) => {
+    const out = await run('POST', '/transcribe', x402Headers(), body);
+    const got = out.status === 200 && out.nextError ? (out.nextError as { status: number }).status : out.status;
+    expect(got).toBe(status);
+    if (status === 400) {
+      expect(mockQuote).not.toHaveBeenCalled();
+      expect((out.nextError as { errors?: { field: string }[] }).errors?.[0].field).toMatch(/channel_urls|max_videos_per_channel/);
+    }
+  });
+
+  it('a channel source without max_videos_per_channel is quoted at 3, not the keyed default', async () => {
+    await run('POST', '/transcribe', x402Headers(), { channel_url: 'https://www.youtube.com/@x' });
+    expect(mockQuote.mock.calls[0][2]).toMatchObject({ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 3 });
+  });
+
+  it('two identical unpaid 402s: ONE expansion, the same quote_id and amount', async () => {
+    redisStore = new Map();
+    const a = await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
+    const b = await run('POST', '/transcribe', x402Headers(), { url: '  https://YOUTU.BE/aaaaaaaaaaa ', title: 'ignored by the quote' });
+    expect(mockQuote).toHaveBeenCalledTimes(1);
+    const extra = (o: typeof a) => (o.body as { accepts: { amount: string; extra: Record<string, unknown> }[] }).accepts[0];
+    expect(extra(b).extra.quote_id).toBe(extra(a).extra.quote_id);
+    expect(extra(b).amount).toBe(extra(a).amount);
+  });
+
+  it('a different body -> a new quote', async () => {
+    redisStore = new Map();
+    await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
+    await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/bbbbbbbbbbb' });
+    expect(mockQuote).toHaveBeenCalledTimes(2);
+  });
+
+  it('a cached quote that is spent or expired is not reused: a new expansion', async () => {
+    redisStore = new Map();
+    await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
+    mockPeekQuote.mockImplementation(async () => null);
+    await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' });
+    expect(mockQuote).toHaveBeenCalledTimes(2);
+  });
+
+  it('Redis down -> computed without caching, still a 402', async () => {
+    redisStore = null;
+    expect((await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' })).status).toBe(402);
+    expect((await run('POST', '/transcribe', x402Headers(), { url: 'https://youtu.be/aaaaaaaaaaa' })).status).toBe(402);
+    expect(mockQuote).toHaveBeenCalledTimes(2);
+  });
+
+  it('the hash keeps video ids case-sensitive (only scheme and host are lower-cased)', () => {
+    expect(quoteBodyHash({ url: 'https://youtu.be/dQw4w9WgXcQ' })).not.toBe(quoteBodyHash({ url: 'https://youtu.be/dqw4w9wgxcq' }));
+    expect(quoteBodyHash({ url: 'HTTPS://YOUTU.BE/dQw4w9WgXcQ' })).toBe(quoteBodyHash({ url: ' https://youtu.be/dQw4w9WgXcQ' }));
+    expect(quoteBodyHash({ urls: ['https://youtu.be/b', 'https://youtu.be/a'] })).toBe(quoteBodyHash({ urls: ['https://youtu.be/a', 'https://youtu.be/b'] }));
+    expect(quoteBodyHash({ url: 'https://youtu.be/a', quality: 'standard' })).not.toBe(quoteBodyHash({ url: 'https://youtu.be/a', quality: 'whisper' }));
+  });
+});
+
+describe('Bazaar discovery on the plain 402 (R9, section 2e)', () => {
+  it.each([['/transcribe', { url: 'https://youtu.be/aaaaaaaaaaa' }], ['/collections/col-1/query', { query: 'q' }]])('%s: extensions.bazaar valid by the package\'s own validators; serviceName and tags on the resource', async (path, body) => {
+    const out = await run('POST', path, x402Headers(), body);
+    expect(out.status).toBe(402);
+    const b = out.body as { resource: Record<string, unknown>; extensions: { bazaar: Record<string, unknown> } };
+    expect(b.resource).toMatchObject({ serviceName: 'llmexpert', tags: ['transcription', 'youtube', 'rag'] });
+    expect((b.resource.serviceName as string).length).toBeLessThanOrEqual(32);
+    const bazaar = b.extensions.bazaar as never;
+    expect(validateDiscoveryExtension(bazaar)).toEqual({ valid: true });
+    expect(validateDiscoveryExtensionSpec(bazaar)).toMatchObject({ valid: true });
+    expect((b.extensions.bazaar as { info: { input: Record<string, unknown> } }).info.input).toMatchObject({ type: 'http', method: 'POST', bodyType: 'json' });
+  });
 });

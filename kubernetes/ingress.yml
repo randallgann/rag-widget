@@ -146,6 +146,14 @@ spec:
             name: api-service
             port:
               number: 3001
+      # x402 discovery (T3, R9): through the gateway (well-known-x402 route)
+      - path: /.well-known/x402
+        pathType: Exact
+        backend:
+          service:
+            name: apisix-gateway-svc
+            port:
+              number: 9080
       # Landing page (catch-all, must be last)
       - path: /
         pathType: Prefix

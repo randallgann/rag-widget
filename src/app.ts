@@ -120,6 +120,7 @@ import evalRoutes from './api/routes/evalRoutes';
 import demoRoutes from './api/routes/demoRoutes';
 import internalRoutes from './api/routes/internalRoutes';
 import v1Routes from './api/routes/v1Routes';
+import { wellKnownX402 } from './api/controllers/x402WellKnownController';
 import internalV1Routes from './api/routes/internalV1Routes';
 import programmaticKeyRoutes from './api/routes/programmaticKeyRoutes';
 
@@ -381,6 +382,9 @@ app.use('/api/internal', internalRoutes);
 // X-API-Key, RFC 9457 problem+json errors. Separate surface from the session
 // /api path; will sit behind the APISIX gateway once it lands (B2)
 app.use('/v1', v1Routes);
+
+// x402 discovery (T3, R9): unauthenticated, before the SPA fallback; GET only (405 otherwise)
+app.all('/.well-known/x402', wellKnownX402);
 
 // Forward-auth endpoint for the APISIX gateway (M3) — authenticated via
 // X-Gateway-Secret (controller enforces). Cluster-internal: the ingress

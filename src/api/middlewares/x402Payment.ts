@@ -1,9 +1,11 @@
+import crypto from 'crypto';
 import { Request, Response, NextFunction } from 'express';
+import { getRedisClient } from '../../config/redis';
 import { logger } from '../../config/logger';
 import { x402Config, x402Problem, X402Config } from '../../config/x402';
 import { ProblemError, problems, sendProblem } from './problemDetails';
 import { presentedCollectionToken, verifyGatewaySecret } from './v1GatewayTrust';
-import type { IngestQuote } from '../../services/ingest/ingestJobService';
+import type { AcceptInput, IngestQuote } from '../../services/ingest/ingestJobService';
 import type { PaymentPayload, PaymentRequirements } from '../../services/x402/x402Protocol';
 import type { ProgrammaticPrincipal } from '../../types/programmaticApi';
 import { logPaymentFailure } from '../../services/x402/x402Outcomes';
@@ -47,6 +49,52 @@ declare global {
 }
 
 export const X402_AUTH_MODE_HEADER = 'x-llm-auth-mode';
+
+/** Bazaar discovery metadata (R9/§2e): what an agent sends and gets back on each paid route. */
+async function discoveryFor(eligible: Eligible): Promise<Record<string, unknown>> {
+  const { declareDiscoveryExtension } = await import('@x402/extensions/bazaar');
+  if (eligible.kind === 'transcribe') {
+    return withPost(declareDiscoveryExtension({
+      bodyType: 'json',
+      input: { url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', quality: 'standard' },
+      inputSchema: {
+        properties: {
+          url: { type: 'string', description: 'A YouTube video URL' },
+          urls: { type: 'array', items: { type: 'string' } },
+          channel_url: { type: 'string', description: 'One YouTube channel (at most 3 videos when paying without a key)' },
+          max_videos_per_channel: { type: 'integer', minimum: 1, maximum: X402_MAX_VIDEOS_PER_CHANNEL },
+          quality: { type: 'string', enum: ['standard', 'whisper'] },
+          language: { type: 'string' },
+          title: { type: 'string' },
+        },
+      },
+      output: {
+        example: {
+          job_id: '00000000-0000-0000-0000-000000000000', collection_id: '00000000-0000-0000-0000-000000000000',
+          status: 'queued', collection_token: 'ct_…',
+          payment: { id: '00000000-0000-0000-0000-000000000000', network: 'eip155:8453', tx_hash: '0x…', amount_atomic: '316000', payer: '0x…' },
+        },
+      },
+    }));
+  }
+  return withPost(declareDiscoveryExtension({
+    bodyType: 'json',
+    input: { query: 'What is said about pricing?' },
+    inputSchema: { properties: { query: { type: 'string' }, session_id: { type: 'string' } }, required: ['query'] },
+    output: { example: { answer: '…', citations: [], session_id: '…', usage: { fee_usd: '0.05' }, payment: { tx_hash: '0x…' } } },
+  }));
+}
+
+/**
+ * declareDiscoveryExtension leaves info.input.method to the SDK's HTTP server extension,
+ * which fills it from the request at 402 time. We drive the protocol ourselves, so we fill it:
+ * both paid routes are POST (and the extension's schema requires it).
+ */
+function withPost(extensions: Record<string, unknown>): Record<string, unknown> {
+  const bazaar = extensions.bazaar as { info: { input: Record<string, unknown> } };
+  bazaar.info.input = { ...bazaar.info.input, method: 'POST' };
+  return extensions;
+}
 export const PAYMENT_SIGNATURE_HEADER = 'payment-signature';
 export const PAYMENT_REQUIRED_HEADER = 'PAYMENT-REQUIRED';
 
@@ -90,12 +138,94 @@ interface Priced {
   description: string;
 }
 
+/** R14: an unpaid x402 transcribe may expand at most this many videos per channel, one channel. */
+export const X402_MAX_VIDEOS_PER_CHANNEL = 3;
+export const X402_MAX_CHANNEL_URLS = 1;
+
+/**
+ * R14 caps for keyless callers, checked BEFORE any YouTube call (keyed callers keep the
+ * INGEST_* limits): at most one channel source, at most 3 videos from it. A channel source
+ * without max_videos_per_channel gets 3, not the keyed default.
+ */
+function capX402Input(input: AcceptInput): AcceptInput {
+  const channels = (input.channel_url ? 1 : 0) + (Array.isArray(input.channel_urls) ? input.channel_urls.length : 0);
+  const errors: { field: string; message: string }[] = [];
+  if (channels > X402_MAX_CHANNEL_URLS) {
+    errors.push({ field: 'channel_urls', message: `at most ${X402_MAX_CHANNEL_URLS} channel per paid request` });
+  }
+  const perChannel = input.max_videos_per_channel;
+  if (perChannel !== undefined && (typeof perChannel !== 'number' || perChannel > X402_MAX_VIDEOS_PER_CHANNEL)) {
+    errors.push({ field: 'max_videos_per_channel', message: `at most ${X402_MAX_VIDEOS_PER_CHANNEL} for a paid request without an API key` });
+  }
+  if (errors.length > 0) {
+    throw problems.badRequest('Request exceeds the limits for paying without an API key.', errors);
+  }
+  return channels > 0 && perChannel === undefined ? { ...input, max_videos_per_channel: X402_MAX_VIDEOS_PER_CHANNEL } : input;
+}
+
+/** A URL with only its scheme and host lower-cased: YouTube video ids in paths/queries are case-sensitive. */
+function normalizedUrl(value: string): string {
+  const trimmed = value.trim();
+  try {
+    const url = new URL(trimmed);
+    return `${url.protocol.toLowerCase()}//${url.host.toLowerCase()}${url.pathname}${url.search}${url.hash}`;
+  } catch {
+    return trimmed;
+  }
+}
+
+/**
+ * The quote-relevant request, normalized (R14): sorted keys, trimmed strings, URL scheme and
+ * host lower-cased, URL lists sorted. Two bodies that would expand to the same videos at the
+ * same tier hash alike; the title (not priced) never takes part.
+ */
+export function quoteBodyHash(input: AcceptInput): string {
+  const norm: Record<string, unknown> = {};
+  for (const key of Object.keys(input).sort()) {
+    const value = (input as Record<string, unknown>)[key];
+    if (value === undefined) continue;
+    if (Array.isArray(value)) norm[key] = value.map(v => (typeof v === 'string' ? normalizedUrl(v) : v)).sort();
+    else if (typeof value === 'string') norm[key] = /url$/.test(key) ? normalizedUrl(value) : value.trim();
+    else norm[key] = value;
+  }
+  return crypto.createHash('sha256').update(JSON.stringify(norm)).digest('hex');
+}
+
+const QUOTE_BODY_PREFIX = 'v1:x402-quote-body:';
+
 async function priceTranscribe(req: Request): Promise<Priced> {
-  const [{ ingestJobService }, { sourceInput }] = await Promise.all([
+  const [{ ingestJobService, limits }, { sourceInput }] = await Promise.all([
     import('../../services/ingest/ingestJobService'),
     import('../controllers/v1/v1CollectionController'),
   ]);
-  const quote = await ingestJobService.quote({ ...X402_QUOTE_PRINCIPAL, allowedChannelIds: [] }, null, sourceInput(req.body));
+  const principal = { ...X402_QUOTE_PRINCIPAL, allowedChannelIds: [] };
+  const input = capX402Input(sourceInput(req.body));
+
+  // R14: an identical body re-uses its live quote (same quote_id and amount) instead of
+  // expanding YouTube again. Redis down -> compute without caching; never fail the 402 on it.
+  const redis = getRedisClient();
+  const cacheKey = `${QUOTE_BODY_PREFIX}${quoteBodyHash(input)}`;
+  let quote: IngestQuote | null = null;
+  if (redis) {
+    try {
+      const cached = await redis.get(cacheKey);
+      const parsed = cached ? (JSON.parse(cached) as IngestQuote) : null;
+      // Only while the quote itself is still live and unspent.
+      if (parsed?.quote_id && await ingestJobService.peekQuote(principal, parsed.quote_id)) quote = parsed;
+    } catch {
+      quote = null;
+    }
+  }
+  if (!quote) {
+    quote = await ingestJobService.quote(principal, null, input);
+    if (redis && quote.quote_id) {
+      try {
+        await redis.set(cacheKey, JSON.stringify(quote), 'EX', limits().quoteTtlSeconds);
+      } catch {
+        // a cache miss next time, nothing more
+      }
+    }
+  }
   if (quote.price_usd_micros <= 0) {
     throw problems.badRequest('Nothing to transcribe: every requested video was rejected.', [
       { field: 'url', message: 'no billable video in the request' },
@@ -207,7 +337,9 @@ export async function sendPaymentRequired(
     quoteId: priced.quote?.quote_id ?? null,
     quoteExpiresAt: priced.quote?.expires_at ?? null,
   }, config);
-  const answer = await protocol.paymentRequired({ requirements, resourceUrl, description: priced.description, error }, config);
+  // Discovery (Bazaar) travels on the plain 402 only, never on a failure 402.
+  const discovery = error === undefined ? await discoveryFor(eligible) : undefined;
+  const answer = await protocol.paymentRequired({ requirements, resourceUrl, description: priced.description, error, discovery }, config);
   for (const [name, value] of Object.entries(extraHeaders)) res.setHeader(name, value);
   res.setHeader(PAYMENT_REQUIRED_HEADER, answer.header);
   res.status(402).json(answer.body);
