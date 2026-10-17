@@ -245,14 +245,33 @@ it('the quote principal is the R1 sentinel with no owner', () => {
 });
 
 describe('R14: keyless transcribe caps and the body-hash quote cache', () => {
+  const CH = 'https://www.youtube.com/@SomeChannel';
+  const CH2 = 'https://www.youtube.com/@OtherChannel';
+  const CHID = 'https://www.youtube.com/channel/UCaaaaaaaaaaaaaaaaaaaaaa';
+  const PL = 'https://www.youtube.com/playlist?list=PLaaaaaaaaaaaaaaaa';
+  const V1 = 'https://youtu.be/aaaaaaaaaaa';
+  const V2 = 'https://www.youtube.com/watch?v=bbbbbbbbbbb';
+  // Every unified field counts (lead ruling 21:19Z): url, urls, channel_url, channel_urls, by what the URL IS.
   it.each([
-    [{ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 3 }, 402],
-    [{ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 4 }, 400],
-    [{ channel_url: 'https://www.youtube.com/@x' }, 402],
-    [{ channel_urls: ['https://www.youtube.com/@x'] }, 402],
-    [{ channel_url: 'https://www.youtube.com/@x', channel_urls: ['https://www.youtube.com/@y'] }, 400],
-    [{ channel_urls: ['https://www.youtube.com/@x', 'https://www.youtube.com/@y'] }, 400],
-    [{ url: 'https://youtu.be/aaaaaaaaaaa', max_videos_per_channel: '2' }, 400],
+    [{ channel_url: CH, max_videos_per_channel: 3 }, 402],
+    [{ channel_url: CH, max_videos_per_channel: 4 }, 400],
+    [{ channel_url: CH }, 402],
+    [{ channel_urls: [CH] }, 402],
+    [{ url: CH }, 402],
+    [{ urls: [PL] }, 402],
+    [{ url: CHID, urls: [V1, V2] }, 402],
+    [{ url: V1, urls: [V2], max_videos_per_channel: 3 }, 402],
+    [{ url: CH, channel_url: CH }, 402], // the same source twice is one source (de-duplicated as ingest does)
+    [{ channel_url: CH, channel_urls: [CH2] }, 400],
+    [{ channel_urls: [CH, CH2] }, 400],
+    [{ urls: [CH, CH2] }, 400],
+    [{ url: CH, urls: [PL] }, 400],
+    [{ url: PL, channel_url: CHID }, 400],
+    [{ urls: [V1, CH], channel_urls: [CH2] }, 400],
+    [{ url: CH, max_videos_per_channel: 4 }, 400],
+    [{ urls: [PL], max_videos_per_channel: 25 }, 400],
+    [{ url: V1, max_videos_per_channel: 4 }, 400],
+    [{ url: V1, max_videos_per_channel: '2' }, 400],
   ] as [Record<string, unknown>, number][])('%p -> %i, the 400 before any YouTube expansion', async (body, status) => {
     const out = await run('POST', '/transcribe', x402Headers(), body);
     const got = out.status === 200 && out.nextError ? (out.nextError as { status: number }).status : out.status;
@@ -260,12 +279,33 @@ describe('R14: keyless transcribe caps and the body-hash quote cache', () => {
     if (status === 400) {
       expect(mockQuote).not.toHaveBeenCalled();
       expect((out.nextError as { errors?: { field: string }[] }).errors?.[0].field).toMatch(/channel_urls|max_videos_per_channel/);
+    } else {
+      expect(mockQuote).toHaveBeenCalledTimes(1);
     }
   });
 
-  it('a channel source without max_videos_per_channel is quoted at 3, not the keyed default', async () => {
-    await run('POST', '/transcribe', x402Headers(), { channel_url: 'https://www.youtube.com/@x' });
-    expect(mockQuote.mock.calls[0][2]).toMatchObject({ channel_url: 'https://www.youtube.com/@x', max_videos_per_channel: 3 });
+  it.each([
+    ['channel_url', { channel_url: CH }],
+    ['url (handle)', { url: CH }],
+    ['url (channel id)', { url: CHID }],
+    ['urls (playlist)', { urls: [PL] }],
+    ['mixed with videos', { url: V1, urls: [PL, V2] }],
+  ] as [string, Record<string, unknown>][])('an expandable source in %s without max_videos_per_channel is quoted at 3, not the keyed default', async (_f, body) => {
+    await run('POST', '/transcribe', x402Headers(), body);
+    expect(mockQuote).toHaveBeenCalledWith(expect.anything(), null, expect.objectContaining({ ...body, max_videos_per_channel: 3 }));
+  });
+
+  it('explicit video URLs only: passed through unchanged (no default added), and an explicit value 1..3 is kept', async () => {
+    await run('POST', '/transcribe', x402Headers(), { url: V1, urls: [V2] });
+    expect(mockQuote.mock.calls[0][2]).toEqual({ url: V1, urls: [V2] });
+    mockQuote.mockClear();
+    await run('POST', '/transcribe', x402Headers(), { url: CH, max_videos_per_channel: 2 });
+    expect(mockQuote.mock.calls[0][2]).toEqual({ url: CH, max_videos_per_channel: 2 });
+  });
+
+  it('an invalid URL is not counted as a channel (ingest rejects it as a source, it never expands)', async () => {
+    await run('POST', '/transcribe', x402Headers(), { urls: ['https://www.youtube.com/@x', 'https://example.com/@SomeChannel', CH] });
+    expect(mockQuote).toHaveBeenCalledTimes(1);
   });
 
   it('two identical unpaid 402s: ONE expansion, the same quote_id and amount', async () => {

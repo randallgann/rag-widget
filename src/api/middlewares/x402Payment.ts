@@ -138,20 +138,22 @@ interface Priced {
   description: string;
 }
 
-/** R14: an unpaid x402 transcribe may expand at most this many videos per channel, one channel. */
+/** R14: an unpaid x402 transcribe may expand at most this many videos from at most one channel/handle/playlist. */
 export const X402_MAX_VIDEOS_PER_CHANNEL = 3;
 export const X402_MAX_CHANNEL_URLS = 1;
 
 /**
  * R14 caps for keyless callers, checked BEFORE any YouTube call (keyed callers keep the
- * INGEST_* limits): at most one channel source, at most 3 videos from it. A channel source
- * without max_videos_per_channel gets 3, not the keyed default.
+ * INGEST_* limits). Every unified source field counts (url, urls, channel_url, channel_urls),
+ * classified by the same list and parser ingest expands with (sourceList + parseYouTubeUrl):
+ * at most ONE expandable source (channel, handle or playlist), at most 3 videos from it, and
+ * 3 when the request gives no max_videos_per_channel. Explicit video URLs are not capped here.
  */
-function capX402Input(input: AcceptInput): AcceptInput {
-  const channels = (input.channel_url ? 1 : 0) + (Array.isArray(input.channel_urls) ? input.channel_urls.length : 0);
+function capX402Input(input: AcceptInput, sourceList: (i: AcceptInput) => string[], parse: (u: string) => { kind: string }): AcceptInput {
+  const expandable = sourceList(input).filter(u => ['channel', 'handle', 'playlist'].includes(parse(u).kind)).length;
   const errors: { field: string; message: string }[] = [];
-  if (channels > X402_MAX_CHANNEL_URLS) {
-    errors.push({ field: 'channel_urls', message: `at most ${X402_MAX_CHANNEL_URLS} channel per paid request` });
+  if (expandable > X402_MAX_CHANNEL_URLS) {
+    errors.push({ field: 'channel_urls', message: `at most ${X402_MAX_CHANNEL_URLS} channel, handle or playlist per paid request (in any of url, urls, channel_url, channel_urls)` });
   }
   const perChannel = input.max_videos_per_channel;
   if (perChannel !== undefined && (typeof perChannel !== 'number' || perChannel > X402_MAX_VIDEOS_PER_CHANNEL)) {
@@ -160,7 +162,7 @@ function capX402Input(input: AcceptInput): AcceptInput {
   if (errors.length > 0) {
     throw problems.badRequest('Request exceeds the limits for paying without an API key.', errors);
   }
-  return channels > 0 && perChannel === undefined ? { ...input, max_videos_per_channel: X402_MAX_VIDEOS_PER_CHANNEL } : input;
+  return expandable > 0 && perChannel === undefined ? { ...input, max_videos_per_channel: X402_MAX_VIDEOS_PER_CHANNEL } : input;
 }
 
 /** A URL with only its scheme and host lower-cased: YouTube video ids in paths/queries are case-sensitive. */
@@ -194,12 +196,14 @@ export function quoteBodyHash(input: AcceptInput): string {
 const QUOTE_BODY_PREFIX = 'v1:x402-quote-body:';
 
 async function priceTranscribe(req: Request): Promise<Priced> {
-  const [{ ingestJobService, limits }, { sourceInput }] = await Promise.all([
+  const [{ ingestJobService, limits }, { sourceInput }, { sourceList }, { parseYouTubeUrl }] = await Promise.all([
     import('../../services/ingest/ingestJobService'),
     import('../controllers/v1/v1CollectionController'),
+    import('../../services/ingest/sourceList'),
+    import('../../services/youtube/urlResolver'),
   ]);
   const principal = { ...X402_QUOTE_PRINCIPAL, allowedChannelIds: [] };
-  const input = capX402Input(sourceInput(req.body));
+  const input = capX402Input(sourceInput(req.body), sourceList, parseYouTubeUrl);
 
   // R14: an identical body re-uses its live quote (same quote_id and amount) instead of
   // expanding YouTube again. Redis down -> compute without caching; never fail the 402 on it.

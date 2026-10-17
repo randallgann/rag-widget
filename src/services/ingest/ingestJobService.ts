@@ -11,6 +11,7 @@ import { problems, ProblemError } from '../../api/middlewares/problemDetails';
 import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
 import { InsufficientTokensError, tokenTrackingService } from '../billing/tokenTrackingService';
 import { checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
+import { sourceList } from './sourceList';
 import {
   billableMinutes,
   IngestQuality,
@@ -206,16 +207,7 @@ function youtubeUnavailable(detail: string): ProblemError {
 }
 
 function validateInput(input: IngestSourceInput, lim: IngestLimits): { sources: string[]; perChannel: number; quality: IngestQuality } {
-  const sources = [
-    input.url,
-    ...(Array.isArray(input.urls) ? input.urls : []),
-    input.channel_url,
-    ...(Array.isArray(input.channel_urls) ? input.channel_urls : []),
-  ]
-    .filter((s): s is string => typeof s === 'string')
-    .map(s => s.trim())
-    .filter(s => s.length > 0);
-  const unique = Array.from(new Set(sources));
+  const unique = sourceList(input);
   if (unique.length === 0) {
     throw problems.badRequest('At least one of url, urls, channel_url or channel_urls is required.', [
       { field: 'url', message: 'no source given' },

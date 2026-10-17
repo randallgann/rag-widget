@@ -1,4 +1,4 @@
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import { generatePrivateKey } from 'viem/accounts';
 import { parseArgs, paidRequest, tokenRequest, secretsOf, formatLine, describeAuthorization } from '../../../scripts/x402/buyer';
 
@@ -45,5 +45,41 @@ describe('buyer script', () => {
     const summary = describeAuthorization({ payload: { signature: '0xsig', authorization: { from: '0x1', to: '0x2', value: '316000', validBefore: '1790000000', nonce: `0x${'4e'.repeat(32)}` } } } as never);
     expect(summary).toEqual({ from: '0x1', to: '0x2', value: '316000', valid_before: '1790000000', nonce_prefix: '0x4e4e4e4e…' });
     expect(JSON.stringify(summary)).not.toContain('sig');
+  });
+});
+
+describe('buyer main: the returned collection token (lead ruling, T3-P4 review)', () => {
+  it('is printed exactly once, on its own labelled line, and redacted in every other line including the body dump', async () => {
+    const token = 'ct_synthetic-test-only-never-valid-0001';
+    jest.resetModules();
+    jest.doMock('@x402/core/http', () => ({
+      decodePaymentRequiredHeader: () => ({ accepts: [{ network: 'eip155:84532', amount: '1', asset: '0xa', payTo: '0xb', maxTimeoutSeconds: 120 }] }),
+      decodePaymentResponseHeader: () => ({ success: true }),
+    }));
+    jest.doMock('@x402/fetch', () => ({
+      x402Client: class { onAfterPaymentCreation() { /* no signing offline */ } },
+      wrapFetchWithPayment: () => async () => ({ ok: true, status: 202, headers: new Headers(), json: async () => ({ collection_token: token, job_id: 'j1', collection_id: 'c1', status: 'completed', echo: token }) }),
+    }));
+    jest.doMock('@x402/evm/exact/client', () => ({ registerExactEvmScheme: () => undefined }));
+    jest.doMock('viem/accounts', () => ({ privateKeyToAccount: () => ({ address: '0xbuyer' }) }));
+    const lines: string[] = [];
+    const log = jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
+    const realFetch = global.fetch;
+    global.fetch = (async () => ({ status: 402, headers: new Headers({ 'PAYMENT-REQUIRED': 'synthetic' }), text: async () => '' })) as never;
+    const argv = process.argv;
+    process.argv = ['node', 'buyer', '--key', `0x${'7'.repeat(64)}`, '--url', 'https://youtu.be/aaaaaaaaaaa'];
+    try {
+      const { main } = await import('../../../scripts/x402/buyer');
+      expect(await main()).toBe(0);
+    } finally {
+      process.argv = argv; global.fetch = realFetch; log.mockRestore();
+    }
+    const withToken = lines.filter(l => l.includes(token) || l.includes(token.slice(3)));
+    expect(withToken).toEqual([`   collection_token (store this, shown once): ${token}`]);
+    const tokenLine = lines.indexOf(withToken[0]);
+    const bodyLine = lines.findIndex(l => l.startsWith('   body'));
+    expect(tokenLine).toBeLessThan(bodyLine);
+    expect(lines[bodyLine]).toContain('"collection_token":"[redacted]"');
+    expect(lines.join('\n')).not.toContain('7'.repeat(64));
   });
 });

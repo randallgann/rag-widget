@@ -73,6 +73,11 @@ export function secretsOf(args: Pick<BuyerArgs, 'key'>, payload?: PaymentPayload
   return out.filter(v => v.length >= 8);
 }
 
+/** A collection token and its secret part, for redaction in every line after its one display. */
+export function tokenSecrets(token: string): string[] {
+  return [token, token.startsWith('ct_') ? token.slice(3) : token].filter(v => v.length >= 8);
+}
+
 /** One output line, with any secret replaced: the last line of defence for the printing above. */
 export function formatLine(label: string, value: unknown, secrets: string[]): string {
   let text = `${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`;
@@ -91,7 +96,7 @@ export function describeAuthorization(payload: PaymentPayload): Record<string, u
   return { from: auth.from, to: auth.to, value: auth.value, valid_before: auth.validBefore, nonce_prefix: `${nonce.slice(0, 10)}…` };
 }
 
-async function main(): Promise<number> {
+export async function main(): Promise<number> {
   const args = parseArgs(process.argv);
   let secrets = secretsOf(args);
   const print = (label: string, value: unknown) => console.log(formatLine(label, value, secrets));
@@ -121,12 +126,17 @@ async function main(): Promise<number> {
   const settlement = paid.headers.get('PAYMENT-RESPONSE');
   if (settlement) print('   PAYMENT-RESPONSE', decodePaymentResponseHeader(settlement));
   const body = (await paid.json().catch(() => null)) as Record<string, unknown> | null;
+  // The buyer's own collection token: registered for redaction BEFORE anything else prints,
+  // then shown exactly once, on its own line (lead ruling, T3-P4 review).
+  const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
+  if (token) {
+    secrets = [...secrets, ...tokenSecrets(token)];
+    console.log(`   collection_token (store this, shown once): ${token}`);
+  }
   print('   body', body);
   if (!paid.ok || !body) return 1;
 
-  if (args.poll && typeof body.collection_token === 'string' && typeof body.job_id === 'string') {
-    const token = body.collection_token;
-    secrets = [...secrets, token, token.slice(3)];
+  if (args.poll && token && typeof body.job_id === 'string') {
     let job: Record<string, unknown> = body;
     for (let i = 0; i < 120 && !['completed', 'partial', 'failed'].includes(String(job.status)); i++) {
       await new Promise(r => setTimeout(r, 10_000));

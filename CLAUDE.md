@@ -317,15 +317,17 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   `well-known.json` serves `GET /.well-known/x402` (both ingress files route it to the gateway).
   `apply-config.sh` applies five routes; `--dry-run <dir>` renders them without the admin API.
   Keyed traffic still takes `v1-api.json`, unchanged.
-- **R14 (keyless transcribe):** at most one channel source and at most 3 videos per channel,
-  else 400 before any YouTube call. An identical body (normalised; URL scheme and host
+- **R14 (keyless transcribe):** at most one expandable source (channel, handle or playlist, in
+  ANY of url/urls/channel_url/channel_urls, classified by ingest's own `sourceList` +
+  `parseYouTubeUrl`) and at most 3 videos from it (3 when unset), else 400 before any YouTube call. An identical body (normalised; URL scheme and host
   lower-cased, video ids kept as they are) re-uses its live quote for the quote TTL.
 - **Discovery:** the plain 402 carries `extensions.bazaar` (`@x402/extensions`, method filled
   in as POST) and `resource.serviceName: llmexpert` plus tags; failure 402s carry none.
   `/.well-known/x402` lists both paid routes, or `[]` when x402 is off or misconfigured.
 - **Buyer (live check):** `X402_BUYER_KEY=… npx ts-node scripts/x402/buyer.ts --url <yt> [--poll]`
   or `--collection <id> --query "…"`. The key comes from the shell only and is never printed;
-  token reads are bearer only.
+  the returned collection token is printed once on a labelled line, then redacted; token reads
+  are bearer only.
 - **Probe:** `npx ts-node scripts/x402/facilitator-probe.ts [--domain-only]`. It is read-only
   (on-chain domain check, `/supported`, an unpaid verify) and is run by the owner before a
   live check, with values in the shell only.
