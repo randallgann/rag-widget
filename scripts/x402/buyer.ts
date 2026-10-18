@@ -14,7 +14,7 @@
  * <collection_token> until terminal, then fetch the first video's transcript by the same bearer;
  * never the query form, R13).
  */
-import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@x402/core/http';
+import { decodePaymentRequiredHeader, decodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
 import { x402Client, wrapFetchWithPayment } from '@x402/fetch';
 import { registerExactEvmScheme } from '@x402/evm/exact/client';
@@ -79,12 +79,36 @@ export function tokenRequest(origin: string, path: string, token: string): { url
   return { url: `${origin}${path}`, init: { method: 'GET', headers: { Authorization: `Bearer ${token}`, Accept: 'application/json' } } };
 }
 
-/** Every value that must never be printed: the key and anything derived from a signature. */
+/**
+ * Every value that must never be printed: the key and anything derived from a signature,
+ * including the base64 PAYMENT-SIGNATURE header form of the payload (T4-P2 rework 2).
+ */
 export function secretsOf(args: Pick<BuyerArgs, 'key'>, payload?: PaymentPayload): string[] {
   const out = [args.key, args.key.slice(2)];
   const sig = (payload?.payload as { signature?: unknown } | undefined)?.signature;
   if (typeof sig === 'string') out.push(sig, sig.slice(2));
+  if (payload) {
+    try {
+      out.push(encodePaymentSignatureHeader(payload));
+    } catch {
+      // A payload the codec cannot encode has no header form to leak.
+    }
+  }
   return out.filter(v => v.length >= 8);
+}
+
+/**
+ * The secrets so far plus a new set, nothing dropped: a client may sign more than once in a run
+ * (a corrective payment), and an earlier signature must stay redacted (T4-P2 rework 2).
+ */
+export function withSecrets(current: string[], more: string[]): string[] {
+  return [...new Set([...current, ...more])];
+}
+
+/** Replace every secret, longest first, so no shorter secret splits a longer one first. */
+function redact(text: string, secrets: string[]): string {
+  for (const s of [...secrets].sort((a, b) => b.length - a.length)) text = text.split(s).join('[redacted]');
+  return text;
 }
 
 /** A collection token and its secret part, for redaction in every line after its one display. */
@@ -104,16 +128,14 @@ export function startupSecrets(argv: string[], env: NodeJS.ProcessEnv = process.
 
 /** The one failure line: every known secret replaced, then only the first line of the message. */
 export function failureLine(error: unknown, secrets: string[]): string {
-  let text = error instanceof Error ? error.message : 'error';
-  for (const s of secrets) text = text.split(s).join('[redacted]');
-  return `FAILED ${text.split('\n')[0]}`;
+  // By shape, not instanceof: an error from another realm (a VM, a worker) is redacted too.
+  const message = (error as { message?: unknown } | null)?.message;
+  return `FAILED ${redact(typeof message === 'string' ? message : 'error', secrets).split('\n')[0]}`;
 }
 
 /** One output line, with any secret replaced: the last line of defence for the printing above. */
 export function formatLine(label: string, value: unknown, secrets: string[]): string {
-  let text = `${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`;
-  for (const s of secrets) text = text.split(s).join('[redacted]');
-  return text;
+  return redact(`${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`, secrets);
 }
 
 export function describeRequirements(r: PaymentRequirements): Record<string, unknown> {
@@ -155,7 +177,7 @@ export async function main(): Promise<number> {
     const client = new x402Client().setSpendControls({ maxAmountPerPayment: args.maxUsd });
     registerExactEvmScheme(client, { signer: account });
     client.onAfterPaymentCreation(async (context) => {
-      secrets = secretsOf(args, context.paymentPayload);
+      secrets = withSecrets(secrets, secretsOf(args, context.paymentPayload));
       print('2. signed authorization', describeAuthorization(context.paymentPayload));
     });
     const paidFetch = wrapFetchWithPayment(fetch, client);
@@ -168,7 +190,7 @@ export async function main(): Promise<number> {
     // then shown exactly once, on its own line (lead ruling, T3-P4 review).
     const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
     if (token) {
-      secrets = [...secrets, ...tokenSecrets(token)];
+      secrets = withSecrets(secrets, tokenSecrets(token));
       console.log(`   collection_token (store this, shown once): ${token}`);
     }
     print('   body', body);

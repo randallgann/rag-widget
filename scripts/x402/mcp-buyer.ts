@@ -23,7 +23,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createx402MCPClient } from '@x402/mcp';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { privateKeyToAccount } from 'viem/accounts';
-import { describeAuthorization, describeRequirements, failureLine, formatLine, parseMaxUsd, secretsOf, startupSecrets, tokenSecrets } from './buyer';
+import { describeAuthorization, describeRequirements, failureLine, formatLine, parseMaxUsd, secretsOf, startupSecrets, tokenSecrets, withSecrets } from './buyer';
 
 export const PAYABLE_TOOLS = ['transcribe', 'query_collection'] as const;
 export type PayableTool = (typeof PAYABLE_TOOLS)[number];
@@ -114,7 +114,7 @@ export async function main(): Promise<number> {
       },
     });
     client.paymentClient.onAfterPaymentCreation(async (context) => {
-      secrets = secretsOf(args, context.paymentPayload);
+      secrets = withSecrets(secrets, secretsOf(args, context.paymentPayload));
       print('2. signed authorization', describeAuthorization(context.paymentPayload));
     });
     await client.connect(new StreamableHTTPClientTransport(new URL(args.mcp)));
@@ -127,7 +127,7 @@ export async function main(): Promise<number> {
       // then shown exactly once, on its own line (as buyer.ts).
       const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
       if (token) {
-        secrets = [...secrets, ...tokenSecrets(token)];
+        secrets = withSecrets(secrets, tokenSecrets(token));
         console.log(`   collection_token (store this, shown once): ${token}`);
       }
       print('   body', body ?? (result.content as Array<{ text?: string }>)[0]?.text ?? null);

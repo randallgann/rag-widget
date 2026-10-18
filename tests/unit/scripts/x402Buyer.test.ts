@@ -1,6 +1,8 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { generatePrivateKey } from 'viem/accounts';
-import { parseArgs, paidRequest, tokenRequest, secretsOf, formatLine, describeAuthorization, failureLine, startupSecrets } from '../../../scripts/x402/buyer';
+import { encodePaymentSignatureHeader } from '@x402/core/http';
+import { runInNewContext } from 'vm';
+import { parseArgs, paidRequest, tokenRequest, secretsOf, formatLine, describeAuthorization, failureLine, startupSecrets, withSecrets } from '../../../scripts/x402/buyer';
 
 /** T3-P4: the buyer script's pure parts, offline. The key is generated in memory per run. */
 
@@ -42,6 +44,23 @@ describe('buyer script', () => {
     expect((r.init.headers as Record<string, string>).Authorization).toBe('Bearer ct_abc');
   });
 
+  it('secretsOf registers the base64 PAYMENT-SIGNATURE form; withSecrets keeps earlier ones (T4-P2 rework 2)', () => {
+    const first = { x402Version: 2, payload: { signature: `0x${'ab'.repeat(65)}` } } as never;
+    const second = { x402Version: 2, payload: { signature: `0x${'cd'.repeat(65)}` } } as never;
+    const header = encodePaymentSignatureHeader(first);
+    expect(secretsOf({ key: KEY }, first)).toContain(header);
+    const both = withSecrets(withSecrets(secretsOf({ key: KEY }), secretsOf({ key: KEY }, first)), secretsOf({ key: KEY }, second));
+    const line = formatLine('echo', `${header} ${'ab'.repeat(65)} ${'cd'.repeat(65)}`, both);
+    expect(line).toBe('echo: [redacted] [redacted] [redacted]');
+    expect(new Set(both).size).toBe(both.length);
+  });
+
+  it('failureLine redacts an error from another realm, not just instanceof Error', () => {
+    const foreign = runInNewContext(`new Error('echo ${KEY}')`) as unknown;
+    expect(foreign instanceof Error).toBe(false);
+    expect(failureLine(foreign, secretsOf({ key: KEY }))).toBe('FAILED echo [redacted]');
+  });
+
   it('the log formatter never emits the key or the signature, even when handed them', () => {
     const sig = `0x${'ab'.repeat(65)}`;
     const payload = { x402Version: 2, payload: { signature: sig, authorization: { from: '0x1', to: '0x2', value: '1', validBefore: '9', nonce: `0x${'4e'.repeat(32)}` } } } as never;
@@ -66,6 +85,7 @@ describe('buyer main: the returned collection token (lead ruling, T3-P4 review) 
     const controls: unknown[] = [];
     jest.resetModules();
     jest.doMock('@x402/core/http', () => ({
+      ...jest.requireActual<Record<string, unknown>>('@x402/core/http'),
       decodePaymentRequiredHeader: () => ({ accepts: [{ network: 'eip155:84532', amount: '1', asset: '0xa', payTo: '0xb', maxTimeoutSeconds: 120 }] }),
       decodePaymentResponseHeader: () => ({ success: true }),
     }));
@@ -123,6 +143,7 @@ describe('buyer failure lines (T4-P2 rework 1)', () => {
     const sig = `0x${'ab'.repeat(65)}`;
     jest.resetModules();
     jest.doMock('@x402/core/http', () => ({
+      ...jest.requireActual<Record<string, unknown>>('@x402/core/http'),
       decodePaymentRequiredHeader: () => ({ accepts: [{ network: 'eip155:84532', amount: '1', asset: '0xa', payTo: '0xb', maxTimeoutSeconds: 120 }] }),
       decodePaymentResponseHeader: () => ({ success: true }),
     }));
@@ -133,8 +154,11 @@ describe('buyer failure lines (T4-P2 rework 1)', () => {
         onAfterPaymentCreation(cb: (c: unknown) => Promise<void>) { after = cb; }
       },
       wrapFetchWithPayment: () => async () => {
-        await after?.({ paymentPayload: { payload: { signature: sig, authorization: { nonce: `0x${'4e'.repeat(32)}` } } } });
-        throw new Error(`transport echo: ${sig} / ${sig.slice(2)}\nstack`);
+        // Two creations (a corrective payment), then an error echoing the FIRST signature and its header.
+        const first = { x402Version: 2, payload: { signature: sig, authorization: { nonce: `0x${'4e'.repeat(32)}` } } };
+        await after?.({ paymentPayload: first });
+        await after?.({ paymentPayload: { x402Version: 2, payload: { signature: `0x${'ef'.repeat(65)}`, authorization: { nonce: `0x${'5e'.repeat(32)}` } } } });
+        throw new Error(`transport echo: ${sig} / ${sig.slice(2)} / ${encodePaymentSignatureHeader(first as never)}\nstack`);
       },
     }));
     jest.doMock('@x402/evm/exact/client', () => ({ registerExactEvmScheme: () => undefined }));
@@ -151,7 +175,7 @@ describe('buyer failure lines (T4-P2 rework 1)', () => {
     } finally {
       process.argv = argv; global.fetch = realFetch; log.mockRestore();
     }
-    expect(lines[lines.length - 1]).toBe('FAILED transport echo: [redacted] / [redacted]');
+    expect(lines[lines.length - 1]).toBe('FAILED transport echo: [redacted] / [redacted] / [redacted]');
     expect(lines.join('\n')).not.toContain(sig.slice(2));
   });
 });

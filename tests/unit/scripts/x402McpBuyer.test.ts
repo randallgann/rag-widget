@@ -1,6 +1,7 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { generatePrivateKey } from 'viem/accounts';
 import { wrapMCPClientWithPayment, MCP_PAYMENT_META_KEY } from '@x402/mcp';
+import { encodePaymentSignatureHeader } from '@x402/core/http';
 import { parseArgs, resultBody, youtubeId } from '../../../scripts/x402/mcp-buyer';
 
 /** T4-P2 (R6): the MCP buyer script's pure parts and its redaction, offline. The key is generated per run. */
@@ -124,8 +125,11 @@ describe('mcp-buyer main: failures after signing (T4-P2 rework 1)', () => {
           connect: async () => undefined,
           close: async () => undefined,
           callTool: async () => {
-            await after?.({ paymentPayload: { payload: { signature: sig, authorization: { nonce: `0x${'cd'.repeat(32)}` } } } });
-            throw new Error(`remote MCP failure echo: ${sig}\nmore`);
+            // A corrective second payment, then an error echoing the FIRST signature and its header.
+            const first = { x402Version: 2, payload: { signature: sig, authorization: { nonce: `0x${'cd'.repeat(32)}` } } };
+            await after?.({ paymentPayload: first });
+            await after?.({ paymentPayload: { x402Version: 2, payload: { signature: `0x${'ef'.repeat(65)}`, authorization: { nonce: `0x${'5e'.repeat(32)}` } } } });
+            throw new Error(`remote MCP failure echo: ${sig} header ${encodePaymentSignatureHeader(first as never)}\nmore`);
           },
         };
       },
@@ -143,7 +147,7 @@ describe('mcp-buyer main: failures after signing (T4-P2 rework 1)', () => {
     } finally {
       process.argv = argv; log.mockRestore();
     }
-    expect(lines[lines.length - 1]).toBe('FAILED remote MCP failure echo: [redacted]');
+    expect(lines[lines.length - 1]).toBe('FAILED remote MCP failure echo: [redacted] header [redacted]');
     expect(lines.join('\n')).not.toContain(sig.slice(2));
     expect(lines.join('\n')).not.toContain('7'.repeat(64));
   });
