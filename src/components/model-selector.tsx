@@ -318,7 +318,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         </Text>
 
         {orderedProviders.map((provider) => {
-          const config = providerConfig[provider] || { name: provider, color: 'text-zinc-700', bgColor: 'bg-zinc-50', borderColor: 'border-zinc-200' };
+          const config = providerConfig[provider] || { name: provider, color: 'text-zinc-700 dark:text-secondary-foreground', bgColor: 'bg-zinc-50 dark:bg-secondary', borderColor: 'border-zinc-200 dark:border-border' };
           const models = modelsByProvider[provider];
           const isExpanded = state.expandedProviders.has(provider);
           const hasSelectedModel = models.some(m => m.id === state.selectedModelId);

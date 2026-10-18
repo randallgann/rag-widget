@@ -461,7 +461,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                   {subscriptionPlans.map((plan) => (
                     <div
                       key={plan.id}
-                      className={`relative rounded-lg border-2 p-6 transition-all duration-200 ${plan.name === 'Pro' ? 'border-indigo-500 bg-indigo-50 dark:bg-indigo-900/20' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800'} shadow-sm hover:shadow-md`}
+                      className={`relative rounded-lg border-2 p-6 transition-all duration-200 ${plan.name === 'Pro' ? 'border-indigo-500 bg-indigo-50 dark:border-primary dark:bg-primary/10' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800'} shadow-sm hover:shadow-md`}
                     >
                       {plan.name === 'Pro' && (
                         <div className="absolute -top-3 left-1/2 transform -translate-x-1/2">

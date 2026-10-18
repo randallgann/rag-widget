@@ -336,7 +336,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
                       <Text className="font-mono text-sm">{status.maskedKey}</Text>
                       <button
                         onClick={() => handleDeleteKey(provider.id)}
-                        className="p-1 hover:bg-gray-200 rounded text-red-500"
+                        className="p-1 hover:bg-gray-200 dark:hover:bg-muted rounded text-red-500"
                         title="Delete key"
                       >
                         <TrashIcon className="h-4 w-4" />
@@ -403,7 +403,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
                   {providerStatuses[selectedProvider.id]?.hasKey ? 'Update' : 'Add'} {selectedProvider.name} Key
                 </Heading>
               </div>
-              <button onClick={() => setShowAddModal(false)} className="p-1 hover:bg-gray-100 rounded">
+              <button onClick={() => setShowAddModal(false)} className="p-1 hover:bg-gray-100 dark:hover:bg-muted rounded">
                 <XMarkIcon className="h-5 w-5" />
               </button>
             </div>
@@ -433,7 +433,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
                 <button
                   type="button"
                   onClick={() => setShowApiKey(!showApiKey)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-gray-100 rounded"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-1 hover:bg-gray-100 dark:hover:bg-muted rounded"
                 >
                   {showApiKey ? (
                     <EyeSlashIcon className="h-4 w-4 text-gray-500" />

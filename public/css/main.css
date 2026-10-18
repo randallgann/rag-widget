@@ -106,6 +106,20 @@
   --color-zinc-900: oklch(0.11 0 0);
   --color-zinc-950: oklch(0.08 0 0);
 
+  /* Views also use Tailwind's (blue-tinted) gray scale in their dark:
+     variants; it follows the same neutral steps as zinc. */
+  --color-gray-50: var(--color-zinc-50);
+  --color-gray-100: var(--color-zinc-100);
+  --color-gray-200: var(--color-zinc-200);
+  --color-gray-300: var(--color-zinc-300);
+  --color-gray-400: var(--color-zinc-400);
+  --color-gray-500: var(--color-zinc-500);
+  --color-gray-600: var(--color-zinc-600);
+  --color-gray-700: var(--color-zinc-700);
+  --color-gray-800: var(--color-zinc-800);
+  --color-gray-900: var(--color-zinc-900);
+  --color-gray-950: var(--color-zinc-950);
+
   --color-blue-400: oklch(0.65 0.2 250);
   --color-blue-500: oklch(0.55 0.18 250);
   --color-blue-600: oklch(0.55 0.18 250);
@@ -118,6 +132,17 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
   }
+}
+
+/* Hero glow, from the landing page (app/globals.css). Used behind the
+   sign-in cards. */
+.hero-glow {
+  background: radial-gradient(
+    ellipse 60% 40% at 50% 40%,
+    oklch(0.55 0.18 250 / 0.25) 0%,
+    oklch(0.45 0.14 250 / 0.1) 40%,
+    transparent 70%
+  );
 }
 
 /* Ensure full-height scrollable document on all devices */

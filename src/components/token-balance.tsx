@@ -116,7 +116,7 @@ export function TokenBalance({
 
       {showAddButton && onAddTokensClick && (
         <Button 
-          color="indigo" 
+          outline
           onClick={onAddTokensClick}
           className={clsx(
             'text-sm',
@@ -191,7 +191,7 @@ export function TokenBalanceCompact({
       
       {showAddButton && onAddTokensClick && (
         <Button 
-          color="indigo" 
+          outline
           onClick={onAddTokensClick}
           className="text-xs px-2 py-1"
         >

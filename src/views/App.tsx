@@ -799,8 +799,8 @@ const App: React.FC = () => {
     };
 
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950">
-        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg">
+      <div className="hero-glow min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950">
+        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg dark:rounded-xl dark:shadow-none dark:ring-1 dark:ring-border">
           <h1 className="mb-6 flex justify-center">
             <BrandLockup size="lg" />
           </h1>
@@ -825,8 +825,8 @@ const App: React.FC = () => {
   // actionable prompt to sign out (clearing the Auth0 session) and sign back in.
   if (authState.notProvisioned) {
     return (
-      <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950 px-4">
-        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg text-center">
+      <div className="hero-glow min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950 px-4">
+        <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg dark:rounded-xl dark:shadow-none dark:ring-1 dark:ring-border text-center">
           <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-amber-100 dark:bg-amber-900/30">
             <svg className="h-6 w-6 text-amber-600 dark:text-amber-400" fill="none" viewBox="0 0 24 24" strokeWidth={2} stroke="currentColor">
               <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m0 3.75h.008M10.34 3.94l-8.4 14.55A1.5 1.5 0 003.24 21h17.52a1.5 1.5 0 001.3-2.51L13.66 3.94a1.5 1.5 0 00-2.6 0z" />

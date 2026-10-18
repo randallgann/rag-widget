@@ -475,7 +475,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
           <Heading level={1}>Widgets</Heading>
           <Text className="mt-1">Create and manage embeddable chat widgets for your knowledge bases.</Text>
         </div>
-        <Button onClick={() => { resetForm(); setShowCreateModal(true); }}>
+        <Button color="blue" onClick={() => { resetForm(); setShowCreateModal(true); }}>
           <PlusIcon className="h-4 w-4 mr-1" />
           Create Widget
         </Button>
