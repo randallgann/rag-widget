@@ -2,3 +2,9 @@ node_modules/
 dist/
 coverage/
 *.log
+
+# T4-P4: private keys for the owner's registry DNS login never enter the repo (README "Listing").
+# The root .gitignore also ignores *.pem / *.key; these stay explicit for this directory.
+registry/*.pem
+registry/*.key
+key.pem
