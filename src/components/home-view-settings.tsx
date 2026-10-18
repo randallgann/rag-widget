@@ -260,7 +260,7 @@ export const HomeViewSettings: React.FC<HomeViewSettingsProps> = ({
             type="checkbox"
             checked={enabled}
             onChange={(e) => handleEnabledChange(e.target.checked)}
-            className="w-4 h-4 text-blue-600 border-zinc-300 rounded focus:ring-blue-500"
+            className="w-4 h-4 text-blue-600 border-zinc-300 dark:border-white/15 rounded focus:ring-blue-500"
           />
           <span className="ml-2 text-sm font-medium text-zinc-700 dark:text-zinc-300">
             Enable Home View
@@ -316,7 +316,7 @@ export const HomeViewSettings: React.FC<HomeViewSettingsProps> = ({
                 type="checkbox"
                 checked={showStartChat}
                 onChange={(e) => handleShowStartChatChange(e.target.checked)}
-                className="w-4 h-4 text-blue-600 border-zinc-300 rounded focus:ring-blue-500"
+                className="w-4 h-4 text-blue-600 border-zinc-300 dark:border-white/15 rounded focus:ring-blue-500"
               />
               <span className="ml-2 text-sm font-medium text-zinc-700 dark:text-zinc-300">
                 Show "Start Chat" Button

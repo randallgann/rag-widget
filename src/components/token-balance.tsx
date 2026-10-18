@@ -46,8 +46,8 @@ export function TokenBalance({
     return (
       <div className={clsx('animate-pulse', className)}>
         <div className="flex items-center space-x-2">
-          <div className="h-6 bg-gray-200 rounded w-20"></div>
-          <div className="h-4 bg-gray-200 rounded w-16"></div>
+          <div className="h-6 bg-gray-200 dark:bg-muted rounded w-20"></div>
+          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-16"></div>
         </div>
       </div>
     );
@@ -163,7 +163,7 @@ export function TokenBalanceCompact({
   if (loading) {
     return (
       <div className={clsx('animate-pulse', className)}>
-        <div className="h-5 bg-gray-200 rounded w-16"></div>
+        <div className="h-5 bg-gray-200 dark:bg-muted rounded w-16"></div>
       </div>
     );
   }
