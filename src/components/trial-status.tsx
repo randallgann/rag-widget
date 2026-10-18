@@ -35,10 +35,10 @@ export function TrialStatus({
   if (loading) {
     return (
       <div className={clsx('animate-pulse', className)}>
-        <div className="p-4 border border-gray-200 rounded-lg">
-          <div className="h-6 bg-gray-200 rounded w-32 mb-2"></div>
-          <div className="h-4 bg-gray-200 rounded w-48 mb-2"></div>
-          <div className="h-4 bg-gray-200 rounded w-40"></div>
+        <div className="p-4 border border-gray-200 dark:border-border rounded-lg">
+          <div className="h-6 bg-gray-200 dark:bg-muted rounded w-32 mb-2"></div>
+          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-48 mb-2"></div>
+          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-40"></div>
         </div>
       </div>
     );
@@ -46,7 +46,7 @@ export function TrialStatus({
 
   if (error) {
     return (
-      <div className={clsx('p-4 bg-red-50 border border-red-200 rounded-lg text-red-700', className)}>
+      <div className={clsx('p-4 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 rounded-lg text-red-700 dark:text-red-400', className)}>
         <p>{error}</p>
       </div>
     );
@@ -151,13 +151,13 @@ export function TrialStatus({
     
     switch (config.color) {
       case 'red':
-        return clsx(baseClasses, 'bg-red-50 border-red-200 text-red-700', urgencyClasses);
+        return clsx(baseClasses, 'bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-400', urgencyClasses);
       case 'amber':
-        return clsx(baseClasses, 'bg-amber-50 border-amber-200 text-amber-700', urgencyClasses);
+        return clsx(baseClasses, 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-400', urgencyClasses);
       case 'blue':
-        return clsx(baseClasses, 'bg-blue-50 border-blue-200 text-blue-700', urgencyClasses);
+        return clsx(baseClasses, 'bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-400', urgencyClasses);
       default:
-        return clsx(baseClasses, 'bg-gray-50 border-gray-200 text-gray-700', urgencyClasses);
+        return clsx(baseClasses, 'bg-gray-50 dark:bg-secondary border-gray-200 dark:border-border text-gray-700 dark:text-secondary-foreground', urgencyClasses);
     }
   };
 
@@ -255,7 +255,7 @@ export function TrialNotification({
   return (
     <div className={clsx(
       'flex items-center justify-between p-3 text-sm',
-      'bg-amber-50 border border-amber-200 text-amber-800 rounded-lg',
+      'bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-lg',
       'dark:bg-amber-900/20 dark:border-amber-800 dark:text-amber-200',
       className
     )}>

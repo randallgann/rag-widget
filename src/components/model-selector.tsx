@@ -18,11 +18,11 @@ import {
 
 // Provider configuration for display
 const providerConfig: Record<string, { name: string; color: string; bgColor: string; borderColor: string }> = {
-  'openai': { name: 'OpenAI', color: 'text-green-700', bgColor: 'bg-green-50', borderColor: 'border-green-200' },
-  'google': { name: 'Google AI', color: 'text-blue-700', bgColor: 'bg-blue-50', borderColor: 'border-blue-200' },
-  'anthropic': { name: 'Anthropic', color: 'text-orange-700', bgColor: 'bg-orange-50', borderColor: 'border-orange-200' },
-  'xai': { name: 'xAI', color: 'text-purple-700', bgColor: 'bg-purple-50', borderColor: 'border-purple-200' },
-  'azureopenai': { name: 'Azure OpenAI', color: 'text-sky-700', bgColor: 'bg-sky-50', borderColor: 'border-sky-200' }
+  'openai': { name: 'OpenAI', color: 'text-green-700 dark:text-green-400', bgColor: 'bg-green-50 dark:bg-green-500/10', borderColor: 'border-green-200 dark:border-green-500/30' },
+  'google': { name: 'Google AI', color: 'text-blue-700 dark:text-blue-400', bgColor: 'bg-blue-50 dark:bg-blue-500/10', borderColor: 'border-blue-200 dark:border-blue-500/30' },
+  'anthropic': { name: 'Anthropic', color: 'text-orange-700 dark:text-orange-400', bgColor: 'bg-orange-50 dark:bg-orange-500/10', borderColor: 'border-orange-200 dark:border-orange-500/30' },
+  'xai': { name: 'xAI', color: 'text-purple-700 dark:text-purple-400', bgColor: 'bg-purple-50 dark:bg-purple-500/10', borderColor: 'border-purple-200 dark:border-purple-500/30' },
+  'azureopenai': { name: 'Azure OpenAI', color: 'text-sky-700 dark:text-sky-400', bgColor: 'bg-sky-50 dark:bg-sky-500/10', borderColor: 'border-sky-200 dark:border-sky-500/30' }
 };
 
 interface ModelSelectorProps {
@@ -318,7 +318,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
         </Text>
 
         {orderedProviders.map((provider) => {
-          const config = providerConfig[provider] || { name: provider, color: 'text-zinc-700', bgColor: 'bg-zinc-50', borderColor: 'border-zinc-200' };
+          const config = providerConfig[provider] || { name: provider, color: 'text-zinc-700 dark:text-secondary-foreground', bgColor: 'bg-zinc-50 dark:bg-secondary', borderColor: 'border-zinc-200 dark:border-border' };
           const models = modelsByProvider[provider];
           const isExpanded = state.expandedProviders.has(provider);
           const hasSelectedModel = models.some(m => m.id === state.selectedModelId);

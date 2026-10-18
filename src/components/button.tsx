@@ -39,6 +39,8 @@ const styles = {
     'dark:after:-inset-px dark:after:rounded-lg',
     // Disabled
     'data-disabled:before:shadow-none data-disabled:after:shadow-none',
+    // llmexpert.io: flat buttons on the dark theme (no inner highlight), as on the landing page
+    'dark:after:shadow-none',
   ],
   outline: [
     // Base

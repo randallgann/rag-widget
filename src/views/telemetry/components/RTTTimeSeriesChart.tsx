@@ -18,7 +18,7 @@ interface RTTTimeSeriesChartProps {
 export const RTTTimeSeriesChart: React.FC<RTTTimeSeriesChartProps> = ({ data }) => {
   if (!data || data.length === 0) {
     return (
-      <div className="h-64 flex items-center justify-center text-gray-500">
+      <div className="h-64 flex items-center justify-center text-gray-500 dark:text-muted-foreground">
         No time series data available
       </div>
     );
@@ -48,36 +48,36 @@ export const RTTTimeSeriesChart: React.FC<RTTTimeSeriesChartProps> = ({ data }) 
     <div className="h-80">
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#374151" opacity={0.3} />
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.3} />
           <XAxis
             dataKey="timestamp"
             tick={{ fontSize: 11 }}
-            stroke="#9CA3AF"
+            stroke="var(--muted-foreground)"
             interval="preserveStartEnd"
           />
           <YAxis
             tickFormatter={formatMs}
             tick={{ fontSize: 11 }}
-            stroke="#9CA3AF"
+            stroke="var(--muted-foreground)"
             label={{
               value: 'Response Time',
               angle: -90,
               position: 'insideLeft',
-              style: { textAnchor: 'middle', fontSize: 12, fill: '#9CA3AF' }
+              style: { textAnchor: 'middle', fontSize: 12, fill: 'var(--muted-foreground)' }
             }}
           />
           <Tooltip
             contentStyle={{
-              backgroundColor: '#1F2937',
-              border: '1px solid #374151',
+              backgroundColor: 'var(--popover)',
+              border: '1px solid var(--border)',
               borderRadius: '0.5rem',
-              color: '#F3F4F6'
+              color: 'var(--foreground)'
             }}
             formatter={(value, name) => [
               formatMs(typeof value === 'number' ? value : 0),
               name === 'avgRttMs' ? 'Avg RTT' : 'Avg TTFT'
             ]}
-            labelStyle={{ color: '#9CA3AF' }}
+            labelStyle={{ color: 'var(--muted-foreground)' }}
           />
           <Legend
             wrapperStyle={{ paddingTop: '1rem' }}
@@ -90,7 +90,7 @@ export const RTTTimeSeriesChart: React.FC<RTTTimeSeriesChartProps> = ({ data }) 
           <Line
             type="monotone"
             dataKey="avgRttMs"
-            stroke="#3B82F6"
+            stroke="var(--primary)"
             strokeWidth={2}
             dot={false}
             activeDot={{ r: 4 }}

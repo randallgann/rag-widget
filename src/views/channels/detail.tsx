@@ -1139,13 +1139,13 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
       {refreshMessage && (
         <div className={`mb-4 p-4 rounded-lg flex items-center justify-between ${
           refreshMessage.includes('Added') || refreshMessage.includes('up to date')
-            ? 'bg-green-50 border border-green-200'
-            : 'bg-red-50 border border-red-200'
+            ? 'bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30'
+            : 'bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30'
         }`}>
           <Text className={
             refreshMessage.includes('Added') || refreshMessage.includes('up to date')
-              ? 'text-green-800'
-              : 'text-red-800'
+              ? 'text-green-800 dark:text-green-400'
+              : 'text-red-800 dark:text-red-400'
           }>
             {refreshMessage}
           </Text>

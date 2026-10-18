@@ -146,14 +146,14 @@ export function TransactionHistory({
     return (
       <div className={clsx('space-y-4', className)}>
         <div className="animate-pulse">
-          <div className="h-6 bg-gray-200 rounded w-48 mb-4"></div>
+          <div className="h-6 bg-gray-200 dark:bg-muted rounded w-48 mb-4"></div>
           <div className="space-y-3">
             {[1, 2, 3, 4, 5].map((i) => (
               <div key={i} className="flex space-x-4">
-                <div className="h-4 bg-gray-200 rounded w-20"></div>
-                <div className="h-4 bg-gray-200 rounded w-32"></div>
-                <div className="h-4 bg-gray-200 rounded w-24"></div>
-                <div className="h-4 bg-gray-200 rounded flex-1"></div>
+                <div className="h-4 bg-gray-200 dark:bg-muted rounded w-20"></div>
+                <div className="h-4 bg-gray-200 dark:bg-muted rounded w-32"></div>
+                <div className="h-4 bg-gray-200 dark:bg-muted rounded w-24"></div>
+                <div className="h-4 bg-gray-200 dark:bg-muted rounded flex-1"></div>
               </div>
             ))}
           </div>
