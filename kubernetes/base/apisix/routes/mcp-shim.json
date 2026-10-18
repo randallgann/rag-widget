@@ -1,11 +1,16 @@
 {
   "name": "mcp-shim",
-  "desc": "/mcp MCP shim (M4/B6): routing + request-id + coarse per-IP backstop only. No forward-auth or per-key rate-limit/spend here — the shim re-calls /v1 through this gateway where those run once. Managed by apply-config.sh.",
+  "desc": "/mcp keyless catch-all (T4 R4): no bearer, incl. preflights and x402 callers; 60/min per client address (real-ip). No forward-auth or spend here: the shim re-calls /v1 through this gateway. Managed by apply-config.sh.",
   "uris": ["/mcp", "/mcp/*"],
   "methods": ["GET", "POST", "DELETE", "OPTIONS"],
   "plugins": {
+    "real-ip": {
+      "source": "http_x_forwarded_for",
+      "trusted_addresses": ["__INGRESS_CIDR__"],
+      "recursive": true
+    },
     "limit-count": {
-      "count": 1200,
+      "count": 60,
       "time_window": 60,
       "key_type": "var",
       "key": "remote_addr",

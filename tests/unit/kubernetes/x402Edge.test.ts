@@ -8,6 +8,7 @@ import { execFileSync, spawnSync } from 'child_process';
 /**
  * T3-P4: the x402 edge as declared in git (no cluster): the APISIX route files, apply-config.sh
  * (--dry-run), the kustomize overlay and both ingress files. Nothing is applied anywhere.
+ * T4-P3 adds the keyed/keyless /mcp split (R4, R8).
  */
 
 const ROOT = path.resolve(__dirname, '../../..');
@@ -17,13 +18,50 @@ const pay = load('v1-x402-pay.json');
 const read = load('v1-x402-read.json');
 const wellKnown = load('well-known.json');
 const keyed = load('v1-api.json');
+const mcpKeyless = load('mcp-shim.json');
+const mcpKeyed = load('mcp-shim-keyed.json');
 const EIGHT = ['X-LLM-Key-Id', 'X-LLM-Public-Key-Id', 'X-LLM-Owner', 'X-LLM-Scopes', 'X-LLM-Channels', 'X-LLM-Rate-Limit', 'X-LLM-Budget', 'X-RateLimit-Remaining'];
 
 describe('route files', () => {
-  it('the keyed v1-api and mcp-shim routes are byte-for-byte unchanged from the P3 head', () => {
+  it('the keyed v1-api route is byte-for-byte unchanged from the P3 head', () => {
     const sha = (f: string) => crypto.createHash('sha256').update(fs.readFileSync(path.join(ROUTES, f))).digest('hex');
     expect(sha('v1-api.json')).toBe('0f73e71e5f7a63c68b3ee105c4cf46e9a74c7018dc741b79c7c927d1bf25bafe');
-    expect(sha('mcp-shim.json')).toBe('dc6131a0647edfef2a0d5b0470d90550ff3e9ba728a079c521bab64a9e525bcf');
+  });
+
+  // T4-P3 (R4): /mcp splits into a keyed route (a bearer, priority 10) and the keyless catch-all,
+  // both per client address after real-ip.
+  it.each([['keyless', mcpKeyless, 60], ['keyed', mcpKeyed, 1200]])('/mcp %s: real-ip from the ingress CIDR, %i/min per address, JSON-RPC 429, shim upstream, no auth', (_l, route, perMinute) => {
+    expect(route.uris).toEqual(['/mcp', '/mcp/*']);
+    expect(route.plugins['real-ip']).toEqual({ source: 'http_x_forwarded_for', trusted_addresses: ['__INGRESS_CIDR__'], recursive: true });
+    expect(route.plugins['limit-count']).toMatchObject({ count: perMinute, key_type: 'var', key: 'remote_addr', time_window: 60, rejected_code: 429, policy: 'redis', allow_degradation: true });
+    expect(JSON.parse(route.plugins['limit-count'].rejected_msg)).toMatchObject({ jsonrpc: '2.0', error: { code: -32000 }, id: null });
+    expect(route.plugins['forward-auth']).toBeUndefined();
+    expect(route.plugins['proxy-rewrite']).toBeUndefined();
+    expect(route.upstream.nodes).toEqual({ 'mcp-shim-svc:8090': 1 });
+    expect(route.desc.length).toBeLessThanOrEqual(256);
+  });
+
+  it('/mcp keyless is the catch-all (no vars, default priority); keyed takes a bearer at priority 10', () => {
+    expect(mcpKeyless.name).toBe('mcp-shim');
+    expect(mcpKeyless.vars).toBeUndefined();
+    expect(mcpKeyless.priority).toBeUndefined();
+    expect(mcpKeyed.name).toBe('mcp-shim-keyed');
+    expect(mcpKeyed.priority).toBe(10);
+    expect(mcpKeyed.vars).toEqual([['http_authorization', '~*', '^bearer\\s+\\S']]);
+  });
+
+  it('/mcp keyed and keyless differ only in name, desc, priority, vars and the per-minute count', () => {
+    const strip = (r: Record<string, unknown>) => {
+      const { name: _n, desc: _d, priority: _p, vars: _v, plugins, ...rest } = r as { plugins: Record<string, Record<string, unknown>> } & Record<string, unknown>;
+      return { ...rest, plugins: { ...plugins, 'limit-count': { ...plugins['limit-count'], count: 0 } } };
+    };
+    expect(strip(mcpKeyed)).toEqual(strip(mcpKeyless));
+  });
+
+  it('/mcp: the keyed bearer regex (~* is case-insensitive) admits a bearer with a value, nothing else', () => {
+    const re = new RegExp(mcpKeyed.vars[0][2], 'i');
+    for (const h of ['Bearer llm_live_k_s', 'bearer ct_abc', 'BEARER  x']) expect(re.test(h)).toBe(true);
+    for (const h of ['', 'Bearer', 'Bearer ', 'Basic dXNlcjpwYXNz', 'Token abc', 'xBearer abc']) expect(re.test(h)).toBe(false);
   });
 
   it.each([['pay', pay], ['read', read]])('%s: priority over the keyed route, only without X-API-Key, NO forward-auth', (_l, route) => {
@@ -99,7 +137,10 @@ describe('route files', () => {
     const count = (s: string, needle: string) => s.split(needle).length - 1;
     expect([count(text('v1-x402-pay.json'), '__GATEWAY_SECRET__'), count(text('v1-x402-read.json'), '__GATEWAY_SECRET__'), count(text('well-known.json'), '__GATEWAY_SECRET__')]).toEqual([1, 1, 0]);
     expect([count(text('v1-x402-pay.json'), '__INGRESS_CIDR__'), count(text('v1-x402-read.json'), '__INGRESS_CIDR__'), count(text('well-known.json'), '__INGRESS_CIDR__')]).toEqual([1, 1, 1]);
-    expect(count(text('v1-api.json'), '__INGRESS_CIDR__') + count(text('mcp-shim.json'), '__INGRESS_CIDR__')).toBe(0);
+    expect(count(text('v1-api.json'), '__INGRESS_CIDR__')).toBe(0);
+    // the /mcp routes resolve the client (one CIDR each) and never inject the gateway secret
+    expect([count(text('mcp-shim.json'), '__INGRESS_CIDR__'), count(text('mcp-shim-keyed.json'), '__INGRESS_CIDR__')]).toEqual([1, 1]);
+    expect([count(text('mcp-shim.json'), '__GATEWAY_SECRET__'), count(text('mcp-shim-keyed.json'), '__GATEWAY_SECRET__')]).toEqual([0, 0]);
   });
 });
 
@@ -111,16 +152,16 @@ describe('apply-config.sh', () => {
     return { out, ...r };
   };
 
-  it('applies exactly five routes', () => {
+  it('applies exactly six routes', () => {
     const lines = fs.readFileSync(script, 'utf8').split('\n').filter(l => /^apply "/.test(l));
-    expect(lines.map(l => l.split('"')[1])).toEqual(['routes/v1-api', 'routes/mcp-shim', 'routes/v1-x402-pay', 'routes/v1-x402-read', 'routes/well-known-x402']);
+    expect(lines.map(l => l.split('"')[1])).toEqual(['routes/v1-api', 'routes/mcp-shim', 'routes/mcp-shim-keyed', 'routes/v1-x402-pay', 'routes/v1-x402-read', 'routes/well-known-x402']);
   });
 
-  it('--dry-run renders valid JSON for all five, both placeholders substituted, no admin API needed', () => {
+  it('--dry-run renders valid JSON for all six, both placeholders substituted, no admin API needed', () => {
     const r = run({ V1_GATEWAY_SHARED_SECRET: 'test-secret_1', APISIX_TRUSTED_INGRESS_CIDR: '10.42.0.0/24' });
     expect(r.status).toBe(0);
     const files = fs.readdirSync(r.out).sort();
-    expect(files).toEqual(['mcp-shim.json', 'v1-api.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known-x402.json']);
+    expect(files).toEqual(['mcp-shim-keyed.json', 'mcp-shim.json', 'v1-api.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known-x402.json']);
     for (const f of files) {
       const text = fs.readFileSync(path.join(r.out, f), 'utf8');
       expect(text).not.toMatch(/__[A-Z_]+__/);
@@ -129,6 +170,9 @@ describe('apply-config.sh', () => {
     const payOut = JSON.parse(fs.readFileSync(path.join(r.out, 'v1-x402-pay.json'), 'utf8'));
     expect(payOut.plugins['real-ip'].trusted_addresses).toEqual(['10.42.0.0/24']);
     expect(payOut.plugins['proxy-rewrite'].headers.set['X-Gateway-Secret']).toBe('test-secret_1');
+    for (const f of ['mcp-shim.json', 'mcp-shim-keyed.json']) {
+      expect(JSON.parse(fs.readFileSync(path.join(r.out, f), 'utf8')).plugins['real-ip'].trusted_addresses).toEqual(['10.42.0.0/24']);
+    }
     fs.rmSync(r.out, { recursive: true, force: true });
   });
 
@@ -175,9 +219,9 @@ describe('ingress (both files) and the overlay', () => {
     expect(block).toMatch(/\n {2}http_server_configuration_snippet: \|\n {4}proxy_buffer_size 16k;\n {4}proxy_buffers 4 16k;\n {4}proxy_busy_buffers_size 32k;\n {2}http:\n/);
   });
 
-  it('the base configMapGenerator ships all five route files', () => {
+  it('the base configMapGenerator ships all six route files', () => {
     const text = fs.readFileSync(path.join(ROOT, 'kubernetes/base/kustomization.yaml'), 'utf8');
-    for (const f of ['v1-api.json', 'mcp-shim.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) {
+    for (const f of ['v1-api.json', 'mcp-shim.json', 'mcp-shim-keyed.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) {
       expect(text).toContain(`apisix/routes/${f}`);
     }
   });
@@ -207,7 +251,7 @@ describe('ingress (both files) and the overlay', () => {
     expect(cm).toMatch(/X402_PAY_TO: "?0xE83376A42D248166Df738112D922fb4f9a656B30"?/);
     expect(cm).toMatch(/X402_NETWORK: eip155:8453\n/); // production is Base mainnet (lead, 1f6bf39)
     const routes = docs.find(d => /kind: ConfigMap/.test(d) && /name: apisix-config/.test(d))!;
-    for (const f of ['v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
+    for (const f of ['mcp-shim.json', 'mcp-shim-keyed.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
     expect(docs.find(d => /kind: Ingress/.test(d) && /\n {2}name: rag-widget-ingress\n/.test(d))).toMatch(/nginx\.ingress\.kubernetes\.io\/proxy-buffer-size: "?16k"?\n/);
     expect(routes).toMatch(/proxy_buffer_size 16k;\s+proxy_buffers 4 16k;\s+proxy_busy_buffers_size 32k;/);
     // no secret value anywhere in the render for the CDP key

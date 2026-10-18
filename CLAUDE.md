@@ -235,10 +235,15 @@ compose: `http://apisix:9080/v1`), so key-auth/scope/rate-limit/spend/channel
 authz run once on that hop. The shim never inspects the key. `/v1` problem+json
 (401/402/403/404/429/501) surfaces as MCP tool errors with status/detail intact.
 
-**Routing:** NGINX ingress `/mcp` → APISIX (`routes/mcp-shim.json`: routing +
-`request-id` + a coarse per-IP `limit-count` backstop, **no** forward-auth and
-**no** per-key rate-limit/spend — that would double-count the downstream `/v1`
-call) → `mcp-shim-svc:8090`. NetworkPolicy: the shim is reachable only from the
+**Routing:** NGINX ingress `/mcp` → APISIX → `mcp-shim-svc:8090`, on two routes
+(T4-P3, R4), both with `real-ip` from `APISIX_TRUSTED_INGRESS_CIDR` so the limit keys
+on the client address: `routes/mcp-shim-keyed.json` (priority 10, an
+`Authorization: Bearer …` — an API key or a `ct_` token — 1200/min per client as a
+backstop) and `routes/mcp-shim.json` (same route id as before, the keyless catch-all
+for everything else: x402 callers, `initialize`/`tools/list` without a key,
+preflights; 60/min per client). Both answer 429 with a JSON-RPC error body. Neither
+has forward-auth or per-key rate-limit/spend: that would double-count the downstream
+`/v1` call. NetworkPolicy: the shim is reachable only from the
 gateway, and the gateway accepts the shim's `/v1` callback; api-service ingress
 is unchanged (the shim never hits the app directly).
 
@@ -333,7 +338,7 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   priority 10, apply only without `X-API-Key`, have no forward-auth, use real-ip from
   `APISIX_TRUSTED_INGRESS_CIDR`, and set `X-LLM-Auth-Mode: x402` plus the gateway secret.
   `well-known.json` serves `GET /.well-known/x402` (both ingress files route it to the gateway).
-  `apply-config.sh` applies five routes; `--dry-run <dir>` renders them without the admin API.
+  `apply-config.sh` applies six routes (with the two `/mcp` routes); `--dry-run <dir>` renders them without the admin API.
   Keyed traffic still takes `v1-api.json`, unchanged.
 - **R14 (keyless transcribe):** at most one expandable source (channel, handle or playlist, in
   ANY of url/urls/channel_url/channel_urls, classified by ingest's own `sourceList` +

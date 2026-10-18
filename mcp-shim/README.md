@@ -125,10 +125,11 @@ npm run dev        # ts-node src/index.ts
 
 ## Routing & deployment
 
-Matches the M3 topology: NGINX ingress `/mcp` → APISIX (`mcp-shim` route:
-routing + `request-id` correlation + coarse `limit-count`, **no** per-key
-rate-limit/spend — that runs on the downstream `/v1` call) → `mcp-shim-svc:8090`;
-the shim calls `/v1` back through `apisix-gateway-svc:9080`.
+Matches the M3 topology: NGINX ingress `/mcp` → APISIX → `mcp-shim-svc:8090`;
+the shim calls `/v1` back through `apisix-gateway-svc:9080`. Two `/mcp` routes,
+both per client address (`real-ip`): `mcp-shim-keyed` (any bearer, 1200/min) and
+the keyless catch-all `mcp-shim` (60/min); routing + `request-id` + `limit-count`
+only, **no** per-key rate-limit/spend — that runs on the downstream `/v1` call.
 
 - **k8s**: `kubernetes/base/mcp-shim.yml` (Deployment + Service + HPA),
   `kubernetes/base/apisix/routes/mcp-shim.json`, NetworkPolicy in

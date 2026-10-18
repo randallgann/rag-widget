@@ -10,8 +10,8 @@
 #   APISIX_ADMIN_KEY          admin API key (from the apisix-secret Secret)
 #   V1_GATEWAY_SHARED_SECRET  substituted for __GATEWAY_SECRET__ in the route
 #                             JSON (hex/alphanumeric only — no / & \ chars)
-#   APISIX_TRUSTED_INGRESS_CIDR  substituted for __INGRESS_CIDR__ (the x402
-#                             routes' real-ip trusted_addresses, T3 R3): ONE
+#   APISIX_TRUSTED_INGRESS_CIDR  substituted for __INGRESS_CIDR__ (the x402 and
+#                             /mcp routes' real-ip trusted_addresses, T3 R3): ONE
 #                             IPv4/IPv6 address or CIDR, e.g. 10.42.0.0/24
 #
 # --dry-run <dir>: render every route with the substitutions into <dir> and
@@ -102,6 +102,8 @@ apply() {
 
 apply "routes/v1-api" "$(route_file v1-api.json)"
 apply "routes/mcp-shim" "$(route_file mcp-shim.json)"
+# /mcp keyed (T4 R4): a bearer selects it at priority 10; mcp-shim is the keyless catch-all
+apply "routes/mcp-shim-keyed" "$(route_file mcp-shim-keyed.json)"
 # x402 rail (T3, R15): keyless pay and token-read routes, and discovery
 apply "routes/v1-x402-pay" "$(route_file v1-x402-pay.json)"
 apply "routes/v1-x402-read" "$(route_file v1-x402-read.json)"
