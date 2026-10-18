@@ -1,6 +1,6 @@
 {
   "name": "llmexpert-mcp-shim",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Thin, stateless MCP shim that maps a small set of MCP tools 1:1 onto the /v1 API, forwarding the caller's key through the gateway (M4, blocker B6).",
   "main": "dist/index.js",
   "engines": {
@@ -34,6 +34,8 @@
     "@types/supertest": "^6.0.2",
     "@typescript-eslint/eslint-plugin": "^8.19.1",
     "@typescript-eslint/parser": "^8.19.1",
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "eslint": "^8.57.1",
     "jest": "^29.7.0",
     "supertest": "^7.0.0",

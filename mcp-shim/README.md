@@ -137,6 +137,53 @@ only, **no** per-key rate-limit/spend — that runs on the downstream `/v1` call
 - **compose**: the `mcp-shim` service in `docker-compose.yml`; the `edge`
   stand-in already routes `/mcp` → APISIX.
 
+## Listing (owner-executed; the rig publishes nothing)
+
+`registry/server.json` is the [MCP Registry](https://github.com/modelcontextprotocol/registry)
+entry for the public `/mcp` endpoint: one `streamable-http` remote at
+`https://llmexpert.io/mcp` with an optional, secret `Authorization` header (no value). Its
+`version` equals the shim's `SERVER_VERSION` (a test holds them equal). It is validated offline
+against `registry/server.schema.json`, vendored verbatim from
+`https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json` on 2026-10-18,
+sha256 `3fba09590c99f61735d234822279f4223fab9e300c0a81e81c91ab62a4114de0`.
+
+The name `io.llmexpert/transcription` is **tentative**: it needs DNS proof for `llmexpert.io`. The
+fallback, if a DNS record is not wanted, is a GitHub-namespaced name
+(`io.github.<owner>/llmexpert-transcription`), renamed in `server.json` before publishing. Name,
+DNS and whether to list at all are the owner's decisions, after the shim with paid MCP and the
+edge routes is live and the Inspector check against `https://llmexpert.io/mcp` passes.
+
+> §3g erratum: the official publisher is the GitHub-released `mcp-publisher` binary, not the npm
+> package of that name.
+>
+> (npm `mcp-publisher` is unrelated; use the modelcontextprotocol/registry release binary)
+
+Steps, run by the owner:
+
+1. Install the official `mcp-publisher` from the
+   [modelcontextprotocol/registry releases](https://github.com/modelcontextprotocol/registry/releases)
+   (or Homebrew `mcp-publisher`). Never `npx mcp-publisher` or the npm package of that name.
+2. `cd mcp-shim/registry`
+3. Log in, one of:
+   - `mcp-publisher login dns --domain llmexpert.io`: it prints the apex TXT record
+     (`v=MCPv1; k=ed25519; p=…`) to add at the registrar. The private key it generates stays with
+     the owner and never enters the repo.
+   - `mcp-publisher login github` (device flow) for the `io.github.<owner>/…` fallback; rename
+     `name` in `server.json` to match first.
+4. `mcp-publisher publish`
+
+Registry limits to know: one remote URL per server name; the remote must be publicly reachable
+(it is, through `/mcp`); the registry does not verify control of the remote URL; and the schema
+has **no** paid / x402 / pricing field, so the description carries that fact.
+
+**x402 Bazaar.** The HTTP resources (`/v1/transcribe`, `/v1/collections/{id}/query`) are
+catalogued automatically by the CDP facilitator after a settled mainnet payment whose
+`PaymentRequired` carries `extensions.bazaar` (T3); nothing to register, and it can be checked
+read-only with the CDP discovery listing (`GET …/x402/discovery/resources`, cited in
+`T3_BASELINE.md` §2). A distinct MCP-type Bazaar entry for the shim's tools is **not** part of T4
+(R9): the facilitator's attribution for a settle that arrives through `/v1` is unconfirmed, and
+if it is wanted later it is a `/v1` ruling.
+
 ## Promote-to-full-server trigger
 
 If MCP resources / prompts / sampling / subscriptions, stateful sessions / SSE,

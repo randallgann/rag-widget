@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.llmexpert/transcription",
+  "title": "LLMExpert transcription",
+  "description": "YouTube transcription and collection Q&A over MCP; pay with an API key or x402 USDC.",
+  "version": "0.2.0",
+  "websiteUrl": "https://llmexpert.io",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://llmexpert.io/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <llmexpert /v1 API key> or a ct_ collection token. Optional: transcribe and query_collection accept x402 USDC payments without a key.",
+          "isRequired": false,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
