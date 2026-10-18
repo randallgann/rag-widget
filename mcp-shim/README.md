@@ -163,17 +163,34 @@ Steps, run by the owner:
 1. Install the official `mcp-publisher` from the
    [modelcontextprotocol/registry releases](https://github.com/modelcontextprotocol/registry/releases)
    (or Homebrew `mcp-publisher`). Never `npx mcp-publisher` or the npm package of that name.
-2. `cd mcp-shim/registry`
-3. Log in, one of:
-   - `mcp-publisher login dns --domain llmexpert.io`: it prints the apex TXT record
-     (`v=MCPv1; k=ed25519; p=…`) to add at the registrar. The private key it generates stays with
-     the owner and never enters the repo.
-   - `mcp-publisher login github` (device flow) for the `io.github.<owner>/…` fallback; rename
-     `name` in `server.json` to match first.
-4. `mcp-publisher publish`
+2. `cd mcp-shim/registry` for the publish step (keys are made elsewhere; see step 3).
+3. Prove the namespace and log in, one of:
+   - **DNS (`io.llmexpert/…`).** `mcp-publisher` does not create the key: `login dns` signs
+     with a key the owner already has. Follow the official
+     [DNS authentication](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/authentication.mdx#dns-authentication)
+     flow, in this order:
+     1. Create the key pair (Ed25519 with OpenSSL 3, which macOS's LibreSSL lacks, or ECDSA P-384;
+        or a Google KMS / Azure Key Vault key as that page describes), **outside this repository**.
+        The guide writes `key.pem` into the current directory, so do not run it in `mcp-shim/`.
+        The private key never enters the repo, a packet or a log.
+     2. Derive the public TXT value from it and publish
+        `llmexpert.io. IN TXT "v=MCPv1; k=ed25519; p=<public key>"` on the **apex**, not under a
+        selector such as `_mcp-auth`. Wait for it to propagate; on a key rotation, remove the old
+        record.
+     3. Then log in with that key or signer:
+        `mcp-publisher login dns --domain llmexpert.io --private-key <hex private key>` (add
+        `--algorithm ecdsap384` for P-384), reading the key into a shell variable from the key
+        file as the official example does (never typed or pasted), or the `google-kms` /
+        `azure-key-vault` signer form, which keeps the key in the vault.
+   - **GitHub (fallback).** `mcp-publisher login github` (device flow) for the
+     `io.github.<owner>/…` name; rename `name` in `server.json` to match first.
+4. `mcp-publisher publish` (from `mcp-shim/registry`).
 
-Registry limits to know: one remote URL per server name; the remote must be publicly reachable
-(it is, through `/mcp`); the registry does not verify control of the remote URL; and the schema
+Registry limits to know ([remote servers](https://github.com/modelcontextprotocol/registry/blob/main/docs/modelcontextprotocol-io/remote-servers.mdx)):
+each remote URL can be used by only one server name (publishing fails if another server already
+uses `https://llmexpert.io/mcp`), while one server may list several remotes at different URLs;
+this entry lists the one `/mcp` remote. The remote must be publicly accessible (it is, through
+`/mcp`). The registry verifies the namespace in `name`, not control of the remote URL. The schema
 has **no** paid / x402 / pricing field, so the description carries that fact.
 
 **x402 Bazaar.** The HTTP resources (`/v1/transcribe`, `/v1/collections/{id}/query`) are
