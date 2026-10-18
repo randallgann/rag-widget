@@ -661,7 +661,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     id="showPoweredBy"
                     checked={formShowPoweredBy}
                     onChange={(e) => setFormShowPoweredBy(e.target.checked)}
-                    className="rounded border-gray-300"
+                    className="rounded border-gray-300 dark:border-white/15"
                   />
                   <label htmlFor="showPoweredBy" className="text-sm text-gray-700 dark:text-zinc-300">
                     Show "Powered by RAG Widget" footer
@@ -758,7 +758,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     id="editShowPoweredBy"
                     checked={formShowPoweredBy}
                     onChange={(e) => setFormShowPoweredBy(e.target.checked)}
-                    className="rounded border-gray-300"
+                    className="rounded border-gray-300 dark:border-white/15"
                   />
                   <label htmlFor="editShowPoweredBy" className="text-sm text-gray-700 dark:text-zinc-300">
                     Show "Powered by RAG Widget" footer
@@ -834,7 +834,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                         )}
                       </button>
                     </div>
-                    <pre className="p-4 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                    <pre className="p-4 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                       {embedCode.embedCode.scriptTag}
                     </pre>
                   </div>
@@ -863,7 +863,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                         )}
                       </button>
                     </div>
-                    <pre className="p-4 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                    <pre className="p-4 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                       {embedCode.embedCode.npmInstall}
                     </pre>
                   </div>
@@ -888,7 +888,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                         )}
                       </button>
                     </div>
-                    <pre className="p-4 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                    <pre className="p-4 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                       {embedCode.embedCode.react}
                     </pre>
                   </div>

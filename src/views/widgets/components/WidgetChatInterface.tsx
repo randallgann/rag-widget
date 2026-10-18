@@ -876,14 +876,14 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
                             : <code className="block p-2 rounded bg-gray-100 dark:bg-gray-800 overflow-x-auto text-sm">{children}</code>;
                         },
                         pre: ({children}) => <pre className="mb-2 overflow-x-auto">{children}</pre>,
-                        blockquote: ({children}) => <blockquote className="border-l-4 border-gray-300 pl-4 italic mb-2">{children}</blockquote>,
+                        blockquote: ({children}) => <blockquote className="border-l-4 border-gray-300 dark:border-border pl-4 italic mb-2">{children}</blockquote>,
                         h1: ({children}) => <h1 className="text-xl font-bold mb-2">{children}</h1>,
                         h2: ({children}) => <h2 className="text-lg font-bold mb-2">{children}</h2>,
                         h3: ({children}) => <h3 className="text-base font-bold mb-2">{children}</h3>,
                         a: ({href, children}) => <a href={href} className="text-blue-400 hover:underline" target="_blank" rel="noopener noreferrer">{children}</a>,
-                        table: ({children}) => <table className="border-collapse border border-gray-300 mb-2">{children}</table>,
-                        th: ({children}) => <th className="border border-gray-300 px-2 py-1 bg-gray-100 dark:bg-gray-800">{children}</th>,
-                        td: ({children}) => <td className="border border-gray-300 px-2 py-1">{children}</td>,
+                        table: ({children}) => <table className="border-collapse border border-gray-300 dark:border-border mb-2">{children}</table>,
+                        th: ({children}) => <th className="border border-gray-300 dark:border-border px-2 py-1 bg-gray-100 dark:bg-gray-800">{children}</th>,
+                        td: ({children}) => <td className="border border-gray-300 dark:border-border px-2 py-1">{children}</td>,
                       }}
                     >
                       {message.content}

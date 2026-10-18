@@ -309,18 +309,18 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           <div className="flex items-center justify-center py-12">
             <div className="text-center">
               <div className="animate-spin rounded-full h-12 w-12 border-b-2 border-indigo-600 mx-auto"></div>
-              <p className="mt-4 text-gray-600">Loading billing information...</p>
+              <p className="mt-4 text-gray-600 dark:text-muted-foreground">Loading billing information...</p>
             </div>
           </div>
         ) : error ? (
-          <div className="p-4 bg-red-50 border border-red-200 rounded-lg">
-            <p className="text-red-800">{error}</p>
+          <div className="p-4 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 rounded-lg">
+            <p className="text-red-800 dark:text-red-400">{error}</p>
           </div>
         ) : (
           <>
             {/* Checkout Success/Error Message */}
             {checkoutMessage && (
-              <div className={`mb-6 p-4 rounded-lg ${checkoutMessage.type === 'success' ? 'bg-green-50 border border-green-200' : 'bg-red-50 border border-red-200'}`}>
+              <div className={`mb-6 p-4 rounded-lg ${checkoutMessage.type === 'success' ? 'bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30' : 'bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30'}`}>
                 <div className="flex items-center">
                   {checkoutMessage.type === 'success' ? (
                     <svg className="w-5 h-5 text-green-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
@@ -331,7 +331,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                       <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
                     </svg>
                   )}
-                  <p className={checkoutMessage.type === 'success' ? 'text-green-800' : 'text-red-800'}>
+                  <p className={checkoutMessage.type === 'success' ? 'text-green-800 dark:text-green-400' : 'text-red-800 dark:text-red-400'}>
                     {checkoutMessage.text}
                   </p>
                 </div>

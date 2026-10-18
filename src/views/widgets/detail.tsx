@@ -435,7 +435,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 {widget.slug && (
                   <div>
                     <Text className="font-medium">Slug</Text>
-                    <Text className="text-gray-600 font-mono">{widget.slug}</Text>
+                    <Text className="text-gray-600 dark:text-muted-foreground font-mono">{widget.slug}</Text>
                   </div>
                 )}
                 <div>
@@ -459,7 +459,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   </div>
                   <div>
                     <Text className="font-medium">Position</Text>
-                    <Text className="text-gray-600 mt-1">{widget.branding?.position || 'bottom-right'}</Text>
+                    <Text className="text-gray-600 dark:text-muted-foreground mt-1">{widget.branding?.position || 'bottom-right'}</Text>
                   </div>
                 </div>
                 <div>
@@ -469,7 +469,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                 {widget.qdrantCollectionName && (
                   <div>
                     <Text className="font-medium">Qdrant Collection</Text>
-                    <Text className="text-gray-600 font-mono text-sm">{widget.qdrantCollectionName}</Text>
+                    <Text className="text-gray-600 dark:text-muted-foreground font-mono text-sm">{widget.qdrantCollectionName}</Text>
                   </div>
                 )}
               </div>
@@ -572,7 +572,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                         )}
                       </button>
                     </div>
-                    <pre className="p-4 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                    <pre className="p-4 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                       {embedCode.embedCode.scriptTag}
                     </pre>
                   </div>
@@ -591,7 +591,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                             {copiedField === 'npm' ? 'Copied!' : 'Copy'}
                           </button>
                         </div>
-                        <pre className="p-3 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                        <pre className="p-3 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                           {embedCode.embedCode.npmInstall}
                         </pre>
                       </div>
@@ -606,7 +606,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                               {copiedField === 'react' ? 'Copied!' : 'Copy'}
                             </button>
                           </div>
-                          <pre className="p-3 bg-gray-900 text-gray-100 rounded-lg overflow-x-auto text-sm">
+                          <pre className="p-3 bg-gray-900 dark:bg-background dark:ring-1 dark:ring-border text-gray-100 rounded-lg overflow-x-auto text-sm">
                             {embedCode.embedCode.react}
                           </pre>
                         </div>

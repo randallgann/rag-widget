@@ -18,7 +18,7 @@ interface ModelComparisonChartProps {
 export const ModelComparisonChart: React.FC<ModelComparisonChartProps> = ({ data }) => {
   if (!data || data.length === 0) {
     return (
-      <div className="h-64 flex items-center justify-center text-gray-500">
+      <div className="h-64 flex items-center justify-center text-gray-500 dark:text-muted-foreground">
         No model comparison data available
       </div>
     );
@@ -53,11 +53,11 @@ export const ModelComparisonChart: React.FC<ModelComparisonChartProps> = ({ data
     <div className="h-80">
       <ResponsiveContainer width="100%" height="100%">
         <BarChart data={chartData} margin={{ top: 5, right: 30, left: 20, bottom: 5 }}>
-          <CartesianGrid strokeDasharray="3 3" stroke="#374151" opacity={0.3} />
+          <CartesianGrid strokeDasharray="3 3" stroke="var(--border)" opacity={0.3} />
           <XAxis
             dataKey="name"
             tick={{ fontSize: 11 }}
-            stroke="#9CA3AF"
+            stroke="var(--muted-foreground)"
             angle={-45}
             textAnchor="end"
             height={80}
@@ -65,20 +65,20 @@ export const ModelComparisonChart: React.FC<ModelComparisonChartProps> = ({ data
           <YAxis
             tickFormatter={formatMs}
             tick={{ fontSize: 11 }}
-            stroke="#9CA3AF"
+            stroke="var(--muted-foreground)"
             label={{
               value: 'Response Time',
               angle: -90,
               position: 'insideLeft',
-              style: { textAnchor: 'middle', fontSize: 12, fill: '#9CA3AF' }
+              style: { textAnchor: 'middle', fontSize: 12, fill: 'var(--muted-foreground)' }
             }}
           />
           <Tooltip
             contentStyle={{
-              backgroundColor: '#1F2937',
-              border: '1px solid #374151',
+              backgroundColor: 'var(--popover)',
+              border: '1px solid var(--border)',
               borderRadius: '0.5rem',
-              color: '#F3F4F6'
+              color: 'var(--foreground)'
             }}
             formatter={(value, name) => {
               const labels: Record<string, string> = {
@@ -95,7 +95,7 @@ export const ModelComparisonChart: React.FC<ModelComparisonChartProps> = ({ data
               }
               return label;
             }}
-            labelStyle={{ color: '#9CA3AF' }}
+            labelStyle={{ color: 'var(--muted-foreground)' }}
           />
           <Legend
             wrapperStyle={{ paddingTop: '1rem' }}
@@ -109,7 +109,7 @@ export const ModelComparisonChart: React.FC<ModelComparisonChartProps> = ({ data
               return labels[value] || value;
             }}
           />
-          <Bar dataKey="avgRttMs" fill="#3B82F6" />
+          <Bar dataKey="avgRttMs" fill="var(--primary)" />
           <Bar dataKey="p50RttMs" fill="#10B981" />
           <Bar dataKey="p95RttMs" fill="#F59E0B" />
           <Bar dataKey="p99RttMs" fill="#EF4444" />

@@ -261,7 +261,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
       <div className="flex items-center justify-center h-screen">
         <div className="text-center">
           <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-blue-600 mx-auto"></div>
-          <p className="mt-2 text-gray-600">Loading...</p>
+          <p className="mt-2 text-gray-600 dark:text-muted-foreground">Loading...</p>
         </div>
       </div>
     );
@@ -288,9 +288,9 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
       </div>
 
         {error && (
-          <div className="mb-4 p-4 bg-red-50 border border-red-200 rounded-lg flex items-center">
+          <div className="mb-4 p-4 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 rounded-lg flex items-center">
             <ExclamationTriangleIcon className="h-5 w-5 text-red-500 mr-2" />
-            <Text className="text-red-700">{error}</Text>
+            <Text className="text-red-700 dark:text-red-400">{error}</Text>
             <button onClick={() => setError(null)} className="ml-auto p-1 hover:bg-red-100 rounded">
               <XMarkIcon className="h-4 w-4 text-red-500" />
             </button>
@@ -298,9 +298,9 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
         )}
 
         {success && (
-          <div className="mb-4 p-4 bg-green-50 border border-green-200 rounded-lg flex items-center">
+          <div className="mb-4 p-4 bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30 rounded-lg flex items-center">
             <CheckIcon className="h-5 w-5 text-green-500 mr-2" />
-            <Text className="text-green-700">{success}</Text>
+            <Text className="text-green-700 dark:text-green-400">{success}</Text>
             <button onClick={() => setSuccess(null)} className="ml-auto p-1 hover:bg-green-100 rounded">
               <XMarkIcon className="h-4 w-4 text-green-500" />
             </button>
@@ -315,7 +315,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
             return (
               <div
                 key={provider.id}
-                className="bg-white rounded-lg border border-gray-200 p-6 hover:shadow-md transition-shadow"
+                className="bg-white dark:bg-card rounded-lg border border-gray-200 dark:border-border p-6 hover:shadow-md transition-shadow"
               >
                 <div className="flex items-start justify-between mb-4">
                   <div className="flex items-center">
@@ -331,7 +331,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
                 </div>
 
                 {status?.hasKey && status?.maskedKey && (
-                  <div className="mb-4 p-3 bg-gray-50 rounded-lg">
+                  <div className="mb-4 p-3 bg-gray-50 dark:bg-secondary rounded-lg">
                     <div className="flex items-center justify-between">
                       <Text className="font-mono text-sm">{status.maskedKey}</Text>
                       <button
@@ -377,12 +377,12 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
         </div>
 
         {/* Info Box */}
-        <div className="mt-6 p-4 bg-blue-50 border border-blue-200 rounded-lg">
+        <div className="mt-6 p-4 bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 rounded-lg">
           <div className="flex items-start">
             <ShieldCheckIcon className="h-5 w-5 text-blue-500 mr-2 mt-0.5" />
             <div>
-              <Strong className="text-blue-900">Security Note</Strong>
-              <Text className="text-sm text-blue-800 mt-1">
+              <Strong className="text-blue-900 dark:text-blue-400">Security Note</Strong>
+              <Text className="text-sm text-blue-800 dark:text-blue-400 mt-1">
                 Your API keys are encrypted using AES-256-GCM before being stored.
                 Keys are only decrypted when needed to make API calls and are never exposed in logs or responses.
               </Text>
@@ -393,7 +393,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
       {/* Add/Update Key Modal */}
       {showAddModal && selectedProvider && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4">
+          <div className="bg-white dark:bg-card rounded-lg p-6 max-w-md w-full mx-4">
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center">
                 <div className={`w-8 h-8 rounded-lg ${selectedProvider.color} flex items-center justify-center mr-3`}>
@@ -409,10 +409,10 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
             </div>
 
             {modalError && (
-              <div className="mb-4 p-3 bg-red-50 border border-red-200 rounded-lg flex items-start">
+              <div className="mb-4 p-3 bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 rounded-lg flex items-start">
                 <ExclamationTriangleIcon className="h-5 w-5 text-red-500 mr-2 flex-shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <Text className="text-red-700 text-sm">{modalError}</Text>
+                  <Text className="text-red-700 dark:text-red-400 text-sm">{modalError}</Text>
                 </div>
                 <button onClick={() => setModalError(null)} className="p-1 hover:bg-red-100 rounded ml-2">
                   <XMarkIcon className="h-4 w-4 text-red-500" />
@@ -421,7 +421,7 @@ const UserApiKeysPage: React.FC<UserApiKeysPageProps> = ({ authenticatedFetch, u
             )}
 
             <div className="mb-4">
-              <label className="block text-sm font-medium text-gray-700 mb-1">API Key</label>
+              <label className="block text-sm font-medium text-gray-700 dark:text-secondary-foreground mb-1">API Key</label>
               <div className="relative">
                 <Input
                   type={showApiKey ? 'text' : 'password'}
