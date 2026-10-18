@@ -42,8 +42,9 @@ data:
   USE_WAV_FORMAT: "true"
 
   # x402 rail (T3). Public values only: the CDP key is the x402-cdp Secret.
-  # Sepolia first (x402.org, no key); the lead flips X402_NETWORK to
-  # eip155:8453 for the mainnet proof, after the Sepolia sequence passes.
+  # Production is Base mainnet (eip155:8453, CDP facilitator), flipped after the
+  # Sepolia sequence passed. Sepolia (eip155:84532, x402.org) is only the app
+  # default when X402_NETWORK is unset (src/config/x402.ts), e.g. local runs.
   X402_ENABLED: "true"
   X402_NETWORK: "eip155:8453"
   # Receive-only address (owner-supplied, public; T3_BASELINE.md section 14)

@@ -205,7 +205,7 @@ describe('ingress (both files) and the overlay', () => {
     expect(job).toMatch(/- name: APISIX_TRUSTED_INGRESS_CIDR\n\s+valueFrom:\n\s+configMapKeyRef:\n\s+key: APISIX_TRUSTED_INGRESS_CIDR\n\s+name: gcp-config/);
     const cm = docs.find(d => /kind: ConfigMap/.test(d) && /\n {2}name: gcp-config\n/.test(d))!;
     expect(cm).toMatch(/X402_PAY_TO: "?0xE83376A42D248166Df738112D922fb4f9a656B30"?/);
-    expect(cm).toMatch(/X402_NETWORK: eip155:84532/);
+    expect(cm).toMatch(/X402_NETWORK: eip155:8453\n/); // production is Base mainnet (lead, 1f6bf39)
     const routes = docs.find(d => /kind: ConfigMap/.test(d) && /name: apisix-config/.test(d))!;
     for (const f of ['v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
     expect(docs.find(d => /kind: Ingress/.test(d) && /\n {2}name: rag-widget-ingress\n/.test(d))).toMatch(/nginx\.ingress\.kubernetes\.io\/proxy-buffer-size: "?16k"?\n/);
