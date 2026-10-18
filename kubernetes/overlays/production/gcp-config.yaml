@@ -45,7 +45,7 @@ data:
   # Sepolia first (x402.org, no key); the lead flips X402_NETWORK to
   # eip155:8453 for the mainnet proof, after the Sepolia sequence passes.
   X402_ENABLED: "true"
-  X402_NETWORK: "eip155:84532"
+  X402_NETWORK: "eip155:8453"
   # Receive-only address (owner-supplied, public; T3_BASELINE.md section 14)
   X402_PAY_TO: "0xE83376A42D248166Df738112D922fb4f9a656B30"
   # Empty = the default for the network (x402.org on Sepolia, CDP on Base)
