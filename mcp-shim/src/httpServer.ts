@@ -13,7 +13,7 @@
 import express, { Express, Request, Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { ShimConfig } from './config';
-import { V1Client } from './v1Client';
+import { V1Client, V1Credential } from './v1Client';
 import { buildMcpServer } from './mcpServer';
 
 export interface AppDeps {
@@ -21,11 +21,16 @@ export interface AppDeps {
   v1Client: V1Client;
 }
 
-/** Extract the bearer token from `Authorization: Bearer <key>` (scheme case-insensitive). */
-function extractApiKey(header: string | undefined): string | undefined {
+/**
+ * Extract the bearer from `Authorization: Bearer <value>` (scheme case-insensitive) and classify
+ * it by prefix only: `ct_…` is a collection token, anything else an API key (T4 R10).
+ */
+export function extractCredential(header: string | undefined): V1Credential | undefined {
   if (!header) return undefined;
   const match = /^Bearer\s+(.+)$/i.exec(header.trim());
-  return match ? match[1].trim() : undefined;
+  if (!match) return undefined;
+  const value = match[1].trim();
+  return { kind: value.startsWith('ct_') ? 'collection_token' : 'api_key', value };
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -55,11 +60,11 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.post('/mcp', async (req: Request, res: Response) => {
-    const apiKey = extractApiKey(firstHeader(req.headers.authorization));
+    const credential = extractCredential(firstHeader(req.headers.authorization));
     const requestId = firstHeader(req.headers['x-request-id']);
 
     // Fresh, isolated server + transport for this request only.
-    const server = buildMcpServer({ v1Client: deps.v1Client, apiKey, requestId });
+    const server = buildMcpServer({ v1Client: deps.v1Client, credential, requestId });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true, // plain application/json responses, no SSE

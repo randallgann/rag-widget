@@ -2,7 +2,8 @@
 // the gateway. This is the ONLY place the shim talks to the outside world.
 //
 // It deliberately holds no logic beyond transport: it forwards the caller's
-// key (as X-API-Key), optional idempotency + correlation headers, and returns
+// credential (an API key as X-API-Key, a `ct_` collection token as
+// Authorization: Bearer — T4 R10), optional idempotency + correlation headers, and returns
 // the raw status + parsed body. Auth/scope/rate-limit/spend/channel-authz all
 // happen downstream in /v1 (M1–M3) — the shim never inspects the key or the
 // response's meaning.
@@ -24,12 +25,24 @@ export type FetchLike = (
   text(): Promise<string>;
 }>;
 
+/**
+ * The caller's credential from the MCP `Authorization: Bearer …` header. An API key goes to /v1
+ * as `X-API-Key`; a collection token (`ct_…`) stays a bearer, which is the only form /v1 accepts
+ * for it (T3 R13) and what selects the gateway's token-read route.
+ */
+export interface V1Credential {
+  kind: 'api_key' | 'collection_token';
+  value: string;
+}
+
 export interface V1Request {
   method: HttpMethod;
   /** Path under the /v1 base, e.g. "/query" or "/channels/chan_1/sources". */
   path: string;
-  /** The API key extracted from the MCP Authorization header (forwarded verbatim). */
-  apiKey?: string;
+  /** The credential from the MCP Authorization header (forwarded verbatim, never inspected). */
+  credential?: V1Credential;
+  /** Accept header override (e.g. a text transcript); default `application/json`. */
+  accept?: string;
   /** Query string params (undefined/empty values are dropped). */
   query?: Record<string, string | number | undefined>;
   /** JSON body for POSTs. */
@@ -79,9 +92,10 @@ export function createV1Client(opts: V1ClientOptions): V1Client {
   return {
     async request(req: V1Request): Promise<V1Response> {
       const url = buildUrl(opts.baseUrl, req.path, req.query);
-      const headers: Record<string, string> = { Accept: 'application/json' };
-      // Forward the caller's key as-is. The shim never validates it.
-      if (req.apiKey) headers['X-API-Key'] = req.apiKey;
+      const headers: Record<string, string> = { Accept: req.accept ?? 'application/json' };
+      // Forward the caller's credential as-is. The shim never validates it.
+      if (req.credential?.kind === 'api_key') headers['X-API-Key'] = req.credential.value;
+      if (req.credential?.kind === 'collection_token') headers.Authorization = `Bearer ${req.credential.value}`;
       if (req.idempotencyKey) headers['Idempotency-Key'] = req.idempotencyKey;
       if (req.requestId) headers['X-Request-Id'] = req.requestId;
 

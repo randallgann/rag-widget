@@ -18,7 +18,7 @@ describe('tools/call → /v1', () => {
     const harness = await startHarness((req: V1Request) => {
       expect(req.method).toBe('POST');
       expect(req.path).toBe('/query');
-      expect(req.apiKey).toBe('llm_live_abc_secret'); // forwarded verbatim
+      expect(req.credential).toEqual({ kind: 'api_key', value: 'llm_live_abc_secret' }); // forwarded verbatim
       expect(req.body).toMatchObject({ channel_id: 'chan_1', query: 'hello?' });
       return jsonResponse(200, { answer: '42', citations: [], usage: { input_tokens: 10 } });
     });

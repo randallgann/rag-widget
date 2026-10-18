@@ -18,7 +18,7 @@ describe('statelessness', () => {
   it('two concurrent clients with different keys stay fully independent', async () => {
     // Echo the presented key back in the answer so we can prove no cross-talk.
     const harness: Harness = await startHarness((req: V1Request) =>
-      jsonResponse(200, { answer: `key=${req.apiKey}`, citations: [], usage: {} }),
+      jsonResponse(200, { answer: `key=${req.credential?.value}`, citations: [], usage: {} }),
     );
 
     const [c1, c2] = await Promise.all([
@@ -44,7 +44,7 @@ describe('statelessness', () => {
   it('a request with no Authorization header forwards no key (upstream decides)', async () => {
     const harness = await startHarness((req: V1Request) => {
       // The shim performs no auth: it forwards whatever it has (nothing here).
-      expect(req.apiKey).toBeUndefined();
+      expect(req.credential).toBeUndefined();
       return jsonResponse(401, { title: 'Unauthorized', status: 401, detail: 'Missing API key.' });
     });
     const client = await connectClient(harness.url); // no key

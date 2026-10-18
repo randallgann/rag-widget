@@ -1,4 +1,4 @@
-// The six MCP tools, each mapping 1:1 onto a /v1 operation. Input schemas are
+// The MCP tools (the six M4 tools plus the seven T4 collection tools), each mapping 1:1 onto a /v1 operation. Input schemas are
 // derived from openapi/openapi-v1.yaml (the source of truth). The shim adds no
 // business logic: a tool call is validated against its schema, translated to a
 // /v1 request, and the key is forwarded. Scopes shown here are the SAME scopes
@@ -21,7 +21,7 @@ export interface ToolDefinition {
   /** Whether the tool only reads (surfaced as an MCP readOnlyHint annotation). */
   readOnly: boolean;
   /** Translate validated tool args into the corresponding /v1 request. */
-  toRequest(args: Record<string, unknown>): Omit<V1Request, 'apiKey' | 'requestId'>;
+  toRequest(args: Record<string, unknown>): Omit<V1Request, 'credential' | 'requestId'>;
 }
 
 const sourceType = z.enum(['video', 'document', 'website']);
@@ -52,6 +52,42 @@ const createSourceRequest = z.discriminatedUnion('type', [
   createDocumentSource,
   createWebsiteSource,
 ]);
+
+// --- T4 collection tools: shared shapes (mirror IngestSourceInput / QuoteRequest) ---
+
+/** Every T4 description ends with this: the prices it quotes are defaults, not promises. */
+export const PRICE_NOTE = 'Prices are the service defaults; `quote` returns the exact price.';
+/** The ingest price line (pricingService DEFAULT_PRICING; billed minutes = max(1, ceil(s/60))). */
+export const INGEST_PRICES =
+  '$0.10/min standard, $0.25/min whisper by default, 1-minute minimum per video.';
+/** Polling guidance for the ingest tools and get_status. */
+export const POLLING =
+  'Poll `get_status` every 10–30 s until `status` is completed, partial or failed; ' +
+  '`completed` means every accepted video is transcribed and indexed, so the collection is queryable.';
+
+const ingestShape = {
+  url: z.string().url().optional().describe('One YouTube URL (video, @handle, /channel/UC…, or playlist).'),
+  urls: z.array(z.string().url()).optional().describe('Several YouTube URLs.'),
+  channel_url: z.string().optional().describe('`https://www.youtube.com/@handle`, `/channel/UC…`, or a playlist URL.'),
+  channel_urls: z.array(z.string()).optional().describe('Several channel or playlist URLs.'),
+  max_videos_per_channel: z.number().int().min(1).max(200).optional()
+    .describe('Newest-first cap applied to each channel or playlist (default 25).'),
+  quality: z.enum(['standard', 'whisper']).optional().describe('Transcription quality (default standard).'),
+  language: z.string().optional().describe('Optional BCP-47 hint for transcription, e.g. en.'),
+};
+const quoteIdShape = {
+  quote_id: z.string().optional()
+    .describe('A `quote_id` from `quote`: charges exactly the quoted price (400 if unknown or expired).'),
+};
+const idempotencyShape = {
+  idempotency_key: z.string().max(255).optional().describe('Idempotency-Key for safe retries.'),
+};
+
+/** Split the tool-only `idempotency_key` off the body. */
+function withIdempotency(args: Record<string, unknown>): { body: Record<string, unknown>; idempotencyKey?: string } {
+  const { idempotency_key, ...body } = args;
+  return { body, idempotencyKey: idempotency_key as string | undefined };
+}
 
 export const TOOLS: ToolDefinition[] = [
   {
@@ -182,6 +218,158 @@ export const TOOLS: ToolDefinition[] = [
     },
     toRequest(args) {
       return { method: 'GET', path: '/usage', query: { period: args.period as string | undefined } };
+    },
+  },
+  {
+    name: 'quote',
+    title: 'Quote an ingest',
+    description:
+      'Free. Expand YouTube URLs exactly as an ingest would and return the price, the per-video ' +
+      'lines and the per-source rejections. Maps to POST /v1/quote. ' + INGEST_PRICES + ' ' +
+      'The `quote_id` is valid for 15 minutes; pass it to `transcribe` or `add_sources` to be ' +
+      'charged exactly this price. Pass `collection_id` to price against an existing collection ' +
+      "(videos already in it are free). At least one of url, urls, channel_url, channel_urls. Requires the key's `read` scope. " +
+      PRICE_NOTE,
+    scope: 'read',
+    readOnly: true,
+    inputShape: {
+      ...ingestShape,
+      collection_id: z.string().optional().describe('Price against this collection (videos already in it are free).'),
+    },
+    toRequest(args) {
+      return { method: 'POST', path: '/quote', body: args };
+    },
+  },
+  {
+    name: 'transcribe',
+    title: 'Transcribe into a new collection',
+    description:
+      'Charged. Create a collection and start an ingest job for the given YouTube URLs in one ' +
+      'call. Maps to POST /v1/transcribe. ' + INGEST_PRICES + ' ' +
+      'Pass a `quote_id` from `quote` to be charged exactly that price. Returns `job_id`, ' +
+      '`collection_id` and `collection_token` (`ct_…`, shown once: store it; it reads this ' +
+      'collection without an API key). ' + POLLING + ' ' +
+      "API key required (the key's `write` scope). " + PRICE_NOTE,
+    scope: 'write',
+    readOnly: false,
+    inputShape: {
+      ...ingestShape,
+      ...quoteIdShape,
+      title: z.string().optional().describe('Title for the new collection (default: generated).'),
+      ...idempotencyShape,
+    },
+    toRequest(args) {
+      const { body, idempotencyKey } = withIdempotency(args);
+      return { method: 'POST', path: '/transcribe', body, idempotencyKey };
+    },
+  },
+  {
+    name: 'create_collection',
+    title: 'Create an empty collection',
+    description:
+      'Free. Create an empty collection to add sources to later with `add_sources`. Maps to ' +
+      'POST /v1/collections. Returns the collection and its `collection_token` (`ct_…`, shown ' +
+      "once: store it; absent on an idempotent replay). API key required (the key's `write` scope). " +
+      PRICE_NOTE,
+    scope: 'write',
+    readOnly: false,
+    inputShape: {
+      title: z.string().describe('Display name for the collection.'),
+      ...idempotencyShape,
+    },
+    toRequest(args) {
+      const { body, idempotencyKey } = withIdempotency(args);
+      return { method: 'POST', path: '/collections', body, idempotencyKey };
+    },
+  },
+  {
+    name: 'add_sources',
+    title: 'Add YouTube sources to a collection',
+    description:
+      'Charged like `transcribe`. Expand the given YouTube URLs, charge for the new work and ' +
+      'start an ingest job in an existing collection. Maps to POST /v1/collections/{collectionId}/sources. ' +
+      INGEST_PRICES + ' Videos already in the collection are free. Pass a `quote_id` from `quote` ' +
+      'to be charged exactly that price. ' + POLLING + ' ' +
+      "API key required (the key's `write` scope). " + PRICE_NOTE,
+    scope: 'write',
+    readOnly: false,
+    inputShape: {
+      collection_id: z.string().describe('Collection to add the sources to.'),
+      ...ingestShape,
+      ...quoteIdShape,
+      ...idempotencyShape,
+    },
+    toRequest(args) {
+      const { body, idempotencyKey } = withIdempotency(args);
+      const { collection_id, ...rest } = body;
+      return { method: 'POST', path: `/collections/${seg(collection_id)}/sources`, body: rest, idempotencyKey };
+    },
+  },
+  {
+    name: 'get_status',
+    title: 'Get an ingest job',
+    description:
+      'Free. Get an ingest job started by `transcribe` or `add_sources`. Maps to GET /v1/jobs/{jobId}. ' +
+      'Poll every 10–30 s until `status` is completed, partial or failed (terminal). `completed` ' +
+      'means every accepted video is transcribed and indexed, so the collection is queryable; ' +
+      '`partial` means some videos failed and were credited back (`credited_usd`); ' +
+      '`videos.completed` / `videos.failed` count progress. Works with an API key or the ' +
+      "collection's `ct_` token as the bearer. " + PRICE_NOTE,
+    scope: 'read',
+    readOnly: true,
+    inputShape: {
+      job_id: z.string().describe('The `job_id` from `transcribe` or `add_sources`.'),
+    },
+    toRequest(args) {
+      return { method: 'GET', path: `/jobs/${seg(args.job_id)}` };
+    },
+  },
+  {
+    name: 'get_transcript',
+    title: "Get a video's transcript",
+    description:
+      'Free. Get the transcript of a video that is completed in one of your collections. Maps to ' +
+      'GET /v1/videos/{youtubeId}/transcript. `collection_id` is required with an API key; with ' +
+      "the collection's `ct_` token as the bearer it defaults to the token's collection. " +
+      '`format` is json (segments with timestamps, default) or text (one `[H:MM:SS] text` line ' +
+      'per segment). 404 when the video is not completed in that collection, or the transcript ' +
+      'predates the transcript cache. ' + PRICE_NOTE,
+    scope: 'read',
+    readOnly: true,
+    inputShape: {
+      youtube_id: z.string().regex(/^[A-Za-z0-9_-]{11}$/).describe('The 11-character YouTube video id, e.g. dQw4w9WgXcQ.'),
+      collection_id: z.string().optional().describe('Collection the video is completed in (required with an API key).'),
+      format: z.enum(['json', 'text']).optional().describe('json (default) or text.'),
+    },
+    toRequest(args) {
+      return {
+        method: 'GET',
+        path: `/videos/${seg(args.youtube_id)}/transcript`,
+        query: { collection_id: args.collection_id as string | undefined, format: args.format as string | undefined },
+        accept: args.format === 'text' ? 'text/plain, application/json' : undefined,
+      };
+    },
+  },
+  {
+    name: 'query_collection',
+    title: 'Query a collection',
+    description:
+      'Charged: $0.05 flat per call by default, no token multiplier. Ask a question of a ' +
+      'collection and get a generated answer with citations. Maps to POST /v1/collections/{collectionId}/query. ' +
+      'Query a collection once `get_status` says completed. ' +
+      "API key required (the key's `query` scope). " + PRICE_NOTE,
+    scope: 'query',
+    readOnly: true,
+    inputShape: {
+      collection_id: z.string().describe('Collection to query.'),
+      query: z.string().min(1).max(4000).describe('The natural-language question.'),
+      session_id: z.string().optional().describe('Optional session for multi-turn continuity.'),
+      ...idempotencyShape,
+    },
+    toRequest(args) {
+      const { body, idempotencyKey } = withIdempotency(args);
+      const { collection_id, ...rest } = body;
+      return { method: 'POST', path: `/collections/${seg(collection_id)}/query`, body: rest, idempotencyKey };
     },
   },
 ];

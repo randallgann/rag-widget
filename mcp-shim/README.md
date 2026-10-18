@@ -28,6 +28,25 @@ per-session state.
 | `add_source`     | `POST /v1/channels/{id}/sources`      | `write` |
 | `get_usage`      | `GET /v1/usage`                       | `read`  |
 
+Collection tools (T4). Prices are the service **defaults**; `quote` returns the
+exact price for a given request, and its `quote_id` (valid 15 minutes) charges
+exactly that price on `transcribe` / `add_sources`.
+
+| MCP tool            | `/v1` request                                | Scope   | Price (default)                                   |
+|---------------------|----------------------------------------------|---------|---------------------------------------------------|
+| `quote`             | `POST /v1/quote`                             | `read`  | free                                              |
+| `transcribe`        | `POST /v1/transcribe`                        | `write` | $0.10/min standard, $0.25/min whisper, 1-min min. per video |
+| `create_collection` | `POST /v1/collections`                       | `write` | free                                              |
+| `add_sources`       | `POST /v1/collections/{id}/sources`          | `write` | as `transcribe`; videos already in it are free    |
+| `get_status`        | `GET /v1/jobs/{id}`                          | `read`  | free                                              |
+| `get_transcript`    | `GET /v1/videos/{youtubeId}/transcript`      | `read`  | free                                              |
+| `query_collection`  | `POST /v1/collections/{id}/query`            | `query` | $0.05 flat per call                               |
+
+After `transcribe` or `add_sources`, poll `get_status` every 10–30 s until
+`status` is `completed`, `partial` or `failed`; `completed` means every accepted
+video is transcribed **and indexed**, so the collection is queryable.
+`transcribe` and `create_collection` return a `collection_token` (`ct_…`) once.
+
 Input schemas are derived from `openapi/openapi-v1.yaml` (the source of truth).
 `add_source` with `type: document` or `type: website` surfaces the `/v1` `501`
 (reserved source types).
@@ -44,12 +63,19 @@ The shim extracts the token and re-sends it to `/v1` as `X-API-Key`. It never
 inspects or validates the key — a missing/invalid key simply produces the `/v1`
 `401` (surfaced as an MCP tool error).
 
+A collection token is presented the same way (`Authorization: Bearer ct_…`) and
+is forwarded to `/v1` **as a bearer** (`Authorization: Bearer ct_…`, never
+`X-API-Key`): `/v1` accepts the token only as a bearer, and only for its
+collection's reads (`get_status`, `get_transcript`). The shim tells the two apart
+by the `ct_` prefix alone.
+
 ## Protocol surface (tools only)
 
 - `initialize` → advertises **tools** capability only (no resources / prompts /
   sampling / subscriptions).
-- `tools/list` → the six tools above.
-- `tools/call` → maps to the `/v1` request, forwards the key, returns content.
+- `tools/list` → the thirteen tools above.
+- `tools/call` → maps to the `/v1` request, forwards the credential, returns content
+  (`get_transcript` with `format: text` returns the plain-text transcript).
 - **Stateless**: `sessionIdGenerator: undefined`, `enableJsonResponse: true`.
   `GET`/`DELETE /mcp` return `405` (no SSE stream, no session to terminate).
 

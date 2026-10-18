@@ -1,6 +1,6 @@
 // Builds an MCP server instance for a single request. The shim is stateless:
 // there is no shared server, no session store, no per-session memory. A fresh
-// McpServer is created per HTTP request, with the caller's API key and the
+// McpServer is created per HTTP request, with the caller's credential and the
 // incoming correlation id captured in the tool handlers' closure, then torn
 // down when the request completes.
 //
@@ -9,7 +9,7 @@
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { TOOLS } from './tools';
-import { V1Client } from './v1Client';
+import { V1Client, V1Credential } from './v1Client';
 import { toToolResult, transportErrorResult, ToolResult } from './result';
 
 export const SERVER_NAME = 'llmexpert-mcp-shim';
@@ -17,8 +17,11 @@ export const SERVER_VERSION = '0.1.0';
 
 export interface BuildServerOptions {
   v1Client: V1Client;
-  /** API key from the MCP request's `Authorization: Bearer <key>` (forwarded to /v1 as X-API-Key). */
-  apiKey?: string;
+  /**
+   * Credential from the MCP request's `Authorization: Bearer <value>`: an API key (forwarded to
+   * /v1 as X-API-Key) or a `ct_` collection token (forwarded as Authorization: Bearer).
+   */
+  credential?: V1Credential;
   /** Correlation id from the /mcp gateway hop, propagated to the /v1 call. */
   requestId?: string;
 }
@@ -31,7 +34,11 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
       instructions:
         'Thin, stateless bridge to the LLMExpert.io /v1 API. Each tool maps 1:1 onto a ' +
         '/v1 endpoint. Present your /v1 API key as `Authorization: Bearer <key>`; it is ' +
-        'forwarded unchanged so the same scopes, rate limits, and spend caps apply.',
+        'forwarded unchanged so the same scopes, rate limits, and spend caps apply. A ' +
+        '`ct_` collection token (returned once by `transcribe` or `create_collection`) is ' +
+        'accepted the same way for `get_status` and `get_transcript`. `transcribe`, ' +
+        '`add_sources` and `query_collection` are charged: call `quote` first for the exact ' +
+        'price, then poll `get_status` every 10–30 s until the job is completed, partial or failed.',
     },
   );
 
@@ -54,7 +61,7 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
         try {
           const res = await opts.v1Client.request({
             ...mapped,
-            apiKey: opts.apiKey,
+            credential: opts.credential,
             requestId: opts.requestId,
           });
           return toToolResult(res);
