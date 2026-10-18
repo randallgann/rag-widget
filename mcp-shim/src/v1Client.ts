@@ -43,6 +43,13 @@ export interface V1Request {
   credential?: V1Credential;
   /** Accept header override (e.g. a text transcript); default `application/json`. */
   accept?: string;
+  /**
+   * The x402 payment from the MCP call's `_meta['x402/payment']`, already base64-encoded for the
+   * `PAYMENT-SIGNATURE` header (T4 R1: the shim translates, /v1 verifies and settles). Never logged.
+   */
+  paymentSignature?: string;
+  /** The `X-Forwarded-For` the shim received from the gateway, forwarded verbatim (T4 R3). */
+  forwardedFor?: string;
   /** Query string params (undefined/empty values are dropped). */
   query?: Record<string, string | number | undefined>;
   /** JSON body for POSTs. */
@@ -60,6 +67,8 @@ export interface V1Response {
   body: unknown;
   /** True when the body parsed as JSON. */
   isJson: boolean;
+  /** The x402 response headers (base64), when /v1 sent them. Never logged. */
+  paymentHeaders?: { required?: string; response?: string };
 }
 
 export interface V1Client {
@@ -98,6 +107,8 @@ export function createV1Client(opts: V1ClientOptions): V1Client {
       if (req.credential?.kind === 'collection_token') headers.Authorization = `Bearer ${req.credential.value}`;
       if (req.idempotencyKey) headers['Idempotency-Key'] = req.idempotencyKey;
       if (req.requestId) headers['X-Request-Id'] = req.requestId;
+      if (req.paymentSignature) headers['PAYMENT-SIGNATURE'] = req.paymentSignature;
+      if (req.forwardedFor) headers['X-Forwarded-For'] = req.forwardedFor;
 
       let payload: string | undefined;
       if (req.method === 'POST') {
@@ -128,7 +139,12 @@ export function createV1Client(opts: V1ClientOptions): V1Client {
         } else {
           body = null;
         }
-        return { ok: res.status >= 200 && res.status < 300, status: res.status, body, isJson };
+        const paymentHeaders: V1Response['paymentHeaders'] = {};
+        const required = res.headers.get('payment-required');
+        const response = res.headers.get('payment-response');
+        if (required) paymentHeaders.required = required;
+        if (response) paymentHeaders.response = response;
+        return { ok: res.status >= 200 && res.status < 300, status: res.status, body, isJson, paymentHeaders };
       } finally {
         clearTimeout(timer);
       }

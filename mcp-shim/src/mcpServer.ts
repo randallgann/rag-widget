@@ -8,9 +8,12 @@
 // are the "promote to a full stateful MCP server" milestone, not this one.
 
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { MCP_PAYMENT_META_KEY } from '@x402/mcp';
+import { encodePaymentSignatureHeader } from '@x402/core/http';
+import type { PaymentPayload } from '@x402/core/types';
 import { TOOLS } from './tools';
 import { V1Client, V1Credential } from './v1Client';
-import { toToolResult, transportErrorResult, ToolResult } from './result';
+import { toToolResult, transportErrorResult, errorResult, ToolResult } from './result';
 
 export const SERVER_NAME = 'llmexpert-mcp-shim';
 export const SERVER_VERSION = '0.1.0';
@@ -24,6 +27,14 @@ export interface BuildServerOptions {
   credential?: V1Credential;
   /** Correlation id from the /mcp gateway hop, propagated to the /v1 call. */
   requestId?: string;
+  /** The inbound `X-Forwarded-For`, forwarded verbatim on every /v1 call (T4 R3). */
+  forwardedFor?: string;
+}
+
+/** A payment the shim can forward: an object claiming x402 v2. /v1 verifies everything else. */
+function isV2Payload(value: unknown): value is PaymentPayload {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && (value as { x402Version?: unknown }).x402Version === 2;
 }
 
 export function buildMcpServer(opts: BuildServerOptions): McpServer {
@@ -38,7 +49,9 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
         '`ct_` collection token (returned once by `transcribe` or `create_collection`) is ' +
         'accepted the same way for `get_status` and `get_transcript`. `transcribe`, ' +
         '`add_sources` and `query_collection` are charged: call `quote` first for the exact ' +
-        'price, then poll `get_status` every 10–30 s until the job is completed, partial or failed.',
+        'price, then poll `get_status` every 10–30 s until the job is completed, partial or failed. ' +
+        'Without an API key, `transcribe` and `query_collection` are payable in USDC via x402: ' +
+        "retry the payment-required result with `_meta['x402/payment']`; never pay again on a 409 or 502.",
     },
   );
 
@@ -56,13 +69,26 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
           openWorldHint: true,
         },
       },
-      async (args: Record<string, unknown>): Promise<ToolResult> => {
+      async (args: Record<string, unknown>, extra): Promise<ToolResult> => {
+        // x402 over MCP (T4 R1/R2): the shim translates the payment into PAYMENT-SIGNATURE and
+        // never verifies or settles; /v1 does. A payment it cannot forward makes no /v1 call.
+        const payment = (extra?._meta as Record<string, unknown> | undefined)?.[MCP_PAYMENT_META_KEY];
+        let paymentSignature: string | undefined;
+        if (payment !== undefined) {
+          if (!tool.payable) return errorResult(`\`${tool.name}\` is not payable by x402; present an API key.`);
+          if (!isV2Payload(payment)) return errorResult("`_meta['x402/payment']` is not an x402 v2 PaymentPayload.");
+          paymentSignature = encodePaymentSignatureHeader(payment);
+        }
+        // The same validated args serialise the same body on the unpaid call and the paid
+        // retry, so /v1's quote cache (R14) binds the signed amount.
         const mapped = tool.toRequest(args ?? {});
         try {
           const res = await opts.v1Client.request({
             ...mapped,
             credential: opts.credential,
             requestId: opts.requestId,
+            forwardedFor: opts.forwardedFor,
+            paymentSignature,
           });
           return toToolResult(res);
         } catch (err) {

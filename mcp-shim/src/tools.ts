@@ -20,6 +20,11 @@ export interface ToolDefinition {
   inputShape: ZodRawShape;
   /** Whether the tool only reads (surfaced as an MCP readOnlyHint annotation). */
   readOnly: boolean;
+  /**
+   * Whether a keyless caller may pay for it by x402 (`_meta['x402/payment']`): only the two paid
+   * /v1 routes (T3 R11). A payment on any other tool is refused before any /v1 call.
+   */
+  payable: boolean;
   /** Translate validated tool args into the corresponding /v1 request. */
   toRequest(args: Record<string, unknown>): Omit<V1Request, 'credential' | 'requestId'>;
 }
@@ -61,6 +66,13 @@ export const PRICE_NOTE = 'Prices are the service defaults; `quote` returns the 
 export const INGEST_PRICES =
   '$0.10/min standard, $0.25/min whisper by default, 1-minute minimum per video.';
 /** Polling guidance for the ingest tools and get_status. */
+/** The keyless (x402) sentence for the two payable tools (T4 R2). */
+export const X402_PAYABLE =
+  'Without an API key this tool is payable in USDC via x402: the first call returns a ' +
+  'payment-required result (`isError` with the payment requirements in `structuredContent`); an ' +
+  "x402-aware MCP client signs and retries the same call with `_meta['x402/payment']`, and the " +
+  "receipt returns in the result's `_meta['x402/payment-response']`. Never pay again after a 409 " +
+  '(already presented) or 502 (settlement unknown) result.';
 export const POLLING =
   'Poll `get_status` every 10–30 s until `status` is completed, partial or failed; ' +
   '`completed` means every accepted video is transcribed and indexed, so the collection is queryable.';
@@ -99,6 +111,7 @@ export const TOOLS: ToolDefinition[] = [
       "key's `query` scope and access to the channel.",
     scope: 'query',
     readOnly: true,
+    payable: false,
     inputShape: {
       channel_id: z.string().describe('Channel to query. The key must be scoped to it.'),
       query: z.string().min(1).max(4000).describe('The natural-language question.'),
@@ -125,6 +138,7 @@ export const TOOLS: ToolDefinition[] = [
       "Cursor-paginated. Requires the key's `read` scope.",
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       limit: z.number().int().min(1).max(100).optional().describe('Max items (default 25).'),
       cursor: z.string().optional().describe('Opaque pagination cursor from a prior response.'),
@@ -146,6 +160,7 @@ export const TOOLS: ToolDefinition[] = [
       "Requires the key's `read` scope.",
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       channel_id: z.string().describe('Channel whose sources to list.'),
       limit: z.number().int().min(1).max(100).optional().describe('Max items (default 25).'),
@@ -174,6 +189,7 @@ export const TOOLS: ToolDefinition[] = [
       "included). Maps to GET /v1/sources/{sourceId}. Requires the key's `read` scope.",
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       source_id: z.string().describe('Source identifier, e.g. src_71b0e4.'),
     },
@@ -191,6 +207,7 @@ export const TOOLS: ToolDefinition[] = [
       "Requires the key's `write` scope.",
     scope: 'write',
     readOnly: false,
+    payable: false,
     inputShape: {
       channel_id: z.string().describe('Channel to add the source to.'),
       source: createSourceRequest.describe('The source to add (discriminated on `type`).'),
@@ -213,6 +230,7 @@ export const TOOLS: ToolDefinition[] = [
       "remaining). Maps to GET /v1/usage. Requires the key's `read` scope.",
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       period: z.enum(['current', 'previous']).optional().describe('Billing period (default current).'),
     },
@@ -232,6 +250,7 @@ export const TOOLS: ToolDefinition[] = [
       PRICE_NOTE,
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       ...ingestShape,
       collection_id: z.string().optional().describe('Price against this collection (videos already in it are free).'),
@@ -249,9 +268,11 @@ export const TOOLS: ToolDefinition[] = [
       'Pass a `quote_id` from `quote` to be charged exactly that price. Returns `job_id`, ' +
       '`collection_id` and `collection_token` (`ct_…`, shown once: store it; it reads this ' +
       'collection without an API key). ' + POLLING + ' ' +
-      "API key required (the key's `write` scope). " + PRICE_NOTE,
+      "With an API key it needs the key's `write` scope. " + X402_PAYABLE + ' ' +
+      'Keyless `transcribe` takes one channel-like source and at most 3 videos. ' + PRICE_NOTE,
     scope: 'write',
     readOnly: false,
+    payable: true,
     inputShape: {
       ...ingestShape,
       ...quoteIdShape,
@@ -273,6 +294,7 @@ export const TOOLS: ToolDefinition[] = [
       PRICE_NOTE,
     scope: 'write',
     readOnly: false,
+    payable: false,
     inputShape: {
       title: z.string().describe('Display name for the collection.'),
       ...idempotencyShape,
@@ -293,6 +315,7 @@ export const TOOLS: ToolDefinition[] = [
       "API key required (the key's `write` scope). " + PRICE_NOTE,
     scope: 'write',
     readOnly: false,
+    payable: false,
     inputShape: {
       collection_id: z.string().describe('Collection to add the sources to.'),
       ...ingestShape,
@@ -317,6 +340,7 @@ export const TOOLS: ToolDefinition[] = [
       "collection's `ct_` token as the bearer. " + PRICE_NOTE,
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       job_id: z.string().describe('The `job_id` from `transcribe` or `add_sources`.'),
     },
@@ -336,6 +360,7 @@ export const TOOLS: ToolDefinition[] = [
       'predates the transcript cache. ' + PRICE_NOTE,
     scope: 'read',
     readOnly: true,
+    payable: false,
     inputShape: {
       youtube_id: z.string().regex(/^[A-Za-z0-9_-]{11}$/).describe('The 11-character YouTube video id, e.g. dQw4w9WgXcQ.'),
       collection_id: z.string().optional().describe('Collection the video is completed in (required with an API key).'),
@@ -357,9 +382,11 @@ export const TOOLS: ToolDefinition[] = [
       'Charged: $0.05 flat per call by default, no token multiplier. Ask a question of a ' +
       'collection and get a generated answer with citations. Maps to POST /v1/collections/{collectionId}/query. ' +
       'Query a collection once `get_status` says completed. ' +
-      "API key required (the key's `query` scope). " + PRICE_NOTE,
+      "With an API key it needs the key's `query` scope. " + X402_PAYABLE + ' ' +
+      'Keyless, only the address that paid for the collection may query it. ' + PRICE_NOTE,
     scope: 'query',
     readOnly: true,
+    payable: true,
     inputShape: {
       collection_id: z.string().describe('Collection to query.'),
       query: z.string().min(1).max(4000).describe('The natural-language question.'),

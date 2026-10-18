@@ -34,6 +34,13 @@ export interface BuyerArgs {
 const KEY = /^0x[0-9a-fA-F]{64}$/;
 const USD = /^\$?(\d+(?:\.\d{1,2})?)$/;
 
+/** The per-payment cap from --max-usd / X402_BUYER_MAX_USD (default $1), normalised to `$N` or `$N.NN`. */
+export function parseMaxUsd(raw: string | undefined): string {
+  const cap = USD.exec((raw ?? '$1').trim());
+  if (!cap) throw new Error('a buyer cap must be a USD amount like $1.10');
+  return `$${cap[1]}`;
+}
+
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): BuyerArgs {
   const value = (name: string) => {
     const i = argv.indexOf(name);
@@ -41,12 +48,11 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   };
   const key = value('--key') ?? env.X402_BUYER_KEY ?? '';
   if (!KEY.test(key)) throw new Error('a buyer key is required: --key or X402_BUYER_KEY (0x + 64 hex)');
-  const cap = USD.exec((value('--max-usd') ?? env.X402_BUYER_MAX_USD ?? '$1').trim());
-  if (!cap) throw new Error('a buyer cap must be a USD amount like $1.10');
+  const maxUsd = parseMaxUsd(value('--max-usd') ?? env.X402_BUYER_MAX_USD);
   const args: BuyerArgs = {
     origin: (value('--origin') ?? 'https://llmexpert.io').replace(/\/+$/, ''),
     key,
-    maxUsd: `$${cap[1]}`,
+    maxUsd,
     url: value('--url'),
     collection: value('--collection'),
     query: value('--query'),

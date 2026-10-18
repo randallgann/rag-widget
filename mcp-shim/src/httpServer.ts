@@ -62,9 +62,11 @@ export function createApp(deps: AppDeps): Express {
   app.post('/mcp', async (req: Request, res: Response) => {
     const credential = extractCredential(firstHeader(req.headers.authorization));
     const requestId = firstHeader(req.headers['x-request-id']);
+    // The chain the gateway sent, verbatim; the shim never composes an address itself (T4 R3).
+    const forwardedFor = firstHeader(req.headers['x-forwarded-for']);
 
     // Fresh, isolated server + transport for this request only.
-    const server = buildMcpServer({ v1Client: deps.v1Client, credential, requestId });
+    const server = buildMcpServer({ v1Client: deps.v1Client, credential, requestId, forwardedFor });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true, // plain application/json responses, no SSE

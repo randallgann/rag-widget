@@ -28,7 +28,8 @@ per-session state.
 | `add_source`     | `POST /v1/channels/{id}/sources`      | `write` |
 | `get_usage`      | `GET /v1/usage`                       | `read`  |
 
-Collection tools (T4). Prices are the service **defaults**; `quote` returns the
+Collection tools (T4). `transcribe` and `query_collection` are also payable by
+x402 without a key (see Paid MCP below). Prices are the service **defaults**; `quote` returns the
 exact price for a given request, and its `quote_id` (valid 15 minutes) charges
 exactly that price on `transcribe` / `add_sources`.
 
@@ -78,6 +79,31 @@ by the `ct_` prefix alone.
   (`get_transcript` with `format: text` returns the plain-text transcript).
 - **Stateless**: `sessionIdGenerator: undefined`, `enableJsonResponse: true`.
   `GET`/`DELETE /mcp` return `405` (no SSE stream, no session to terminate).
+
+## Paid MCP (x402)
+
+Without an API key, `transcribe` and `query_collection` are payable in USDC by
+[x402](https://www.x402.org) over MCP (the transports-v2 MCP binding). The shim
+**translates and never pays**: verify and settle stay in `/v1`.
+
+| MCP | `/v1` |
+|-----|-------|
+| call `params._meta["x402/payment"]` (a v2 `PaymentPayload`) | `PAYMENT-SIGNATURE` request header (base64) |
+| result `isError: true`, `structuredContent` = the `PaymentRequired`, `content[0].text` = its JSON | `402` with the x402 v2 `PaymentRequired` body |
+| result `_meta["x402/payment-response"]` (the settlement receipt) | `PAYMENT-RESPONSE` response header (base64), on success and on a refused settle |
+
+- An x402-aware client (e.g. `@x402/mcp`'s `createx402MCPClient`) calls the tool,
+  gets the payment-required result, signs, and retries the **same** call with the
+  payment in `_meta`. The shim re-serialises the same validated arguments, so the
+  body is byte-identical and `/v1`'s quote cache binds the signed amount.
+- **Never pay twice:** every other error (`409` already presented, `502`
+  settlement unknown, `503`, a keyed spend-cap `402`) keeps the `/v1` problem body
+  as `structuredContent` and never carries `accepts`. Transport timeouts are plain
+  errors.
+- A payment on a non-payable tool, or one that is not x402 v2, is refused with no
+  `/v1` call.
+- The inbound `X-Forwarded-For` is forwarded verbatim on every `/v1` call, so the
+  gateway resolves the caller and the x402 rate limits key by client.
 
 ## Configuration
 

@@ -56,11 +56,11 @@ export async function startHarness(handler: V1Handler): Promise<Harness> {
   };
 }
 
-/** Connect an MCP client to the harness, optionally presenting a bearer key. */
-export async function connectClient(url: URL, apiKey?: string): Promise<Client> {
-  const requestInit = apiKey
-    ? { headers: { Authorization: `Bearer ${apiKey}` } }
-    : undefined;
+/** Connect an MCP client to the harness, optionally presenting a bearer key and extra headers. */
+export async function connectClient(url: URL, apiKey?: string, extraHeaders?: Record<string, string>): Promise<Client> {
+  const headers: Record<string, string> = { ...(extraHeaders ?? {}) };
+  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+  const requestInit = Object.keys(headers).length ? { headers } : undefined;
   const transport = new StreamableHTTPClientTransport(url, { requestInit });
   const client = new Client({ name: 'test-client', version: '1.0.0' });
   await client.connect(transport);

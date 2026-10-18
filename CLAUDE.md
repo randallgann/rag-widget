@@ -242,6 +242,20 @@ call) → `mcp-shim-svc:8090`. NetworkPolicy: the shim is reachable only from th
 gateway, and the gateway accepts the shim's `/v1` callback; api-service ingress
 is unchanged (the shim never hits the app directly).
 
+**Paid MCP (T4-P2):** without an API key, `transcribe` and `query_collection` are payable by
+x402 over MCP, and the shim only translates (it never verifies or settles; `/v1` does, as in T3).
+The MCP client's `_meta['x402/payment']` (a v2 `PaymentPayload`) becomes `PAYMENT-SIGNATURE` on the
+`/v1` call; a `/v1` 402 whose body is the x402 v2 `PaymentRequired` becomes an `isError` result with
+that object as `structuredContent` and its JSON as `content[0].text`; `PAYMENT-RESPONSE` becomes
+`_meta['x402/payment-response']` (also on a refused settle). Every other error (409 replay, 502
+settle unknown, 503, a keyed spend-cap 402) keeps its problem body as `structuredContent` and never
+carries `accepts`, so no x402 client reads it as a new price and pays twice. A payment on any other
+tool, or one that is not x402 v2, is refused with no `/v1` call. The shim forwards the inbound
+`X-Forwarded-For` verbatim on every `/v1` call, so the gateway's `real-ip` keys the x402 limits by
+caller. A `ct_` bearer is forwarded as `Authorization: Bearer` (not `X-API-Key`). The live MCP check
+is `X402_BUYER_KEY=… npx ts-node scripts/x402/mcp-buyer.ts --mcp <url>/mcp --tool transcribe --args '{"url":"…"}' [--poll]`
+(same redaction and `X402_BUYER_MAX_USD` cap as `buyer.ts`).
+
 **Config/build:** `PORT` (8090), `V1_BASE_URL`, `V1_TIMEOUT_MS`. Own
 package/tsconfig/jest under `mcp-shim/`: `npm run build` / `lint` / `test`. Local:
 `docker compose up` adds `mcp-shim-svc` (reachable via `edge:8080/mcp`).
