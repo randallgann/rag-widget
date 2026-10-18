@@ -16,6 +16,7 @@ import {
 import { Navbar, NavbarItem, NavbarSection, NavbarSpacer } from './navbar';
 import { Dropdown, DropdownButton, DropdownMenu, DropdownItem, DropdownLabel, DropdownDivider } from './dropdown';
 import { Avatar } from './avatar';
+import { BrandLockup } from './brand-logo';
 import {
   HomeIcon,
   CodeBracketIcon,
@@ -137,9 +138,8 @@ export const DashboardLayout: React.FC<DashboardLayoutProps> = ({
       sidebar={
         <Sidebar>
           <SidebarHeader>
-            <div className="flex items-center">
-              <img src="/llmexpert-logo.svg" alt="llmexpert.io" className="h-8 w-8 mr-2" />
-              <span className="text-lg font-bold">llmexpert.io</span>
+            <div className="flex items-center px-2 py-1">
+              <BrandLockup />
             </div>
           </SidebarHeader>
 

@@ -6,6 +6,7 @@ import { VideoProcessingProvider } from '../contexts/VideoProcessingContext';
 import { SignalRProvider } from '../contexts/SignalRContext';
 import { UploadProvider } from '../contexts/UploadContext';
 import { DashboardLayout } from '../components/DashboardLayout';
+import { BrandLockup } from '../components/brand-logo';
 import { AnimatedRoutes } from '../components/AnimatedRoutes';
 import { ErrorBoundary } from '../components/ErrorBoundary';
 import { PageLoader } from '../components/loading';
@@ -800,14 +801,16 @@ const App: React.FC = () => {
     return (
       <div className="min-h-screen flex flex-col items-center justify-center bg-gray-50 dark:bg-zinc-950">
         <div className="max-w-md w-full px-6 py-8 bg-white dark:bg-zinc-900 shadow-md rounded-lg">
-          <h1 className="text-3xl font-bold text-center mb-6">llmexpert.io</h1>
+          <h1 className="mb-6 flex justify-center">
+            <BrandLockup size="lg" />
+          </h1>
           <p className="text-gray-600 dark:text-zinc-400 text-center mb-8">
             A SaaS service that enables YouTube content creators to add an AI-powered Q&A widget to their websites.
           </p>
           <div className="flex justify-center">
             <button
               onClick={handleLogin}
-              className="btn btn-primary px-8 py-3 text-lg"
+              className="rounded-full bg-primary px-8 py-3 text-lg font-medium text-primary-foreground hover:bg-primary/80 active:bg-primary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
             >
               Log In / Sign Up
             </button>
@@ -836,7 +839,7 @@ const App: React.FC = () => {
           </p>
           <button
             onClick={handleReauthLogout}
-            className="btn btn-primary w-full px-6 py-3"
+            className="w-full rounded-full bg-primary px-6 py-3 font-medium text-primary-foreground hover:bg-primary/80 active:bg-primary/70 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/50 focus-visible:ring-offset-2 focus-visible:ring-offset-background"
           >
             Sign out &amp; sign in again
           </button>
