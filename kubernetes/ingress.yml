@@ -120,6 +120,21 @@ spec:
             port:
               number: 3001
       # API service root-level static files (logos used by dashboard)
+      # Dashboard reskin: self-hosted fonts and the brain favicon (served by api-service)
+      - path: /fonts
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
+      - path: /llmexpert-brain.svg
+        pathType: Exact
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
       - path: /llmexpert-logo.svg
         pathType: Exact
         backend:
