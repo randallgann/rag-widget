@@ -1,6 +1,6 @@
 import { describe, it, expect, jest } from '@jest/globals';
 import { generatePrivateKey } from 'viem/accounts';
-import { parseArgs, paidRequest, tokenRequest, secretsOf, formatLine, describeAuthorization } from '../../../scripts/x402/buyer';
+import { parseArgs, paidRequest, tokenRequest, secretsOf, formatLine, describeAuthorization, failureLine, startupSecrets } from '../../../scripts/x402/buyer';
 
 /** T3-P4: the buyer script's pure parts, offline. The key is generated in memory per run. */
 
@@ -105,5 +105,53 @@ describe('buyer main: the returned collection token (lead ruling, T3-P4 review) 
     const capLines = lines.filter(l => l.startsWith('spend cap per payment'));
     expect(capLines).toEqual(['spend cap per payment: $1']);
     expect(lines.indexOf(capLines[0])).toBeLessThan(lines.findIndex(l => l.startsWith('1. unpaid')));
+  });
+});
+
+describe('buyer failure lines (T4-P2 rework 1)', () => {
+  it('a start-up failure that echoes the key is printed without it, from --key or X402_BUYER_KEY', () => {
+    const err = new Error(`bad key ${KEY} / ${KEY.slice(2)}\nsecond line`);
+    for (const secrets of [startupSecrets(['node', 'x', '--key', KEY], {}), startupSecrets(['node', 'x'], { X402_BUYER_KEY: KEY })]) {
+      const line = failureLine(err, secrets);
+      expect(line).toBe('FAILED bad key [redacted] / [redacted]');
+    }
+    expect(startupSecrets(['node', 'x'], {})).toEqual([]);
+    expect(failureLine('not an error', [])).toBe('FAILED error');
+  });
+
+  it('a failure after signing that echoes the signature is caught inside main and redacted', async () => {
+    const sig = `0x${'ab'.repeat(65)}`;
+    jest.resetModules();
+    jest.doMock('@x402/core/http', () => ({
+      decodePaymentRequiredHeader: () => ({ accepts: [{ network: 'eip155:84532', amount: '1', asset: '0xa', payTo: '0xb', maxTimeoutSeconds: 120 }] }),
+      decodePaymentResponseHeader: () => ({ success: true }),
+    }));
+    let after: ((c: unknown) => Promise<void>) | undefined;
+    jest.doMock('@x402/fetch', () => ({
+      x402Client: class {
+        setSpendControls() { return this; }
+        onAfterPaymentCreation(cb: (c: unknown) => Promise<void>) { after = cb; }
+      },
+      wrapFetchWithPayment: () => async () => {
+        await after?.({ paymentPayload: { payload: { signature: sig, authorization: { nonce: `0x${'4e'.repeat(32)}` } } } });
+        throw new Error(`transport echo: ${sig} / ${sig.slice(2)}\nstack`);
+      },
+    }));
+    jest.doMock('@x402/evm/exact/client', () => ({ registerExactEvmScheme: () => undefined }));
+    jest.doMock('viem/accounts', () => ({ privateKeyToAccount: () => ({ address: '0xbuyer' }) }));
+    const lines: string[] = [];
+    const log = jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
+    const realFetch = global.fetch;
+    global.fetch = (async () => ({ status: 402, headers: new Headers({ 'PAYMENT-REQUIRED': 'synthetic' }), text: async () => '' })) as never;
+    const argv = process.argv;
+    process.argv = ['node', 'buyer', '--key', `0x${'7'.repeat(64)}`, '--url', 'https://youtu.be/aaaaaaaaaaa'];
+    try {
+      const { main } = await import('../../../scripts/x402/buyer');
+      expect(await main()).toBe(1);
+    } finally {
+      process.argv = argv; global.fetch = realFetch; log.mockRestore();
+    }
+    expect(lines[lines.length - 1]).toBe('FAILED transport echo: [redacted] / [redacted]');
+    expect(lines.join('\n')).not.toContain(sig.slice(2));
   });
 });

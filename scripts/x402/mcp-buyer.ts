@@ -23,7 +23,7 @@ import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/
 import { createx402MCPClient } from '@x402/mcp';
 import { ExactEvmScheme } from '@x402/evm/exact/client';
 import { privateKeyToAccount } from 'viem/accounts';
-import { describeAuthorization, describeRequirements, formatLine, parseMaxUsd, secretsOf, tokenSecrets } from './buyer';
+import { describeAuthorization, describeRequirements, failureLine, formatLine, parseMaxUsd, secretsOf, startupSecrets, tokenSecrets } from './buyer';
 
 export const PAYABLE_TOOLS = ['transcribe', 'query_collection'] as const;
 export type PayableTool = (typeof PAYABLE_TOOLS)[number];
@@ -92,74 +92,83 @@ export async function main(): Promise<number> {
   const args = parseArgs(process.argv);
   let secrets = secretsOf(args);
   const print = (label: string, value: unknown) => console.log(formatLine(label, value, secrets));
-  const account = privateKeyToAccount(args.key as `0x${string}`);
-  print('buyer', account.address);
-  print('spend cap per payment', args.maxUsd);
-  print('1. call', `${args.tool} on ${args.mcp}`);
 
-  // Never `spendControls: false`, which also drops the default-asset allow-list.
-  const client = createx402MCPClient({
-    name: 'llmexpert-mcp-buyer',
-    version: '1.0.0',
-    schemes: [{ network: 'eip155:*', client: new ExactEvmScheme(account) }],
-    spendControls: { maxAmountPerPayment: args.maxUsd },
-    autoPayment: true,
-    onPaymentRequested: ({ paymentRequired }) => {
-      print('   payment required', describeRequirements(paymentRequired.accepts[0]));
-      return true;
-    },
-  });
-  client.paymentClient.onAfterPaymentCreation(async (context) => {
-    secrets = secretsOf(args, context.paymentPayload);
-    print('2. signed authorization', describeAuthorization(context.paymentPayload));
-  });
-  await client.connect(new StreamableHTTPClientTransport(new URL(args.mcp)));
+  // Every failure from here on goes through the scoped redactor, which holds the signature as
+  // soon as one exists (T4-P2 rework 1).
   try {
-    const result = await client.callTool(args.tool, args.args);
-    print('3. result', { isError: Boolean(result.isError), paymentMade: result.paymentMade });
-    if (result.paymentResponse) print('   x402/payment-response', result.paymentResponse);
-    const body = resultBody(result);
-    // The buyer's own collection token: registered for redaction BEFORE anything else prints,
-    // then shown exactly once, on its own line (as buyer.ts).
-    const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
-    if (token) {
-      secrets = [...secrets, ...tokenSecrets(token)];
-      console.log(`   collection_token (store this, shown once): ${token}`);
-    }
-    print('   body', body ?? (result.content as Array<{ text?: string }>)[0]?.text ?? null);
-    if (result.isError || !body) return 1;
+    const account = privateKeyToAccount(args.key as `0x${string}`);
+    print('buyer', account.address);
+    print('spend cap per payment', args.maxUsd);
+    print('1. call', `${args.tool} on ${args.mcp}`);
 
-    if (args.poll && args.tool === 'transcribe' && token && typeof body.job_id === 'string') {
-      const reader = new Client({ name: 'llmexpert-mcp-buyer-reader', version: '1.0.0' });
-      await reader.connect(new StreamableHTTPClientTransport(new URL(args.mcp), {
-        requestInit: { headers: { Authorization: `Bearer ${token}` } },
-      }));
-      try {
-        let job: Record<string, unknown> = body;
-        for (let i = 0; i < 120 && !TERMINAL.includes(String(job.status)); i++) {
-          await new Promise((r) => setTimeout(r, 10_000));
-          job = resultBody(await reader.callTool({ name: 'get_status', arguments: { job_id: body.job_id } })) ?? job;
-          print('4. job', { status: job.status, videos: job.videos });
-        }
-        const yt = youtubeId(args.args.url);
-        if (yt) {
-          const t = await reader.callTool({ name: 'get_transcript', arguments: { youtube_id: yt, format: 'text' } });
-          const text = (t.content as Array<{ text?: string }>)[0]?.text ?? '';
-          print('5. transcript', `${t.isError ? 'error' : 'ok'} ${text.slice(0, 300)}`);
-        }
-      } finally {
-        await reader.close();
+    // Never `spendControls: false`, which also drops the default-asset allow-list.
+    const client = createx402MCPClient({
+      name: 'llmexpert-mcp-buyer',
+      version: '1.0.0',
+      schemes: [{ network: 'eip155:*', client: new ExactEvmScheme(account) }],
+      spendControls: { maxAmountPerPayment: args.maxUsd },
+      autoPayment: true,
+      onPaymentRequested: ({ paymentRequired }) => {
+        print('   payment required', describeRequirements(paymentRequired.accepts[0]));
+        return true;
+      },
+    });
+    client.paymentClient.onAfterPaymentCreation(async (context) => {
+      secrets = secretsOf(args, context.paymentPayload);
+      print('2. signed authorization', describeAuthorization(context.paymentPayload));
+    });
+    await client.connect(new StreamableHTTPClientTransport(new URL(args.mcp)));
+    try {
+      const result = await client.callTool(args.tool, args.args);
+      print('3. result', { isError: Boolean(result.isError), paymentMade: result.paymentMade });
+      if (result.paymentResponse) print('   x402/payment-response', result.paymentResponse);
+      const body = resultBody(result);
+      // The buyer's own collection token: registered for redaction BEFORE anything else prints,
+      // then shown exactly once, on its own line (as buyer.ts).
+      const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
+      if (token) {
+        secrets = [...secrets, ...tokenSecrets(token)];
+        console.log(`   collection_token (store this, shown once): ${token}`);
       }
+      print('   body', body ?? (result.content as Array<{ text?: string }>)[0]?.text ?? null);
+      if (result.isError || !body) return 1;
+
+      if (args.poll && args.tool === 'transcribe' && token && typeof body.job_id === 'string') {
+        const reader = new Client({ name: 'llmexpert-mcp-buyer-reader', version: '1.0.0' });
+        await reader.connect(new StreamableHTTPClientTransport(new URL(args.mcp), {
+          requestInit: { headers: { Authorization: `Bearer ${token}` } },
+        }));
+        try {
+          let job: Record<string, unknown> = body;
+          for (let i = 0; i < 120 && !TERMINAL.includes(String(job.status)); i++) {
+            await new Promise((r) => setTimeout(r, 10_000));
+            job = resultBody(await reader.callTool({ name: 'get_status', arguments: { job_id: body.job_id } })) ?? job;
+            print('4. job', { status: job.status, videos: job.videos });
+          }
+          const yt = youtubeId(args.args.url);
+          if (yt) {
+            const t = await reader.callTool({ name: 'get_transcript', arguments: { youtube_id: yt, format: 'text' } });
+            const text = (t.content as Array<{ text?: string }>)[0]?.text ?? '';
+            print('5. transcript', `${t.isError ? 'error' : 'ok'} ${text.slice(0, 300)}`);
+          }
+        } finally {
+          await reader.close();
+        }
+      }
+      return 0;
+    } finally {
+      await client.close();
     }
-    return 0;
-  } finally {
-    await client.close();
+  } catch (error: unknown) {
+    console.log(failureLine(error, secrets));
+    return 1;
   }
 }
 
 if (require.main === module) {
+  // Only start-up failures reach here (main catches the rest); the key is known from argv/env.
   main().then(code => process.exit(code)).catch((error: unknown) => {
-    console.log(`FAILED ${error instanceof Error ? error.message.split('\n')[0] : 'error'}`);
+    console.log(failureLine(error, startupSecrets(process.argv)));
     process.exit(1);
   });
 }

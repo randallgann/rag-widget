@@ -92,6 +92,23 @@ export function tokenSecrets(token: string): string[] {
   return [token, token.startsWith('ct_') ? token.slice(3) : token].filter(v => v.length >= 8);
 }
 
+/**
+ * The secrets known before main() runs: the key from --key or X402_BUYER_KEY, unvalidated, so a
+ * start-up failure that echoes it is still redacted.
+ */
+export function startupSecrets(argv: string[], env: NodeJS.ProcessEnv = process.env): string[] {
+  const i = argv.indexOf('--key');
+  const key = (i >= 0 ? argv[i + 1] : undefined) ?? env.X402_BUYER_KEY;
+  return key ? secretsOf({ key }) : [];
+}
+
+/** The one failure line: every known secret replaced, then only the first line of the message. */
+export function failureLine(error: unknown, secrets: string[]): string {
+  let text = error instanceof Error ? error.message : 'error';
+  for (const s of secrets) text = text.split(s).join('[redacted]');
+  return `FAILED ${text.split('\n')[0]}`;
+}
+
 /** One output line, with any secret replaced: the last line of defence for the printing above. */
 export function formatLine(label: string, value: unknown, secrets: string[]): string {
   let text = `${label}: ${typeof value === 'string' ? value : JSON.stringify(value)}`;
@@ -114,68 +131,77 @@ export async function main(): Promise<number> {
   const args = parseArgs(process.argv);
   let secrets = secretsOf(args);
   const print = (label: string, value: unknown) => console.log(formatLine(label, value, secrets));
-  const account = privateKeyToAccount(args.key as `0x${string}`);
-  print('buyer', account.address);
-  print('spend cap per payment', args.maxUsd);
 
-  const request = paidRequest(args);
-  const unpaid = await fetch(request.url, request.init);
-  print('1. unpaid', `${unpaid.status} ${request.init.method} ${request.url}`);
-  const required = unpaid.headers.get('PAYMENT-REQUIRED');
-  if (unpaid.status !== 402 || !required) {
-    print('   body', await unpaid.text());
+  // Every failure from here on goes through the scoped redactor, which holds the signature as
+  // soon as one exists (T4-P2 rework 1).
+  try {
+    const account = privateKeyToAccount(args.key as `0x${string}`);
+    print('buyer', account.address);
+    print('spend cap per payment', args.maxUsd);
+
+    const request = paidRequest(args);
+    const unpaid = await fetch(request.url, request.init);
+    print('1. unpaid', `${unpaid.status} ${request.init.method} ${request.url}`);
+    const required = unpaid.headers.get('PAYMENT-REQUIRED');
+    if (unpaid.status !== 402 || !required) {
+      print('   body', await unpaid.text());
+      return 1;
+    }
+    const paymentRequired = decodePaymentRequiredHeader(required);
+    print('   402 requirements', describeRequirements(paymentRequired.accepts[0]));
+
+    // Raise the SDK's USD cap (the constructor takes only a selector, so it is set here); never
+    // `spendControls: false`, which also drops the default-asset allow-list.
+    const client = new x402Client().setSpendControls({ maxAmountPerPayment: args.maxUsd });
+    registerExactEvmScheme(client, { signer: account });
+    client.onAfterPaymentCreation(async (context) => {
+      secrets = secretsOf(args, context.paymentPayload);
+      print('2. signed authorization', describeAuthorization(context.paymentPayload));
+    });
+    const paidFetch = wrapFetchWithPayment(fetch, client);
+    const paid = await paidFetch(request.url, request.init);
+    print('3. paid', paid.status);
+    const settlement = paid.headers.get('PAYMENT-RESPONSE');
+    if (settlement) print('   PAYMENT-RESPONSE', decodePaymentResponseHeader(settlement));
+    const body = (await paid.json().catch(() => null)) as Record<string, unknown> | null;
+    // The buyer's own collection token: registered for redaction BEFORE anything else prints,
+    // then shown exactly once, on its own line (lead ruling, T3-P4 review).
+    const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
+    if (token) {
+      secrets = [...secrets, ...tokenSecrets(token)];
+      console.log(`   collection_token (store this, shown once): ${token}`);
+    }
+    print('   body', body);
+    if (!paid.ok || !body) return 1;
+
+    if (args.poll && token && typeof body.job_id === 'string') {
+      let job: Record<string, unknown> = body;
+      for (let i = 0; i < 120 && !['completed', 'partial', 'failed'].includes(String(job.status)); i++) {
+        await new Promise(r => setTimeout(r, 10_000));
+        const r = tokenRequest(args.origin, `/v1/jobs/${body.job_id}`, token);
+        job = (await (await fetch(r.url, r.init)).json()) as Record<string, unknown>;
+        print('4. job', { status: job.status, videos: job.videos });
+      }
+      const sources = tokenRequest(args.origin, `/v1/channels/${body.collection_id}/sources`, token);
+      const list = (await (await fetch(sources.url, sources.init)).json()) as { data?: { youtube_video_id?: string }[] };
+      const yt = list.data?.[0]?.youtube_video_id;
+      if (yt) {
+        const t = tokenRequest(args.origin, `/v1/videos/${yt}/transcript?format=text`, token);
+        const res = await fetch(t.url, t.init);
+        print('5. transcript', `${res.status} ${(await res.text()).slice(0, 300)}`);
+      }
+    }
+    return 0;
+  } catch (error: unknown) {
+    console.log(failureLine(error, secrets));
     return 1;
   }
-  const paymentRequired = decodePaymentRequiredHeader(required);
-  print('   402 requirements', describeRequirements(paymentRequired.accepts[0]));
-
-  // Raise the SDK's USD cap (the constructor takes only a selector, so it is set here); never
-  // `spendControls: false`, which also drops the default-asset allow-list.
-  const client = new x402Client().setSpendControls({ maxAmountPerPayment: args.maxUsd });
-  registerExactEvmScheme(client, { signer: account });
-  client.onAfterPaymentCreation(async (context) => {
-    secrets = secretsOf(args, context.paymentPayload);
-    print('2. signed authorization', describeAuthorization(context.paymentPayload));
-  });
-  const paidFetch = wrapFetchWithPayment(fetch, client);
-  const paid = await paidFetch(request.url, request.init);
-  print('3. paid', paid.status);
-  const settlement = paid.headers.get('PAYMENT-RESPONSE');
-  if (settlement) print('   PAYMENT-RESPONSE', decodePaymentResponseHeader(settlement));
-  const body = (await paid.json().catch(() => null)) as Record<string, unknown> | null;
-  // The buyer's own collection token: registered for redaction BEFORE anything else prints,
-  // then shown exactly once, on its own line (lead ruling, T3-P4 review).
-  const token = typeof body?.collection_token === 'string' ? body.collection_token : null;
-  if (token) {
-    secrets = [...secrets, ...tokenSecrets(token)];
-    console.log(`   collection_token (store this, shown once): ${token}`);
-  }
-  print('   body', body);
-  if (!paid.ok || !body) return 1;
-
-  if (args.poll && token && typeof body.job_id === 'string') {
-    let job: Record<string, unknown> = body;
-    for (let i = 0; i < 120 && !['completed', 'partial', 'failed'].includes(String(job.status)); i++) {
-      await new Promise(r => setTimeout(r, 10_000));
-      const r = tokenRequest(args.origin, `/v1/jobs/${body.job_id}`, token);
-      job = (await (await fetch(r.url, r.init)).json()) as Record<string, unknown>;
-      print('4. job', { status: job.status, videos: job.videos });
-    }
-    const sources = tokenRequest(args.origin, `/v1/channels/${body.collection_id}/sources`, token);
-    const list = (await (await fetch(sources.url, sources.init)).json()) as { data?: { youtube_video_id?: string }[] };
-    const yt = list.data?.[0]?.youtube_video_id;
-    if (yt) {
-      const t = tokenRequest(args.origin, `/v1/videos/${yt}/transcript?format=text`, token);
-      const res = await fetch(t.url, t.init);
-      print('5. transcript', `${res.status} ${(await res.text()).slice(0, 300)}`);
-    }
-  }
-  return 0;
 }
 
 if (require.main === module) {
+  // Only start-up failures reach here (main catches the rest); the key is known from argv/env.
   main().then(code => process.exit(code)).catch((error: unknown) => {
-    console.log(`FAILED ${error instanceof Error ? error.message.split('\n')[0] : 'error'}`);
+    console.log(failureLine(error, startupSecrets(process.argv)));
     process.exit(1);
   });
 }

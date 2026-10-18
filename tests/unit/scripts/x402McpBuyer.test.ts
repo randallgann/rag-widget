@@ -111,3 +111,40 @@ describe('mcp-buyer main: cap, key, signature and token handling', () => {
     expect(lines.some(l => l.startsWith('   x402/payment-response'))).toBe(true);
   });
 });
+
+describe('mcp-buyer main: failures after signing (T4-P2 rework 1)', () => {
+  it('a callTool throw that echoes the signature is caught inside main and redacted', async () => {
+    const sig = `0x${'ab'.repeat(65)}`;
+    jest.resetModules();
+    jest.doMock('@x402/mcp', () => ({
+      createx402MCPClient: () => {
+        let after: ((c: unknown) => Promise<void>) | undefined;
+        return {
+          paymentClient: { onAfterPaymentCreation: (cb: (c: unknown) => Promise<void>) => { after = cb; } },
+          connect: async () => undefined,
+          close: async () => undefined,
+          callTool: async () => {
+            await after?.({ paymentPayload: { payload: { signature: sig, authorization: { nonce: `0x${'cd'.repeat(32)}` } } } });
+            throw new Error(`remote MCP failure echo: ${sig}\nmore`);
+          },
+        };
+      },
+    }));
+    jest.doMock('@x402/evm/exact/client', () => ({ ExactEvmScheme: class { constructor(_a: unknown) { /* offline */ } } }));
+    jest.doMock('viem/accounts', () => ({ privateKeyToAccount: () => ({ address: '0xbuyer' }) }));
+    jest.doMock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({ StreamableHTTPClientTransport: class { constructor(_u: unknown) { /* offline */ } } }));
+    const lines: string[] = [];
+    const log = jest.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { lines.push(a.join(' ')); });
+    const argv = process.argv;
+    process.argv = ['node', 'mcp-buyer', '--key', `0x${'7'.repeat(64)}`, ...MCP, '--tool', 'query_collection', '--args', '{"collection_id":"c","query":"q"}'];
+    try {
+      const { main } = await import('../../../scripts/x402/mcp-buyer');
+      expect(await main()).toBe(1);
+    } finally {
+      process.argv = argv; log.mockRestore();
+    }
+    expect(lines[lines.length - 1]).toBe('FAILED remote MCP failure echo: [redacted]');
+    expect(lines.join('\n')).not.toContain(sig.slice(2));
+    expect(lines.join('\n')).not.toContain('7'.repeat(64));
+  });
+});
