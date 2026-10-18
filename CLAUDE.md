@@ -288,8 +288,12 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   - `verified → failed` (refused) | `unknown` (R8) | `settled`;
   - `settled` + `creditUsd` happen in one transaction, then the job or query debits that credit;
   - `settled → credited`: the job or query failed after settle, and the money stays as credit;
-  - `unknown` or stale `verified` (a crash mid-settle) → reconciled by hand with
-    `scripts/x402-reconcile-credit.ts` (dry-run by default). The chain decides, through USDC
+  - `unknown` or stale `verified` (a crash mid-settle) → reconciled by hand with the reconcile CLI
+    (`src/scripts/x402-reconcile-credit.ts`, compiled to `dist/scripts/`, so it ships in the image),
+    dry-run by default. In the cluster:
+    `kubectl -n rag-widget exec deploy/api-service -- node dist/scripts/x402-reconcile-credit.js --payment <id> [--tx <hash>] [--apply]`
+    (the pod already carries the app's `DB_*` and `X402_*` env; `X402_RPC_URL` is optional).
+    Locally: `npx ts-node scripts/x402-reconcile-credit.ts …` (a shim). The chain decides, through USDC
     `authorizationState(payer, nonce)`. If used, the operator passes `--tx`. Its receipt must
     carry, from USDC, both `AuthorizationUsed(payer, nonce)` and `Transfer(payer → pay_to,
     amount)`, and the row goes `→ settled → credited`. A used nonce without that transfer is
@@ -332,7 +336,10 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
 - **Buyer (live check):** `X402_BUYER_KEY=… npx ts-node scripts/x402/buyer.ts --url <yt> [--poll]`
   or `--collection <id> --query "…"`. The key comes from the shell only and is never printed;
   the returned collection token is printed once on a labelled line, then redacted; token reads
-  are bearer only.
+  are bearer only. `X402_BUYER_MAX_USD` / `--max-usd` (default `$1`, the SDK's own default) is the
+  per-payment spend cap, printed once. Above it the SDK refuses client-side, before signing
+  ("rejected by spendControls.maxAmountPerPayment"), so raise it for a quote above a dollar, e.g.
+  `$1.10` for a 10-minute video. The cap never goes to `false`, which would drop the asset allow-list.
 - **Probe:** `npx ts-node scripts/x402/facilitator-probe.ts [--domain-only]`. It is read-only
   (on-chain domain check, `/supported`, an unpaid verify) and is run by the owner before a
   live check, with values in the shell only.

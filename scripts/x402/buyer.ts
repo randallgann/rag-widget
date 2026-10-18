@@ -7,10 +7,12 @@
  *   X402_BUYER_KEY=0x… npx ts-node scripts/x402/buyer.ts --url https://www.youtube.com/watch?v=… [--poll]
  *   X402_BUYER_KEY=0x… npx ts-node scripts/x402/buyer.ts --collection <id> --query "…"
  *
- * Options: --origin (default https://llmexpert.io), --key (else X402_BUYER_KEY), --poll (after
- * a transcribe: poll GET /v1/jobs/{id} with Authorization: Bearer <collection_token> until
- * terminal, then fetch the first video's transcript by the same bearer; never the query form,
- * R13).
+ * Options: --origin (default https://llmexpert.io), --key (else X402_BUYER_KEY), --max-usd (else
+ * X402_BUYER_MAX_USD, default $1: the SDK's per-payment spend cap; above it the client refuses
+ * before signing, so raise it for a quote above a dollar, e.g. --max-usd 1.10 for a 10-minute
+ * video), --poll (after a transcribe: poll GET /v1/jobs/{id} with Authorization: Bearer
+ * <collection_token> until terminal, then fetch the first video's transcript by the same bearer;
+ * never the query form, R13).
  */
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@x402/core/http';
 import type { PaymentPayload, PaymentRequirements } from '@x402/core/types';
@@ -21,6 +23,8 @@ import { privateKeyToAccount } from 'viem/accounts';
 export interface BuyerArgs {
   origin: string;
   key: string;
+  /** The per-payment spend cap, as `$N` or `$N.NN` (the SDK's `maxAmountPerPayment`). */
+  maxUsd: string;
   url?: string;
   collection?: string;
   query?: string;
@@ -28,6 +32,7 @@ export interface BuyerArgs {
 }
 
 const KEY = /^0x[0-9a-fA-F]{64}$/;
+const USD = /^\$?(\d+(?:\.\d{1,2})?)$/;
 
 export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env): BuyerArgs {
   const value = (name: string) => {
@@ -36,9 +41,12 @@ export function parseArgs(argv: string[], env: NodeJS.ProcessEnv = process.env):
   };
   const key = value('--key') ?? env.X402_BUYER_KEY ?? '';
   if (!KEY.test(key)) throw new Error('a buyer key is required: --key or X402_BUYER_KEY (0x + 64 hex)');
+  const cap = USD.exec((value('--max-usd') ?? env.X402_BUYER_MAX_USD ?? '$1').trim());
+  if (!cap) throw new Error('a buyer cap must be a USD amount like $1.10');
   const args: BuyerArgs = {
     origin: (value('--origin') ?? 'https://llmexpert.io').replace(/\/+$/, ''),
     key,
+    maxUsd: `$${cap[1]}`,
     url: value('--url'),
     collection: value('--collection'),
     query: value('--query'),
@@ -102,6 +110,7 @@ export async function main(): Promise<number> {
   const print = (label: string, value: unknown) => console.log(formatLine(label, value, secrets));
   const account = privateKeyToAccount(args.key as `0x${string}`);
   print('buyer', account.address);
+  print('spend cap per payment', args.maxUsd);
 
   const request = paidRequest(args);
   const unpaid = await fetch(request.url, request.init);
@@ -114,7 +123,9 @@ export async function main(): Promise<number> {
   const paymentRequired = decodePaymentRequiredHeader(required);
   print('   402 requirements', describeRequirements(paymentRequired.accepts[0]));
 
-  const client = new x402Client();
+  // Raise the SDK's USD cap (the constructor takes only a selector, so it is set here); never
+  // `spendControls: false`, which also drops the default-asset allow-list.
+  const client = new x402Client().setSpendControls({ maxAmountPerPayment: args.maxUsd });
   registerExactEvmScheme(client, { signer: account });
   client.onAfterPaymentCreation(async (context) => {
     secrets = secretsOf(args, context.paymentPayload);

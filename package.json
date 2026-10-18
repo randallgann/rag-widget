@@ -92,6 +92,7 @@
     "stemmer": "^2.0.1",
     "stripe": "^18.4.0",
     "uuid": "^11.1.0",
+    "viem": "2.57.7",
     "winston": "^3.10.0",
     "youtube-dl-exec": "^3.1.7"
   },
@@ -141,7 +142,6 @@
     "ts-node": "^10.9.1",
     "tsconfig-paths": "^4.2.0",
     "typescript": "^5.2.2",
-    "viem": "2.57.7",
     "webpack": "^5.98.0",
     "webpack-cli": "^6.0.1",
     "webpack-dev-server": "^5.2.0"

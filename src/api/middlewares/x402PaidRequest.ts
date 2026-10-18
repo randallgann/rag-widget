@@ -379,7 +379,7 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
     });
   } catch (error: unknown) {
     // The money moved but is not recorded as credit. Mark the row unknown (with the hash) so
-    // reconciliation (scripts/x402-reconcile-credit.ts) can credit it, and say so.
+    // reconciliation (src/scripts/x402-reconcile-credit.ts) can credit it, and say so.
     await x402Ledger.markUnknown(payment.id, { txHash, error: 'settled; ledger or credit failed' }).catch(() => false);
     logPaymentFailure({
       event: 'x402-ledger-failed', cause: 'ours', category: 'credit-failed', ...logLine(ctx, requirements, payload, resource),

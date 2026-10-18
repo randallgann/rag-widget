@@ -95,7 +95,7 @@ export const x402Ledger = {
   },
 
   /**
-   * Reconciliation (R8/R16, scripts/x402-reconcile-credit.ts): an `unknown` payment, or a stale
+   * Reconciliation (R8/R16, src/scripts/x402-reconcile-credit.ts): an `unknown` payment, or a stale
    * `verified` one (a crash mid-settle), whose authorization the chain shows as used.
    * -> settled with the checked hash; the caller then credits the wallet and marks it
    * credited, in the same transaction.

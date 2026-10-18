@@ -15,6 +15,17 @@ describe('buyer script', () => {
     expect(() => parseArgs(['--key', KEY], {})).toThrow(/--url .* or --collection and --query/);
   });
 
+  it('the spend cap defaults to $1, takes X402_BUYER_MAX_USD, and --max-usd wins; a non-amount is refused', () => {
+    const env = { X402_BUYER_KEY: KEY };
+    expect(parseArgs(['--url', 'u'], env).maxUsd).toBe('$1');
+    expect(parseArgs(['--url', 'u'], { ...env, X402_BUYER_MAX_USD: '2.50' }).maxUsd).toBe('$2.50');
+    expect(parseArgs(['--url', 'u', '--max-usd', '$1.10'], { ...env, X402_BUYER_MAX_USD: '2.50' }).maxUsd).toBe('$1.10');
+    expect(parseArgs(['--url', 'u', '--max-usd', '3'], env).maxUsd).toBe('$3');
+    for (const bad of ['', 'one', '$1.105', '-1', '1e3', '$', '1,10']) {
+      expect(() => parseArgs(['--url', 'u', '--max-usd', bad], env)).toThrow('a buyer cap must be a USD amount like $1.10');
+    }
+  });
+
   it('the paid request carries no credential, only JSON (x402 adds PAYMENT-SIGNATURE)', () => {
     const t = paidRequest({ origin: 'https://llmexpert.test', url: 'https://youtu.be/aaaaaaaaaaa' });
     expect(t.url).toBe('https://llmexpert.test/v1/transcribe');
@@ -48,16 +59,22 @@ describe('buyer script', () => {
   });
 });
 
-describe('buyer main: the returned collection token (lead ruling, T3-P4 review)', () => {
+describe('buyer main: the returned collection token (lead ruling, T3-P4 review) and the spend cap', () => {
   it('is printed exactly once, on its own labelled line, and redacted in every other line including the body dump', async () => {
     const token = 'ct_synthetic-test-only-never-valid-0001';
+    const ctorArgs: unknown[][] = [];
+    const controls: unknown[] = [];
     jest.resetModules();
     jest.doMock('@x402/core/http', () => ({
       decodePaymentRequiredHeader: () => ({ accepts: [{ network: 'eip155:84532', amount: '1', asset: '0xa', payTo: '0xb', maxTimeoutSeconds: 120 }] }),
       decodePaymentResponseHeader: () => ({ success: true }),
     }));
     jest.doMock('@x402/fetch', () => ({
-      x402Client: class { onAfterPaymentCreation() { /* no signing offline */ } },
+      x402Client: class {
+        constructor(...a: unknown[]) { ctorArgs.push(a); }
+        setSpendControls(c: unknown) { controls.push(c); return this; }
+        onAfterPaymentCreation() { /* no signing offline */ }
+      },
       wrapFetchWithPayment: () => async () => ({ ok: true, status: 202, headers: new Headers(), json: async () => ({ collection_token: token, job_id: 'j1', collection_id: 'c1', status: 'completed', echo: token }) }),
     }));
     jest.doMock('@x402/evm/exact/client', () => ({ registerExactEvmScheme: () => undefined }));
@@ -81,5 +98,12 @@ describe('buyer main: the returned collection token (lead ruling, T3-P4 review)'
     expect(tokenLine).toBeLessThan(bodyLine);
     expect(lines[bodyLine]).toContain('"collection_token":"[redacted]"');
     expect(lines.join('\n')).not.toContain('7'.repeat(64));
+    // The cap: the SDK's default $1 set explicitly (never `false`, never via the selector argument),
+    // printed once, before the unpaid request.
+    expect(ctorArgs).toEqual([[]]);
+    expect(controls).toEqual([{ maxAmountPerPayment: '$1' }]);
+    const capLines = lines.filter(l => l.startsWith('spend cap per payment'));
+    expect(capLines).toEqual(['spend cap per payment: $1']);
+    expect(lines.indexOf(capLines[0])).toBeLessThan(lines.findIndex(l => l.startsWith('1. unpaid')));
   });
 });

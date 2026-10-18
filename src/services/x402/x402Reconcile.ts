@@ -6,7 +6,7 @@ import { x402Ledger } from './x402Ledger';
 
 /**
  * Reconciliation of an x402 payment whose outcome we do not know (T3-P3, rulings R8, R16),
- * for scripts/x402-reconcile-credit.ts. Two kinds of row qualify:
+ * for src/scripts/x402-reconcile-credit.ts. Two kinds of row qualify:
  *
  *   unknown          settle was attempted and its outcome not confirmed (the payer got 502,
  *                    or a 500 "do not pay again" when the credit failed after settle, R17)
