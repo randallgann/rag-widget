@@ -55,6 +55,13 @@ spec:
             name: api-service
             port:
               number: 3001
+      - path: /collections
+        pathType: Prefix
+        backend:
+          service:
+            name: api-service
+            port:
+              number: 3001
       - path: /widgets
         pathType: Prefix
         backend:

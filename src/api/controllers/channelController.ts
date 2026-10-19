@@ -90,8 +90,9 @@ export const getAllChannels = async (req: Request, res: Response, next: NextFunc
     }
     
     // Get channels for this user (without videos to fix performance with large channels)
+    // Issue #14: API collections (kind = 'collection') have their own page, /collections
     const channels = await Channel.findAll({
-      where: { userId: user.id },
+      where: { userId: user.id, kind: 'channel' },
       order: [['createdAt', 'DESC']]
     });
 

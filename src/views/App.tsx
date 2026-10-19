@@ -23,6 +23,7 @@ import { getLandingPageUrl } from '../utils/urlUtils';
 const ChannelsPage = React.lazy(() => import('./channels'));
 const ChannelDetailPage = React.lazy(() => import('./channels/detail'));
 const ChannelChat = React.lazy(() => import('./channels/chat'));
+const CollectionsPage = React.lazy(() => import('./collections'));
 const BillingPage = React.lazy(() => import('./settings/billing'));
 const MyAccountPage = React.lazy(() => import('./settings/account'));
 const UploadPage = React.lazy(() => import('./upload'));
@@ -959,6 +960,16 @@ const App: React.FC = () => {
                         <ErrorBoundary fallbackMessage="Failed to load channels">
                           <React.Suspense fallback={<ChannelsSkeleton />}>
                             <ChannelsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
+                          </React.Suspense>
+                        </ErrorBoundary>
+                      );
+                    }} />
+
+                    <Route exact path="/collections" render={() => {
+                      return (
+                        <ErrorBoundary fallbackMessage="Failed to load collections">
+                          <React.Suspense fallback={<TableSkeleton rows={4} columns={7} />}>
+                            <CollectionsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
                           </React.Suspense>
                         </ErrorBoundary>
                       );

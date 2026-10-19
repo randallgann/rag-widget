@@ -82,6 +82,7 @@ jest.mock('@/db/models/Video', () => ({
 import { getDashboardStats, getUserWidgets } from '@/api/controllers/dashboardController';
 import { getWidgets } from '@/api/controllers/widgetController';
 import { userService } from '@/services/userService';
+import Channel from '@/db/models/Channel';
 import {
   sharedFixture,
   assertSeedSanity,
@@ -151,6 +152,16 @@ describe('F-04 — standalone widgets are owned via user_id, at all three sites'
       const res = makeRes();
       await getDashboardStats(makeReq('auth0|ub'), res, next);
       expect(payloadOf(res).videoCount).toBe(0);
+    });
+
+    it('issue #14 R1: channelCount counts kind = channel only, so API collections are not channels', async () => {
+      const countSpy = jest.spyOn(Channel, 'count');
+      try {
+        await getDashboardStats(makeReq('auth0|ua'), makeRes(), next);
+        expect(countSpy).toHaveBeenCalledWith({ where: { userId: 'ua', kind: 'channel' } });
+      } finally {
+        countSpy.mockRestore();
+      }
     });
   });
 

@@ -45,6 +45,8 @@ export interface ChannelRow {
   id: string;
   name: string;
   userId: string;
+  // channels.kind (migration 015); every seeded row is a YouTube channel, the column's default
+  kind: 'channel' | 'collection';
   status: string;
   contextId: string | null;
   knowledgeContextId: string | null;
@@ -194,11 +196,11 @@ export function seedOwnership(): OwnershipFixture {
     channels: [
       // CH1's name is DELIBERATELY different from kc1's displayName ('AI News'). If they matched,
       // "always use the channel name" would be an UNDETECTABLE mutation of the overview controller.
-      { id: 'ch1', name: 'UC Berkeley AI', userId: 'ua', status: 'active', contextId: 'ai-news', knowledgeContextId: 'kc1' },
+      { id: 'ch1', name: 'UC Berkeley AI', userId: 'ua', kind: 'channel', status: 'active', contextId: 'ai-news', knowledgeContextId: 'kc1' },
       // CH2's KC row has displayName: null -> the overview must fall back to the CHANNEL's name.
-      { id: 'ch2', name: 'Claude', userId: 'ua', status: 'active', contextId: 'claude', knowledgeContextId: 'kc2' },
-      { id: 'ch3', name: 'UC Channel', userId: 'uc', status: 'active', contextId: 'uc-ctx', knowledgeContextId: 'kc3' },
-      { id: 'ch4', name: 'Orphan Channel', userId: 'un', status: 'active', contextId: null, knowledgeContextId: null },
+      { id: 'ch2', name: 'Claude', userId: 'ua', kind: 'channel', status: 'active', contextId: 'claude', knowledgeContextId: 'kc2' },
+      { id: 'ch3', name: 'UC Channel', userId: 'uc', kind: 'channel', status: 'active', contextId: 'uc-ctx', knowledgeContextId: 'kc3' },
+      { id: 'ch4', name: 'Orphan Channel', userId: 'un', kind: 'channel', status: 'active', contextId: null, knowledgeContextId: null },
     ],
     widgets: [
       { id: 'wa1', name: 'WA1 channel-bound', userId: 'ua', channelId: 'ch1', knowledgeContextId: 'kc1', slug: null, status: 'active' },

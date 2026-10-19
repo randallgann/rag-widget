@@ -27,7 +27,7 @@ jest.mock('@/db/models/Channel', () => ({
 
 jest.mock('@/db/models/Video', () => ({
   __esModule: true,
-  default: { findOne: mockFn(), findByPk: mockFn(), create: mockFn(), init: mockFn() }
+  default: { findOne: mockFn(), findByPk: mockFn(), create: mockFn(), init: mockFn(), findAll: mockFn() }
 }));
 
 jest.mock('@/db/models/Folder', () => ({
@@ -37,7 +37,7 @@ jest.mock('@/db/models/Folder', () => ({
 
 jest.mock('@/services/userService', () => ({
   __esModule: true,
-  userService: { findOrCreateUser: mockFn(), findByAuth0Id: mockFn() }
+  userService: { findOrCreateUser: mockFn(), findByAuth0Id: mockFn(), getUserByAuth0Id: mockFn() }
 }));
 
 jest.mock('@/services/youtube/channelService', () => ({
@@ -60,11 +60,17 @@ jest.mock('@/config/environment', () => ({
 }));
 
 // Now import after mocks are set up
-import { validateChannel } from '@/api/controllers/channelController';
+import { validateChannel, getAllChannels } from '@/api/controllers/channelController';
 import * as youtubeService from '@/services/youtube/fetcher';
+import Channel from '@/db/models/Channel';
+import Video from '@/db/models/Video';
+import { userService } from '@/services/userService';
 
 type MockFn = jest.Mock<any>;
 const mockValidateYouTubeChannel = youtubeService.validateYouTubeChannel as MockFn;
+const mockChannelFindAll = Channel.findAll as unknown as MockFn;
+const mockVideoFindAll = Video.findAll as unknown as MockFn;
+const mockGetUserByAuth0Id = userService.getUserByAuth0Id as unknown as MockFn;
 
 describe('Channel Controller Unit Tests', () => {
   let req: any;
@@ -165,6 +171,46 @@ describe('Channel Controller Unit Tests', () => {
         status: 'error',
         message: 'Failed to validate channel'
       });
+    });
+  });
+
+  describe('getAllChannels (GET /api/channels)', () => {
+    // One channel and one API collection (migration 015) for user-1, plus another user's channel.
+    const rows = [
+      { id: 'ch-1', userId: 'user-1', kind: 'channel', name: 'A channel' },
+      { id: 'col-1', userId: 'user-1', kind: 'collection', name: 'Transcription 2026-10-17T00:00:00Z' },
+      { id: 'ch-2', userId: 'user-2', kind: 'channel', name: 'Someone else' }
+    ];
+    let next: MockFn;
+
+    beforeEach(() => {
+      next = jest.fn();
+      req = { user: { userId: 'auth0|user-1' } };
+      mockGetUserByAuth0Id.mockResolvedValue({ id: 'user-1' });
+      // Evaluates the equality where-clause the controller passes, so a missing kind filter leaks col-1
+      mockChannelFindAll.mockImplementation(async (opts: unknown) =>
+        rows
+          .filter(r => Object.entries((opts as { where: Record<string, unknown> }).where)
+            .every(([k, v]) => (r as Record<string, unknown>)[k] === v))
+          .map(r => ({ ...r, toJSON: () => ({ ...r }) })));
+      mockVideoFindAll.mockResolvedValue([]);
+    });
+
+    it('queries kind = channel for the signed-in user only', async () => {
+      await getAllChannels(req, res, next);
+
+      expect(mockChannelFindAll).toHaveBeenCalledWith(expect.objectContaining({
+        where: { userId: 'user-1', kind: 'channel' }
+      }));
+    });
+
+    it('does not list API collections', async () => {
+      await getAllChannels(req, res, next);
+
+      expect(next).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(200);
+      const channels = res.json.mock.calls[0][0].data.channels as Array<{ id: string }>;
+      expect(channels.map(c => c.id)).toEqual(['ch-1']);
     });
   });
 });

@@ -156,6 +156,7 @@ describe('THE GATES ARE THEMSELVES GATED — each must THROW on a degraded fixtu
       id: 'ch5',
       name: 'UB Channel',
       userId: 'ub',
+      kind: 'channel',
       status: 'active',
       contextId: 'ub-ctx',
       knowledgeContextId: 'kc5',

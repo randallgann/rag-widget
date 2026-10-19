@@ -29,12 +29,12 @@ export const getDashboardStats = async (
     
     // Get channel count
     const channelCount = await Channel.count({
-      where: { userId: user.id }
+      where: { userId: user.id, kind: 'channel' }
     });
     
     // Get channel IDs for this user
     const channels = await Channel.findAll({
-      where: { userId: user.id },
+      where: { userId: user.id, kind: 'channel' },
       attributes: ['id']
     });
     
@@ -95,7 +95,7 @@ export const getUserChannels = async (
     
     // Get channels for this user
     const channels = await Channel.findAll({
-      where: { userId: user.id }
+      where: { userId: user.id, kind: 'channel' }
     });
     
     return res.status(200).json({
@@ -130,7 +130,7 @@ export const getUserWidgets = async (
     
     // Get channel IDs for this user
     const channels = await Channel.findAll({
-      where: { userId: user.id },
+      where: { userId: user.id, kind: 'channel' },
       attributes: ['id']
     });
     

@@ -94,6 +94,7 @@ import { evalRunnerService } from './services/eval/evalRunnerService';
 import authRoutes from './api/routes/authRoutes';
 import dashboardRoutes from './api/routes/dashboardRoutes';
 import channelRoutes from './api/routes/channelRoutes';
+import collectionRoutes from './api/routes/collectionRoutes';
 import widgetRoutes from './api/routes/widgetRoutes';
 import overviewRoutes from './api/routes/overviewRoutes';
 import queryRoutes from './api/routes/queryRoutes';
@@ -343,6 +344,7 @@ app.use('/api/health', healthRoutes);
 app.use('/api/auth', authRoutes);
 app.use('/api/dashboard', dashboardRoutes);
 app.use('/api/channels', channelRoutes);
+app.use('/api/collections', collectionRoutes);
 app.use('/api/widgets', widgetRoutes);
 app.use('/api/widgets', uspRoutes);  // USP routes are widget-specific
 app.use('/api/widgets', guardrailRoutes);  // Guardrail routes are widget-specific
@@ -394,7 +396,7 @@ app.use('/internal/v1', internalV1Routes);
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/widgets', '/widgets/*', '/knowledge', '/knowledge/*', '/settings', '/settings/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/collections', '/collections/*', '/widgets', '/widgets/*', '/knowledge', '/knowledge/*', '/settings', '/settings/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 

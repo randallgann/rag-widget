@@ -23,6 +23,7 @@ import {
   Cog6ToothIcon,
   TicketIcon,
   RectangleStackIcon,
+  Square3Stack3DIcon,
 } from '@heroicons/react/20/solid';
 import {
   VideoCameraIcon,
@@ -44,10 +45,13 @@ import {
 // Knowledge (/knowledge) is the orientation page — the ownership tree (channels + their
 // widgets + standalone widgets). Visible to ALL users and surfaces: everyone has a knowledge
 // estate, so it is deliberately NOT adminOnly.
+// Collections (/collections) lists the collections created through the Transcription API (issue #14),
+// kept apart from YouTube channels. Read-only; visible to ALL users.
 const navigationItems = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/knowledge', label: 'Knowledge', icon: RectangleStackIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
+  { href: '/collections', label: 'Collections', icon: Square3Stack3DIcon },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
   { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true, surface: 'studio' as const },
   { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true, surface: 'studio' as const },
