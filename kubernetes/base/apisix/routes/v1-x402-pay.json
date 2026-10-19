@@ -63,6 +63,16 @@
       "allow_degradation": true,
       "show_limit_quota_header": false
     },
+    "response-rewrite": {
+      "vars": [["status", "==", 429]],
+      "headers": {
+        "set": {
+          "Content-Type": "application/problem+json",
+          "Retry-After": "60"
+        }
+      },
+      "body": "{\"type\":\"https://api.llmexpert.io/errors/rate-limited\",\"title\":\"Too many requests\",\"status\":429,\"detail\":\"x402 rate-limit of 10 paid requests per minute per address exceeded.\"}"
+    },
     "cors": {
       "allow_origins": "*",
       "allow_methods": "POST,OPTIONS",

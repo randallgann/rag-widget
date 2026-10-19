@@ -25,6 +25,16 @@
       "allow_degradation": true,
       "show_limit_quota_header": false
     },
+    "response-rewrite": {
+      "vars": [["status", "==", 429]],
+      "headers": {
+        "set": {
+          "Content-Type": "application/json",
+          "Retry-After": "60"
+        }
+      },
+      "body": "{\"jsonrpc\":\"2.0\",\"error\":{\"code\":-32000,\"message\":\"Too many requests to the MCP shim from this address.\"},\"id\":null}"
+    },
     "cors": {
       "allow_origins": "*",
       "allow_methods": "GET,POST,DELETE,OPTIONS",

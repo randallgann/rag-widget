@@ -144,6 +144,53 @@ describe('route files', () => {
   });
 });
 
+// Issue #4: limit-count wraps rejected_msg as {"error_msg": "<string>"} with no Retry-After, so each
+// route rewrites its own 429 (D1: Retry-After = the 60 s window; D2: rejected_msg stays as the fallback).
+// v1-api is the exception (R3, option A): its 429 is usually the app's per-key one, relayed by
+// forward-auth with the real Retry-After, and a status-429 rewrite would overwrite it.
+describe('429 bodies (issue #4)', () => {
+  const RATE_LIMITED = { type: 'https://api.llmexpert.io/errors/rate-limited', title: 'Too many requests', status: 429 };
+  const routes: Array<[string, ReturnType<typeof load>]> = fs.readdirSync(ROUTES).filter(f => f.endsWith('.json')).sort().map(f => [f, load(f)]);
+  const limited = routes.filter(([, r]) => r.plugins['limit-count']);
+  const rewritten = limited.filter(([f]) => f !== 'v1-api.json');
+
+  it('every limit-count route except v1-api rewrites its 429, and v1-api has no rewrite', () => {
+    expect(limited.map(([f]) => f)).toEqual(['mcp-shim-keyed.json', 'mcp-shim.json', 'v1-api.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']);
+    for (const [, route] of rewritten) {
+      expect(route.plugins['response-rewrite']).toBeDefined();
+    }
+    expect(keyed.plugins['response-rewrite']).toBeUndefined();
+  });
+
+  it.each(rewritten)('%s: fires only on status 429, Retry-After is the window, rejected_msg kept', (_f, route) => {
+    const rewrite = route.plugins['response-rewrite'];
+    const limit = route.plugins['limit-count'];
+    expect(rewrite.vars).toEqual([['status', '==', 429]]);
+    expect(limit.rejected_code).toBe(429);
+    expect(rewrite.headers.set['Retry-After']).toBe(String(limit.time_window));
+    expect(Object.keys(rewrite.headers)).toEqual(['set']);
+    expect(Object.keys(rewrite.headers.set).sort()).toEqual(['Content-Type', 'Retry-After']);
+    expect(typeof limit.rejected_msg).toBe('string');
+    expect(Object.keys(route.plugins).indexOf('response-rewrite')).toBe(Object.keys(route.plugins).indexOf('limit-count') + 1);
+  });
+
+  it.each(rewritten.filter(([, r]) => r.uris.includes('/mcp')))('%s: a JSON-RPC error as application/json, the rejected_msg text', (_f, route) => {
+    const rewrite = route.plugins['response-rewrite'];
+    expect(rewrite.headers.set['Content-Type']).toBe('application/json');
+    expect(JSON.parse(rewrite.body)).toEqual({ jsonrpc: '2.0', error: { code: -32000, message: expect.any(String) }, id: null });
+    expect(rewrite.body).toBe(route.plugins['limit-count'].rejected_msg);
+  });
+
+  it.each(rewritten.filter(([, r]) => !r.uris.includes('/mcp')))('%s: the rate-limited problem as application/problem+json, detail in step with rejected_msg', (_f, route) => {
+    const rewrite = route.plugins['response-rewrite'];
+    expect(rewrite.headers.set['Content-Type']).toBe('application/problem+json');
+    const body = JSON.parse(rewrite.body);
+    // R1 no: no retry_after member (the header carries it); no instance (a static body has no request id)
+    expect(body).toEqual({ ...RATE_LIMITED, detail: expect.any(String) });
+    expect(body.detail).toBe(JSON.parse(route.plugins['limit-count'].rejected_msg).detail);
+  });
+});
+
 describe('apply-config.sh', () => {
   const script = path.join(ROOT, 'kubernetes/base/apisix/apply-config.sh');
   const run = (env: Record<string, string>) => {
@@ -172,6 +219,10 @@ describe('apply-config.sh', () => {
     expect(payOut.plugins['proxy-rewrite'].headers.set['X-Gateway-Secret']).toBe('test-secret_1');
     for (const f of ['mcp-shim.json', 'mcp-shim-keyed.json']) {
       expect(JSON.parse(fs.readFileSync(path.join(r.out, f), 'utf8')).plugins['real-ip'].trusted_addresses).toEqual(['10.42.0.0/24']);
+    }
+    // issue #4: the 429 rewrite renders unchanged (no placeholder inside it)
+    for (const [src, f] of [['mcp-shim.json', 'mcp-shim.json'], ['mcp-shim-keyed.json', 'mcp-shim-keyed.json'], ['v1-x402-pay.json', 'v1-x402-pay.json'], ['v1-x402-read.json', 'v1-x402-read.json'], ['well-known.json', 'well-known-x402.json']]) {
+      expect(JSON.parse(fs.readFileSync(path.join(r.out, f), 'utf8')).plugins['response-rewrite']).toEqual(load(src).plugins['response-rewrite']);
     }
     fs.rmSync(r.out, { recursive: true, force: true });
   });
