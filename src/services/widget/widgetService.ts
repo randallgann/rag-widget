@@ -47,14 +47,32 @@ interface QueryOptions {
   onChunk?: (chunk: string) => void;
 }
 
+/**
+ * Where a cited passage came from, when the persisted citation says so (issue #13). chat-copilot
+ * writes these from the import's partition tags (P2); until then they are absent and the /v1
+ * mapper reads the same facts from the link and the snippet's import header.
+ */
+interface CitationLocatorFields {
+  /** Kernel Memory document id, e.g. content_<ref>_<NNN>. */
+  memoryDocumentId?: string;
+  contentId?: string;
+  contentTitle?: string;
+  contentUrl?: string;
+  startSeconds?: number;
+  endSeconds?: number;
+}
+
 interface QueryResult {
   answer: string;
   sources: Array<{
+    /** link, else sourceName (what the widget controllers have always passed through). */
     documentId: string;
     title: string;
     relevanceScore: number;
     snippet?: string;
-  }>;
+    /** The raw Kernel Memory link, `<index>/<documentId>/<fileId>`, when persisted. */
+    link?: string;
+  } & CitationLocatorFields>;
   usage?: {
     promptTokens: number;
     completionTokens: number;
@@ -62,7 +80,7 @@ interface QueryResult {
 }
 
 /** A citation as chat-copilot persists it on the assistant message (camelCase JSON). */
-interface PersistedCitation {
+interface PersistedCitation extends CitationLocatorFields {
   link: string;
   sourceName: string;
   snippet?: string;
@@ -469,7 +487,14 @@ class WidgetService {
         documentId: citation.link || citation.sourceName,
         title: citation.sourceName,
         relevanceScore: citation.relevanceScore,
-        snippet: citation.snippet
+        snippet: citation.snippet,
+        ...(citation.link && { link: citation.link }),
+        ...(citation.memoryDocumentId && { memoryDocumentId: citation.memoryDocumentId }),
+        ...(citation.contentId && { contentId: citation.contentId }),
+        ...(citation.contentTitle && { contentTitle: citation.contentTitle }),
+        ...(citation.contentUrl && { contentUrl: citation.contentUrl }),
+        ...(citation.startSeconds !== undefined && { startSeconds: citation.startSeconds }),
+        ...(citation.endSeconds !== undefined && { endSeconds: citation.endSeconds })
       }));
     }
     return { usage: filledUsage, sources: filledSources };
@@ -478,8 +503,9 @@ class WidgetService {
   /**
    * The most recent persisted assistant message (authorRole 1; messages come newest
    * first): its token usage ({ metaPromptTemplate, responseCompletion }) and citations
-   * ({ link, sourceContentType, sourceName, snippet, relevanceScore }). Chat-copilot's
-   * immediate response carries neither. Best-effort: empty on any failure.
+   * ({ link, sourceContentType, sourceName, snippet, relevanceScore }, plus, once chat-copilot
+   * writes them, documentId, contentId, contentTitle, contentUrl, startSeconds, endSeconds).
+   * Chat-copilot's immediate response carries neither. Best-effort: empty on any failure.
    */
   private async fetchLatestAssistantMessage(
     chatId: string,
@@ -515,7 +541,13 @@ class WidgetService {
             sourceName: typeof c.sourceName === 'string' ? c.sourceName : '',
             snippet: typeof c.snippet === 'string' ? c.snippet : undefined,
             relevanceScore: typeof c.relevanceScore === 'number' ? c.relevanceScore : 0,
-            sourceContentType: typeof c.sourceContentType === 'string' ? c.sourceContentType : undefined
+            sourceContentType: typeof c.sourceContentType === 'string' ? c.sourceContentType : undefined,
+            ...(typeof c.documentId === 'string' && c.documentId && { memoryDocumentId: c.documentId }),
+            ...(typeof c.contentId === 'string' && c.contentId && { contentId: c.contentId }),
+            ...(typeof c.contentTitle === 'string' && c.contentTitle && { contentTitle: c.contentTitle }),
+            ...(typeof c.contentUrl === 'string' && c.contentUrl && { contentUrl: c.contentUrl }),
+            ...(typeof c.startSeconds === 'number' && Number.isFinite(c.startSeconds) && { startSeconds: c.startSeconds }),
+            ...(typeof c.endSeconds === 'number' && Number.isFinite(c.endSeconds) && { endSeconds: c.endSeconds })
           }))
           .filter((c: PersistedCitation) => c.link || c.sourceName)
         : [];

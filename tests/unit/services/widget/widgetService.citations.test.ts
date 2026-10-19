@@ -121,7 +121,8 @@ describe('non-streaming', () => {
     mockFetch.mockResolvedValueOnce(json(PERSISTED));
     const result = await widgetService.executeQuery({ channel: channel as never, question: 'q', sessionId: s.id, streaming: false });
     expect(result.sources).toEqual([
-      { documentId: 'video_12345678-1234-1234-1234-123456789012_007', title: 'Batteries 101', relevanceScore: 0.91, snippet: 'lithium...' },
+      { documentId: 'video_12345678-1234-1234-1234-123456789012_007', title: 'Batteries 101', relevanceScore: 0.91, snippet: 'lithium...',
+        link: 'video_12345678-1234-1234-1234-123456789012_007' },
       { documentId: 'Only a name', title: 'Only a name', relevanceScore: 0.5, snippet: undefined },
     ]);
     expect(result.usage).toEqual({ promptTokens: 120, completionTokens: 45 });
@@ -181,6 +182,32 @@ describe('non-streaming', () => {
     ]));
     const result = await widgetService.executeQuery({ channel: channel as never, question: 'q', sessionId: s.id, streaming: false });
     expect(result.sources.map(x => x.documentId)).toEqual(['video_dQw4w9WgXcQ_001']);
+  });
+});
+
+describe('issue #13: structured citation fields (chat-copilot P2) pass through to sources', () => {
+  it('maps documentId/contentId/contentTitle/contentUrl/startSeconds/endSeconds when present, drops malformed ones', async () => {
+    const s = await session();
+    mockFetch.mockResolvedValueOnce(json({ value: 'a' }));
+    mockFetch.mockResolvedValueOnce(json([{
+      authorRole: 1,
+      citations: [
+        { link: 'cc-u-c-default/content_x_007/f', sourceName: 'content_x_007.txt', snippet: 's', relevanceScore: 0.8,
+          documentId: 'content_x_007', contentId: 'x', contentTitle: 'Me at the zoo', contentUrl: 'https://www.youtube.com/watch?v=jNQXAC9IVRw',
+          startSeconds: 12.3, endSeconds: 18 },
+        { link: 'cc-u-c-default/content_y_001/f', sourceName: 'content_y_001.txt', relevanceScore: 0.4,
+          documentId: 3, contentTitle: '', startSeconds: 'soon', endSeconds: Number.NaN },
+      ],
+    }]));
+    const result = await widgetService.executeQuery({ channel: channel as never, question: 'q', sessionId: s.id, streaming: false });
+    expect(result.sources).toEqual([
+      { documentId: 'cc-u-c-default/content_x_007/f', title: 'content_x_007.txt', relevanceScore: 0.8, snippet: 's',
+        link: 'cc-u-c-default/content_x_007/f', memoryDocumentId: 'content_x_007', contentId: 'x', contentTitle: 'Me at the zoo',
+        contentUrl: 'https://www.youtube.com/watch?v=jNQXAC9IVRw', startSeconds: 12.3, endSeconds: 18 },
+      { documentId: 'cc-u-c-default/content_y_001/f', title: 'content_y_001.txt', relevanceScore: 0.4, snippet: undefined,
+        link: 'cc-u-c-default/content_y_001/f' },
+    ]);
+    expect(Object.keys(result.sources[1]).sort()).toEqual(['documentId', 'link', 'relevanceScore', 'snippet', 'title']);
   });
 });
 

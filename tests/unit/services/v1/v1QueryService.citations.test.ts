@@ -89,7 +89,7 @@ describe('mapCitations', () => {
     const { citations } = await run();
     expect(citations).toEqual([
       { type: 'video', source_id: UUID, title: `T video_${UUID}_007`, snippet: 'snip', score: 0.9,
-        locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', start_seconds: 7 * 60.5 } },
+        locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=423', start_seconds: 7 * 60.5 } },
       { type: 'video', source_id: 'bbbbbbbbbbb', title: 'T video_bbbbbbbbbbb_012', snippet: 'snip', score: 0.8,
         locator: { url: 'https://www.youtube.com/watch?v=bbbbbbbbbbb' } },
       { type: 'video', source_id: 'some-doc-id', title: 'T some-doc-id', snippet: 'snip', score: 0.4, locator: {} },
@@ -97,7 +97,7 @@ describe('mapCitations', () => {
     expect(mockVideoFindAll).toHaveBeenCalledTimes(1);
     expect(mockVideoFindAll).toHaveBeenCalledWith({
       where: { channelId: 'chan-1', [Op.or]: [{ id: [UUID] }, { youtubeId: ['bbbbbbbbbbb'] }] },
-      attributes: ['id', 'youtubeId', 'transcriptCacheId'],
+      attributes: ['id', 'youtubeId', 'title', 'transcriptCacheId'],
     });
   });
 
@@ -140,7 +140,7 @@ describe('mapCitations', () => {
   it.each(['tokens', 'flat'] as const)('%s billing returns the same non-empty citations', async (billing) => {
     mockSources = [source(`video_${UUID}_003`, 0.9)];
     const { citations } = await run(billing);
-    expect(citations).toEqual([expect.objectContaining({ source_id: UUID, locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa', start_seconds: 3 * 60.5 } })]);
+    expect(citations).toEqual([expect.objectContaining({ source_id: UUID, locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=181', start_seconds: 3 * 60.5 } })]);
   });
 });
 
@@ -187,5 +187,99 @@ describe('R6 start_seconds (bounded, best-effort)', () => {
     } finally {
       jest.useRealTimers();
     }
+  });
+});
+
+describe('issue #13: locators from the persisted message (import-content documents)', () => {
+  const WATCH = 'https://www.youtube.com/watch?v=jNQXAC9IVRw';
+  const header = (title: string, url: string, segment: string, type: string | null = 'youtube') =>
+    `Content: ${title}\nURL: ${url}\n${type === null ? '' : `Type: ${type}\n`}Segment: ${segment}\n\n`;
+  const BODY = 'the cool thing about these guys is that they have really long trunks';
+  // A citation as widgetService fills it from the persisted message: documentId = link || sourceName.
+  const persisted = (link: string, snippet: string, extra: Record<string, unknown> = {}) =>
+    ({ documentId: link, link, title: `${link.split('/')[1] ?? link}.txt`, relevanceScore: 0.81, snippet, ...extra });
+
+  it('link <index>/content_<uuid>_NNN/<file> + header: source_id, title, url with &t=, start/end, snippet without the header, no cache read', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc123`, header('Me at the zoo', WATCH, '12.3 - 18.0') + BODY)];
+    const { citations } = await run();
+    expect(citations).toEqual([{
+      type: 'video', source_id: UUID, title: 'Me at the zoo', snippet: BODY, score: 0.81,
+      locator: { url: `${WATCH}&t=12`, start_seconds: 12.3, end_seconds: 18 },
+    }]);
+    expect(mockRead).not.toHaveBeenCalled();
+    expect(mockRowFindByPk).not.toHaveBeenCalled();
+  });
+
+  it('the same from sourceName alone (no link), and with a YouTube-id ref', async () => {
+    mockSources = [{ documentId: `content_${UUID}_007.txt`, title: `content_${UUID}_007.txt`, relevanceScore: 0.5,
+      snippet: header('Me at the zoo', WATCH, '12.3 - 18.0') + BODY }];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'Me at the zoo', snippet: BODY, score: 0.5,
+      locator: { url: `${WATCH}&t=12`, start_seconds: 12.3, end_seconds: 18 } });
+
+    mockSources = [persisted('cc-u-c-default/content_aaaaaaaaaaa_002/f', header('Old import', 'https://www.youtube.com/watch?v=aaaaaaaaaaa', '61.0 - 120.0') + BODY)];
+    expect((await run()).citations[0]).toMatchObject({ source_id: 'aaaaaaaaaaa', title: 'Old import',
+      locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=61', start_seconds: 61, end_seconds: 120 } });
+  });
+
+  it('structured fields (chat-copilot P2) win over the header', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, header('Header title', WATCH, '12.3 - 18.0') + BODY, {
+      memoryDocumentId: `content_${UUID}_004`, contentTitle: 'Structured title', contentUrl: 'https://www.youtube.com/watch?v=zzzzzzzzzzz',
+      startSeconds: 40.9, endSeconds: 50,
+    })];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'Structured title', snippet: BODY, score: 0.81,
+      locator: { url: 'https://www.youtube.com/watch?v=zzzzzzzzzzz&t=40', start_seconds: 40.9, end_seconds: 50 } });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+
+  it('no header (a later partition of a long segment): Video row title, cache start_seconds, &t= from it', async () => {
+    mockVideoFindAll.mockResolvedValue([{ ...VIDEO_A, title: 'Row title' }]);
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, BODY)];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'Row title', snippet: BODY, score: 0.81,
+      locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=423', start_seconds: 7 * 60.5 } });
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('an uploaded document (content:// URL): content source id, header title and offsets, never a url', async () => {
+    const CS = 'c5000000-0000-0000-0000-0000000000c5';
+    mockSources = [persisted(`cc-u-c-default/content_${CS}_000/f`, header('Q3 report.pdf', `content://upload/${CS}`, '0.0 - 0.0', 'upload') + 'revenue grew')];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: CS, title: 'Q3 report.pdf', snippet: 'revenue grew', score: 0.81,
+      locator: { start_seconds: 0, end_seconds: 0 } });
+  });
+
+  it('a malformed Segment line: header title and url kept, no start from it, the cache fallback runs', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, header('Me at the zoo', WATCH, '12,3 - 18,0') + BODY)];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'Me at the zoo', snippet: BODY, score: 0.81,
+      locator: { url: `${WATCH}&t=423`, start_seconds: 7 * 60.5 } });
+    expect(mockRead).toHaveBeenCalledTimes(1);
+  });
+
+  it('a three-line header (no Type) and a CRLF header parse the same; an existing t= is replaced', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`,
+      header('Me at the zoo', 'https://youtu.be/jNQXAC9IVRw?t=99', '12.3 - 18.0', null).replace(/\n/g, '\r\n') + BODY)];
+    expect((await run()).citations[0]).toMatchObject({ title: 'Me at the zoo', snippet: BODY,
+      locator: { url: 'https://youtu.be/jNQXAC9IVRw?t=12', start_seconds: 12.3, end_seconds: 18 } });
+  });
+
+  it('text that only looks like a header is left alone', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, 'Content: is king\nand so on')];
+    expect((await run()).citations[0]).toMatchObject({ snippet: 'Content: is king\nand so on' });
+  });
+
+  it('dedupes content ids by source_id keeping the best-scored passage and its own header', async () => {
+    mockSources = [
+      { ...persisted(`cc-u-c-default/content_${UUID}_001/a`, header('Me at the zoo', WATCH, '1.0 - 5.0') + 'low'), relevanceScore: 0.2 },
+      { ...persisted(`cc-u-c-default/content_${UUID}_003/b`, header('Me at the zoo', WATCH, '9.6 - 15.0') + 'high'), relevanceScore: 0.9 },
+    ];
+    const { citations } = await run();
+    expect(citations).toHaveLength(1);
+    expect(citations[0]).toMatchObject({ snippet: 'high', score: 0.9, locator: { url: `${WATCH}&t=9`, start_seconds: 9.6, end_seconds: 15 } });
+  });
+
+  it('parseImportHeader keeps the Type value (for the later type-derivation ruling)', async () => {
+    const { parseImportHeader } = await import('../../../../src/services/v1/v1QueryService');
+    expect(parseImportHeader(header('T', WATCH, '1.5 - 2.5', 'youtube') + 'x')).toEqual(
+      { title: 'T', url: WATCH, sourceType: 'youtube', start: 1.5, end: 2.5, body: 'x' });
+    expect(parseImportHeader('plain text')).toBeUndefined();
+    expect(parseImportHeader(undefined)).toBeUndefined();
   });
 });

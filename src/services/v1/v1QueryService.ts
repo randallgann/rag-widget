@@ -19,8 +19,87 @@ export interface V1Citation {
   score?: number;
   locator: {
     start_seconds?: number;
+    end_seconds?: number;
     url?: string;
   };
+}
+
+/** One source as the retrieval pathway returns it (widgetService QueryResult['sources'] item). */
+interface RetrievedSource {
+  documentId: string;
+  title: string;
+  relevanceScore: number;
+  snippet?: string;
+  link?: string;
+  memoryDocumentId?: string;
+  contentId?: string;
+  contentTitle?: string;
+  contentUrl?: string;
+  startSeconds?: number;
+  endSeconds?: number;
+}
+
+/** What the import header at the top of a passage says (TranscriptImportController). */
+interface ImportHeader {
+  title?: string;
+  url?: string;
+  /** The import's SourceType (youtube, upload, …): kept for the later type-derivation ruling, unused here. */
+  sourceType?: string;
+  start?: number;
+  end?: number;
+  /** The passage without the header. */
+  body: string;
+}
+
+/**
+ * Parse the header chat-copilot's import-content writes before every segment:
+ *   Content: <title>\nURL: <url>\n[Type: <source type>\n]Segment: <start> - <end>\n\n<text>
+ * Returns undefined when the snippet does not start with it (a later partition of a long
+ * segment, or a legacy import). A Segment line that does not parse gives no start/end.
+ */
+export function parseImportHeader(snippet: string | undefined): ImportHeader | undefined {
+  if (!snippet || !snippet.startsWith('Content: ')) {
+    return undefined;
+  }
+  const lines = snippet.split(/\r?\n/);
+  let i = 0;
+  const title = lines[i++].slice('Content: '.length).trim();
+  if (!lines[i]?.startsWith('URL: ')) {
+    return undefined;
+  }
+  const url = lines[i++].slice('URL: '.length).trim();
+  let sourceType: string | undefined;
+  if (lines[i]?.startsWith('Type: ')) {
+    sourceType = lines[i++].slice('Type: '.length).trim() || undefined;
+  }
+  if (!lines[i]?.startsWith('Segment:')) {
+    return undefined;
+  }
+  const segment = /^Segment:\s*(\d+(?:\.\d+)?)\s*-\s*(\d+(?:\.\d+)?)\s*$/.exec(lines[i++]);
+  if (lines[i] === '') {
+    i++;
+  }
+  return {
+    ...(title && { title }),
+    ...(url && { url }),
+    ...(sourceType && { sourceType }),
+    ...(segment && { start: Number(segment[1]), end: Number(segment[2]) }),
+    body: lines.slice(i).join('\n'),
+  };
+}
+
+/** The watch URL with t=<whole seconds> when the start is known (R3); unchanged if it does not parse. */
+function withStart(url: string, start: number | undefined): string {
+  if (start === undefined) {
+    return url;
+  }
+  try {
+    const parsed = new URL(url);
+    parsed.searchParams.set('t', String(Math.floor(start)));
+    return parsed.toString();
+  } catch {
+    return url;
+  }
 }
 
 export interface V1QueryResult {
@@ -200,37 +279,65 @@ class V1QueryService {
   }
 
   /**
-   * Map the retrieval pathway's source shape onto the /v1 Citation contract (T2-P4).
-   * chat-copilot's document id for a transcript passage is video_<contentId>_<NNN>, where
-   * contentId is what rag-widget sent at import (the DB uuid since T0, a YouTube id for
-   * older imports) and NNN the segment index. source_id is that id (else the raw document
-   * id); locator.url is the watch URL when it resolves to a video of this channel; and
-   * locator.start_seconds comes from the cache object when available (R6). Citations are
-   * deduped by source_id keeping the highest score. Never fails the answer.
+   * Map the retrieval pathway's source shape onto the /v1 Citation contract (T2-P4, issue #13).
+   *
+   * Identity: chat-copilot's document id for a transcript passage is content_<ref>_<NNN>
+   * (import-content) or video_<ref>_<NNN> (legacy import-transcript), where ref is what
+   * rag-widget sent at import (the video's DB uuid since T0, a YouTube id for older imports,
+   * or a content source's id) and NNN the segment index. It is read from the structured
+   * documentId, else the middle segment of the Kernel Memory link (<index>/<documentId>/<fileId>),
+   * else the source's documentId (or sourceName) without ".txt". source_id is the ref, else
+   * the raw document id.
+   *
+   * Locator: title, url, start and end come from the structured fields, else the import header
+   * at the top of the snippet (stripped from it, R2), else the Video row (title, watch URL) and
+   * the transcript cache (start_seconds, R6). Only an http(s) URL is emitted (an upload's
+   * content:// never is, R4); it gets t=<whole seconds> when the start is known (R3).
+   * Citations are deduped by source_id keeping the highest score. Never fails the answer.
    */
-  private async mapCitations(
-    sources: Array<{ documentId: string; title: string; relevanceScore: number; snippet?: string }> | undefined,
-    channel: Channel
-  ): Promise<V1Citation[]> {
+  private async mapCitations(sources: RetrievedSource[] | undefined, channel: Channel): Promise<V1Citation[]> {
     if (!sources || !Array.isArray(sources) || sources.length === 0) {
       return [];
     }
-    const DOCUMENT_ID = /^video_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9_-]{11})_(\d{3})$/i;
+    const DOCUMENT_ID = /^(?:video|content)_([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z0-9_-]{11})_(\d{3})$/i;
     const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const middleOfLink = (link: string | undefined) => {
+      const parts = (link ?? '').split('/');
+      return parts.length === 3 && parts[1] ? parts[1] : undefined;
+    };
+    const withoutTxt = (name: string | undefined) => name?.replace(/\.txt$/i, '');
+    const isHttp = (url: string | undefined): url is string => !!url && /^https?:\/\//i.test(url);
+    const finite = (n: unknown): n is number => typeof n === 'number' && Number.isFinite(n);
 
-    // `fromVideoDoc`: only ids taken from a video_<id>_<NNN> document id are looked up as videos.
-    type Parsed = { sourceId: string; fromVideoDoc: boolean; segment?: number; title?: string; snippet?: string; score?: number };
+    // `fromVideoDoc`: only ids taken from a <video|content>_<ref>_<NNN> document id are looked up as videos.
+    type Parsed = {
+      sourceId: string; fromVideoDoc: boolean; segment?: number; title?: string; snippet?: string; score?: number;
+      url?: string; start?: number; end?: number; sourceType?: string; fallbackTitle?: string;
+    };
     const bySource = new Map<string, Parsed>();
     for (const source of sources) {
       if (!source || typeof source.documentId !== 'string') continue;
-      const match = DOCUMENT_ID.exec(source.documentId);
+      const candidates = [
+        source.memoryDocumentId, middleOfLink(source.link), middleOfLink(source.documentId), withoutTxt(source.documentId),
+      ];
+      let match: RegExpExecArray | null = null;
+      for (const candidate of candidates) {
+        if (candidate && (match = DOCUMENT_ID.exec(candidate))) break;
+      }
+      const header = parseImportHeader(source.snippet);
+      const url = [source.contentUrl, header?.url].find(u => !!u);
       const parsed: Parsed = {
         sourceId: match ? match[1] : source.documentId,
         fromVideoDoc: !!match,
         segment: match ? Number(match[2]) : undefined,
-        title: source.title || undefined,
-        snippet: source.snippet || undefined,
+        title: source.contentTitle || header?.title || undefined,
+        fallbackTitle: source.title || undefined,
+        snippet: (header ? header.body.trim() : source.snippet) || undefined,
         score: typeof source.relevanceScore === 'number' ? source.relevanceScore : undefined,
+        url: isHttp(url) ? url : undefined,
+        start: finite(source.startSeconds) ? source.startSeconds : header?.start,
+        end: finite(source.endSeconds) ? source.endSeconds : header?.end,
+        sourceType: header?.sourceType,
       };
       const existing = bySource.get(parsed.sourceId);
       if (!existing || (parsed.score ?? -Infinity) > (existing.score ?? -Infinity)) {
@@ -255,7 +362,7 @@ class V1QueryService {
               ...(youtubeIds.length > 0 ? [{ youtubeId: youtubeIds }] : []),
             ],
           },
-          attributes: ['id', 'youtubeId', 'transcriptCacheId'],
+          attributes: ['id', 'youtubeId', 'title', 'transcriptCacheId'],
         });
       } catch (error: unknown) {
         logger.warn(`v1 citations: could not resolve sources for channel ${channel.id}: ${error instanceof Error ? error.message : error}`);
@@ -264,9 +371,10 @@ class V1QueryService {
     const resolve = (p: { sourceId: string; fromVideoDoc: boolean }) =>
       p.fromVideoDoc ? videos.find(v => v.id === p.sourceId || v.youtubeId === p.sourceId) : undefined;
 
+    // The transcript cache only for passages whose start the citation itself did not carry.
     let starts = new Map<string, number[]>();
     const rowIds = parsedList
-      .filter(p => p.segment !== undefined)
+      .filter(p => p.segment !== undefined && p.start === undefined)
       .map(p => resolve(p)?.transcriptCacheId)
       .filter((id): id is string => !!id);
     if (rowIds.length > 0) {
@@ -280,18 +388,21 @@ class V1QueryService {
 
     return parsedList.map(p => {
       const video = resolve(p);
-      const start = video?.transcriptCacheId && p.segment !== undefined
+      const start = p.start ?? (video?.transcriptCacheId && p.segment !== undefined
         ? starts.get(video.transcriptCacheId)?.[p.segment]
-        : undefined;
+        : undefined);
+      const url = p.url ?? (video ? `https://www.youtube.com/watch?v=${video.youtubeId}` : undefined);
+      const title = p.title || video?.title || p.fallbackTitle;
       return {
         type: 'video' as const,
         source_id: p.sourceId,
-        ...(p.title && { title: p.title }),
+        ...(title && { title }),
         ...(p.snippet && { snippet: p.snippet }),
         ...(p.score !== undefined && { score: p.score }),
         locator: {
-          ...(video && { url: `https://www.youtube.com/watch?v=${video.youtubeId}` }),
+          ...(url && { url: withStart(url, typeof start === 'number' ? start : undefined) }),
           ...(typeof start === 'number' && { start_seconds: start }),
+          ...(typeof p.end === 'number' && { end_seconds: p.end }),
         },
       };
     });
