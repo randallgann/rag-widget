@@ -163,3 +163,14 @@ patches:
               name: youtube-proxy
               key: proxy-url
               optional: true
+      # Issue #3: ordered proxy providers (JSON, created by the owner; never committed).
+      # Without the key the transcriptor builds a one-provider chain from YTDLP_PROXY.
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value:
+          name: YTDLP_PROXY_CHAIN
+          valueFrom:
+            secretKeyRef:
+              name: youtube-proxy
+              key: proxy-chain
+              optional: true
