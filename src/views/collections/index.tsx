@@ -11,7 +11,7 @@ import { createLogger } from '../../utils/logger';
 const logger = createLogger('COLLECTIONS');
 
 /**
- * Issue #14 — the Collections page.
+ * Issue #14 — the API Transcriptions page (route /collections; renamed from "Collections" by the owner, R1).
  *
  * A READER of `GET /api/collections`: the signed-in user's collections created through the
  * Transcription API (channels rows with kind = 'collection'), kept apart from YouTube channels.
@@ -115,7 +115,7 @@ const CollectionsPage: React.FC<CollectionsPageProps> = ({ authenticatedFetch, u
       const response = await authenticatedFetch('/api/collections');
 
       if (!response.ok) {
-        setError(`Collections request failed (${response.status})`);
+        setError(`API transcriptions request failed (${response.status})`);
         return;
       }
 
@@ -124,14 +124,14 @@ const CollectionsPage: React.FC<CollectionsPageProps> = ({ authenticatedFetch, u
 
       // A 200 with a malformed body is a FAILURE, not an empty list.
       if (!Array.isArray(data?.collections)) {
-        setError('The collections response was malformed.');
+        setError('The API transcriptions response was malformed.');
         return;
       }
 
       setCollections(data.collections);
     } catch (err) {
       logger.error('Error fetching collections', err);
-      setError('The collections request could not be completed.');
+      setError('The API transcriptions request could not be completed.');
     } finally {
       setLoading(false);
     }
@@ -158,28 +158,28 @@ const CollectionsPage: React.FC<CollectionsPageProps> = ({ authenticatedFetch, u
     if (userLoadFailed) {
       return <div className="error">Failed to load user data. Please refresh the page.</div>;
     }
-    return <PageLoader message="Loading your collections..." />;
+    return <PageLoader message="Loading your API transcriptions..." />;
   }
 
   return (
     <>
       <div className="mb-6">
-        <Heading level={1}>Collections</Heading>
+        <Heading level={1}>API Transcriptions</Heading>
         <Text className="mt-1">
-          Collections created through the Transcription API, with their ingest status, spend and query count.
+          What you transcribed through the Transcription API, with ingest status, spend and query count.
         </Text>
       </div>
 
-      {loading && <PageLoader message="Loading your collections..." />}
+      {loading && <PageLoader message="Loading your API transcriptions..." />}
 
       {!loading && error && (
         <div
           data-testid="collections-error"
           className="rounded-lg border border-red-200 bg-red-50 p-6 dark:border-red-900 dark:bg-red-950"
         >
-          <Subheading level={2}>Could not load your collections</Subheading>
+          <Subheading level={2}>Could not load your API transcriptions</Subheading>
           <Text className="mt-1">
-            {error} This is a loading failure — it does <strong>not</strong> mean you have no collections.
+            {error} This is a loading failure — it does <strong>not</strong> mean you have no API transcriptions.
           </Text>
           <div className="mt-4">
             <Button onClick={() => fetchCollections()}>Retry</Button>
@@ -192,7 +192,7 @@ const CollectionsPage: React.FC<CollectionsPageProps> = ({ authenticatedFetch, u
           data-testid="collections-empty"
           className="rounded-lg border border-dashed border-zinc-950/10 p-10 text-center dark:border-white/10"
         >
-          <Text>You have no collections. Collections are created through the Transcription API.</Text>
+          <Text>You have no API transcriptions yet. They are created through the Transcription API.</Text>
         </div>
       )}
 

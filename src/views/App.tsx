@@ -967,7 +967,7 @@ const App: React.FC = () => {
 
                     <Route exact path="/collections" render={() => {
                       return (
-                        <ErrorBoundary fallbackMessage="Failed to load collections">
+                        <ErrorBoundary fallbackMessage="Failed to load API transcriptions">
                           <React.Suspense fallback={<TableSkeleton rows={4} columns={7} />}>
                             <CollectionsPage authenticatedFetch={authenticatedFetch} user={authState.user} />
                           </React.Suspense>
