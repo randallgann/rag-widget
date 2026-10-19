@@ -272,6 +272,21 @@ describe('issue #13: locators from the persisted message (import-content documen
       locator: { url: 'https://youtu.be/jNQXAC9IVRw?t=12', start_seconds: 12.3, end_seconds: 18 } });
   });
 
+  it('a header after a UTF-8 BOM (the import writes one) is parsed and stripped; so is one after whitespace', async () => {
+    for (const prefix of ['\ufeff', '\ufeff\n', '  \n']) {
+      jest.clearAllMocks();
+      mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, prefix + header('Me at the zoo', WATCH, '12.3 - 18.0') + BODY)];
+      expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'Me at the zoo', snippet: BODY, score: 0.81,
+        locator: { url: `${WATCH}&t=12`, start_seconds: 12.3, end_seconds: 18 } });
+      expect(mockRead).not.toHaveBeenCalled();
+    }
+  });
+
+  it('a passage without a header loses only a leading BOM', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, `\ufeff${BODY}`)];
+    expect((await run()).citations[0].snippet).toBe(BODY);
+  });
+
   it('text that only looks like a header is left alone', async () => {
     mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, 'Content: is king\nand so on')];
     expect((await run()).citations[0]).toMatchObject({ snippet: 'Content: is king\nand so on' });

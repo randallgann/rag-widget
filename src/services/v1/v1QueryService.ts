@@ -56,12 +56,14 @@ interface ImportHeader {
  *   Content: <title>\nURL: <url>\n[Type: <source type>\n]Segment: <start> - <end>\n\n<text>
  * Returns undefined when the snippet does not start with it (a later partition of a long
  * segment, or a legacy import). A Segment line that does not parse gives no start/end.
+ * A leading UTF-8 BOM (the import's StreamWriter writes one) and whitespace are skipped.
  */
 export function parseImportHeader(snippet: string | undefined): ImportHeader | undefined {
-  if (!snippet || !snippet.startsWith('Content: ')) {
+  const text = withoutLeadingBom(snippet);
+  if (!text || !text.startsWith('Content: ')) {
     return undefined;
   }
-  const lines = snippet.split(/\r?\n/);
+  const lines = text.split(/\r?\n/);
   let i = 0;
   const title = lines[i++].slice('Content: '.length).trim();
   if (!lines[i]?.startsWith('URL: ')) {
@@ -86,6 +88,11 @@ export function parseImportHeader(snippet: string | undefined): ImportHeader | u
     ...(segment && { start: Number(segment[1]), end: Number(segment[2]) }),
     body: lines.slice(i).join('\n'),
   };
+}
+
+/** The text without a leading UTF-8 BOM and the whitespace around it. */
+function withoutLeadingBom(text: string | undefined): string | undefined {
+  return text?.replace(/^[\ufeff\s]+/, '');
 }
 
 /** Import source types whose passages are timed segments of a video; the others (upload, url) are not (R7). */
@@ -337,7 +344,7 @@ class V1QueryService {
         segment: match ? Number(match[2]) : undefined,
         title: source.contentTitle || header?.title || undefined,
         fallbackTitle: source.title || undefined,
-        snippet: (header ? header.body.trim() : source.snippet) || undefined,
+        snippet: (header ? header.body.trim() : withoutLeadingBom(source.snippet)) || undefined,
         score: typeof source.relevanceScore === 'number' ? source.relevanceScore : undefined,
         url: isHttp(url) ? url : undefined,
         start: !timed ? undefined : finite(source.startSeconds) ? source.startSeconds : header?.start,
