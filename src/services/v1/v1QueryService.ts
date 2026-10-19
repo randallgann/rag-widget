@@ -43,7 +43,7 @@ interface RetrievedSource {
 interface ImportHeader {
   title?: string;
   url?: string;
-  /** The import's SourceType (youtube, upload, …): kept for the later type-derivation ruling, unused here. */
+  /** The import's SourceType (youtube, upload, url, …). Only a video source carries time offsets (R7). */
   sourceType?: string;
   start?: number;
   end?: number;
@@ -87,6 +87,9 @@ export function parseImportHeader(snippet: string | undefined): ImportHeader | u
     body: lines.slice(i).join('\n'),
   };
 }
+
+/** Import source types whose passages are timed segments of a video; the others (upload, url) are not (R7). */
+const VIDEO_SOURCE_TYPES = new Set(['youtube', 'video_transcript']);
 
 /** The watch URL with t=<whole seconds> when the start is known (R3); unchanged if it does not parse. */
 function withStart(url: string, start: number | undefined): string {
@@ -292,7 +295,8 @@ class V1QueryService {
    * Locator: title, url, start and end come from the structured fields, else the import header
    * at the top of the snippet (stripped from it, R2), else the Video row (title, watch URL) and
    * the transcript cache (start_seconds, R6). Only an http(s) URL is emitted (an upload's
-   * content:// never is, R4); it gets t=<whole seconds> when the start is known (R3).
+   * content:// never is, R4); it gets t=<whole seconds> when the start is known (R3). A passage
+   * whose header Type is not a video source (an upload, a url) carries no start, end or t= (R7).
    * Citations are deduped by source_id keeping the highest score. Never fails the answer.
    */
   private async mapCitations(sources: RetrievedSource[] | undefined, channel: Channel): Promise<V1Citation[]> {
@@ -312,7 +316,7 @@ class V1QueryService {
     // `fromVideoDoc`: only ids taken from a <video|content>_<ref>_<NNN> document id are looked up as videos.
     type Parsed = {
       sourceId: string; fromVideoDoc: boolean; segment?: number; title?: string; snippet?: string; score?: number;
-      url?: string; start?: number; end?: number; sourceType?: string; fallbackTitle?: string;
+      url?: string; start?: number; end?: number; sourceType?: string; fallbackTitle?: string; timed: boolean;
     };
     const bySource = new Map<string, Parsed>();
     for (const source of sources) {
@@ -326,6 +330,7 @@ class V1QueryService {
       }
       const header = parseImportHeader(source.snippet);
       const url = [source.contentUrl, header?.url].find(u => !!u);
+      const timed = !header?.sourceType || VIDEO_SOURCE_TYPES.has(header.sourceType.toLowerCase());
       const parsed: Parsed = {
         sourceId: match ? match[1] : source.documentId,
         fromVideoDoc: !!match,
@@ -335,9 +340,10 @@ class V1QueryService {
         snippet: (header ? header.body.trim() : source.snippet) || undefined,
         score: typeof source.relevanceScore === 'number' ? source.relevanceScore : undefined,
         url: isHttp(url) ? url : undefined,
-        start: finite(source.startSeconds) ? source.startSeconds : header?.start,
-        end: finite(source.endSeconds) ? source.endSeconds : header?.end,
+        start: !timed ? undefined : finite(source.startSeconds) ? source.startSeconds : header?.start,
+        end: !timed ? undefined : finite(source.endSeconds) ? source.endSeconds : header?.end,
         sourceType: header?.sourceType,
+        timed,
       };
       const existing = bySource.get(parsed.sourceId);
       if (!existing || (parsed.score ?? -Infinity) > (existing.score ?? -Infinity)) {
@@ -374,7 +380,7 @@ class V1QueryService {
     // The transcript cache only for passages whose start the citation itself did not carry.
     let starts = new Map<string, number[]>();
     const rowIds = parsedList
-      .filter(p => p.segment !== undefined && p.start === undefined)
+      .filter(p => p.timed && p.segment !== undefined && p.start === undefined)
       .map(p => resolve(p)?.transcriptCacheId)
       .filter((id): id is string => !!id);
     if (rowIds.length > 0) {
@@ -388,7 +394,7 @@ class V1QueryService {
 
     return parsedList.map(p => {
       const video = resolve(p);
-      const start = p.start ?? (video?.transcriptCacheId && p.segment !== undefined
+      const start = p.start ?? (p.timed && video?.transcriptCacheId && p.segment !== undefined
         ? starts.get(video.transcriptCacheId)?.[p.segment]
         : undefined);
       const url = p.url ?? (video ? `https://www.youtube.com/watch?v=${video.youtubeId}` : undefined);

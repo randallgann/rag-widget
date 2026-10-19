@@ -239,11 +239,23 @@ describe('issue #13: locators from the persisted message (import-content documen
     expect(mockRead).toHaveBeenCalledTimes(1);
   });
 
-  it('an uploaded document (content:// URL): content source id, header title and offsets, never a url', async () => {
+  it('an uploaded document (Type upload, content:// URL): content source id and header title only, no url or timestamps (R4, R7)', async () => {
     const CS = 'c5000000-0000-0000-0000-0000000000c5';
-    mockSources = [persisted(`cc-u-c-default/content_${CS}_000/f`, header('Q3 report.pdf', `content://upload/${CS}`, '0.0 - 0.0', 'upload') + 'revenue grew')];
+    mockSources = [persisted(`cc-u-c-default/content_${CS}_000/f`, header('Q3 report.pdf', `content://upload/${CS}`, '30.0 - 45.0', 'upload') + 'revenue grew')];
     expect((await run()).citations[0]).toEqual({ type: 'video', source_id: CS, title: 'Q3 report.pdf', snippet: 'revenue grew', score: 0.81,
-      locator: { start_seconds: 0, end_seconds: 0 } });
+      locator: {} });
+  });
+
+  it('a non-video source with an http URL (Type url) keeps the URL without t= and gets no timestamps, not even from the cache (R7)', async () => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, header('A web page', 'https://example.com/page', '12.3 - 18.0', 'url') + 'text')];
+    expect((await run()).citations[0]).toEqual({ type: 'video', source_id: UUID, title: 'A web page', snippet: 'text', score: 0.81,
+      locator: { url: 'https://example.com/page' } });
+    expect(mockRead).not.toHaveBeenCalled();
+  });
+
+  it.each(['youtube', 'video_transcript', 'YouTube'])('Type %s is a video source: timestamps and t= kept', async (type) => {
+    mockSources = [persisted(`cc-u-c-default/content_${UUID}_007/abc`, header('Me at the zoo', WATCH, '12.3 - 18.0', type) + BODY)];
+    expect((await run()).citations[0].locator).toEqual({ url: `${WATCH}&t=12`, start_seconds: 12.3, end_seconds: 18 });
   });
 
   it('a malformed Segment line: header title and url kept, no start from it, the cache fallback runs', async () => {
