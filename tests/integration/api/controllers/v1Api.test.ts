@@ -245,7 +245,8 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
       billedMinutes: 1, priceUsdMicros: '100000', creditedUsdMicros: '0', rejected: [], error: null,
       createdAt: new Date('2026-07-02T00:00:00Z'), updatedAt: new Date('2026-07-02T00:00:00Z'), completedAt: null
     })),
-    getJob: jest.fn().mockImplementation(() => Promise.resolve(null))
+    getJob: jest.fn().mockImplementation(() => Promise.resolve(null)),
+    jobCredits: jest.fn().mockImplementation(() => Promise.resolve([]))
   }
 }));
 

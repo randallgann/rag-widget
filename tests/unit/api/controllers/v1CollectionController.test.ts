@@ -462,6 +462,26 @@ describe('issue #25: credits on job bodies', () => {
     expect(out.body).not.toHaveProperty('collection_token');
   });
 
+  it('R4: a credits read error never fails a keyed 202 for charged work: credits [] and one warn naming the job', async () => {
+    const { logger } = await import('../../../../src/config/logger');
+    mockJobCredits.mockImplementation(() => Promise.reject(new Error('db down')));
+    try {
+      const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+      expect(out.status).toBe(202);
+      expect(out.body).toMatchObject({ job_id: 'job-1', credits: [], collection_token: 'ct_test-token' });
+      expect(logger.warn).toHaveBeenCalledWith('v1: credits of job job-1 could not be read; answering with none: db down');
+
+      const added = await call(addSources, { params: { collectionId: 'col-1' }, body: { quote_id: 'qt_x' } });
+      expect(added.status).toBe(202);
+      expect(added.body).toMatchObject({ credits: [] });
+
+      mockGetJob.mockImplementationOnce(() => Promise.resolve(CREDITED));
+      expect((await call(getJob, { params: { jobId: 'job-1' } })).error).toMatchObject({ message: 'db down' }); // GET keeps the error
+    } finally {
+      mockJobCredits.mockImplementation(() => Promise.resolve([]));
+    }
+  });
+
   it('a fresh transcribe 202 carries the new job credits too (accept refunds an unqueued video before returning)', async () => {
     const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
     expect(out.body).toMatchObject({ credits: [], collection_token: 'ct_test-token' });

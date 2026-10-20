@@ -167,8 +167,10 @@ describe('ApiKeyEncryptionService', () => {
       const originalKey = 'sk-test-key-12345';
       const encrypted = service.encrypt(originalKey);
       const parts = encrypted.split(':');
-      // Tamper with encrypted data
-      parts[2] = 'ff' + parts[2].substring(2);
+      // Tamper with encrypted data: flip every bit of the first byte, so it always changes
+      // (overwriting it with 'ff' was a no-op whenever the ciphertext already began with ff).
+      const flipped = (parseInt(parts[2].substring(0, 2), 16) ^ 0xff).toString(16).padStart(2, '0');
+      parts[2] = flipped + parts[2].substring(2);
       const tampered = parts.join(':');
 
       expect(() => service.decrypt(tampered)).toThrow();

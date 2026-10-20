@@ -444,8 +444,13 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
     if (paymentResponse) res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader(paymentResponse));
     // The job's credits, like every job body (issue #25): accept refunds an unqueued video before it returns. Money has
     // moved, so a failed read leaves them empty rather than failing the 202.
-    const { ingestJobService } = await import('../../services/ingest/ingestJobService');
-    const credits = await ingestJobService.jobCredits(job).catch(() => []);
+    let credits: unknown[] = [];
+    try {
+      const { ingestJobService } = await import('../../services/ingest/ingestJobService');
+      credits = await ingestJobService.jobCredits(job);
+    } catch (error: unknown) {
+      logger.warn(`x402: credits of job ${job.id} could not be read; answering with none: ${error instanceof Error ? error.message : 'error'}`);
+    }
     res.status(202).json({ ...mapJob(job, credits), ...(collectionToken ? { collection_token: collectionToken } : {}), payment: paymentBody });
     return;
   }

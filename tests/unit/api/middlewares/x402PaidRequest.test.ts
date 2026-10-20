@@ -272,6 +272,10 @@ describe('settled transcribe, end to end', () => {
     const out2 = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s2.header }), TRANSCRIBE);
     expect(out2.status).toBe(202);
     expect(out2.body).toMatchObject({ credits: [] });
+    const warned = mockWarn.mock.calls.map(c => String(c[0])).filter(l => l.includes('credits of job'));
+    expect(warned).toEqual(['x402: credits of job job-1 could not be read; answering with none: db down']);
+    expect(warned[0]).not.toContain(s2.header);
+    expect(warned[0]).not.toContain(s2.nonce);
   });
 
   it('the quote store failing at the pre-settle spend -> 503, ledger failed, nothing settled or created', async () => {

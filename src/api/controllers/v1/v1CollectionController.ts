@@ -8,7 +8,7 @@ import sequelize from '../../../config/db';
 import { logger } from '../../../config/logger';
 import { authorizeCollectionAccess, requireScope } from '../../../services/programmaticApiKey/authorization';
 import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
-import { ingestJobService, AcceptInput } from '../../../services/ingest/ingestJobService';
+import { ingestJobService, AcceptInput, JobCredit } from '../../../services/ingest/ingestJobService';
 import { v1QueryService } from '../../../services/v1/v1QueryService';
 import {
   computeChannelRefForCreation,
@@ -238,6 +238,20 @@ export const postQuote = async (req: Request, res: Response, next: NextFunction)
 };
 
 /**
+ * A returned job's credits (issue #25). Every 202 below answers for committed, charged work, so a
+ * failed read gives no credits (logged) rather than a 500 that a client might retry without an
+ * Idempotency-Key and be charged again. GET /v1/jobs/{id} charges nothing and keeps the error.
+ */
+async function creditsOrNone(job: IngestJob): Promise<JobCredit[]> {
+  try {
+    return await ingestJobService.jobCredits(job);
+  } catch (error: unknown) {
+    logger.warn(`v1: credits of job ${job.id} could not be read; answering with none: ${error instanceof Error ? error.message : error}`);
+    return [];
+  }
+}
+
+/**
  * POST /v1/collections/{collectionId}/sources (scope: write) — accept an ingest. 202 with
  * the job; 402 (with the quote as problem extensions) comes from the service.
  */
@@ -254,7 +268,7 @@ export const addSources = async (req: Request, res: Response, next: NextFunction
     recordUsageQuietly(principal, req.ip);
     // accept may return an earlier job for the same Idempotency-Key (issue #25): it answers with
     // that job's credits, as GET would. A fresh job has none and jobCredits reads nothing.
-    res.status(202).json(mapJob(job, await ingestJobService.jobCredits(job)));
+    res.status(202).json(mapJob(job, await creditsOrNone(job)));
   } catch (error) {
     next(error);
   }
@@ -287,7 +301,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
     if (idempotencyKey) {
       const prior = await ingestJobService.findByIdempotencyKey(principal, idempotencyKey);
       if (prior) {
-        res.status(202).json(mapJob(prior, await ingestJobService.jobCredits(prior)));
+        res.status(202).json(mapJob(prior, await creditsOrNone(prior)));
         return;
       }
     }
@@ -305,7 +319,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
       // A concurrent request with the same Idempotency-Key won; its job lives elsewhere.
       await cleanupQuietly(collection, 'superseded by an idempotent replay');
       recordUsageQuietly(principal, req.ip);
-      res.status(202).json(mapJob(job, await ingestJobService.jobCredits(job)));
+      res.status(202).json(mapJob(job, await creditsOrNone(job)));
       return;
     }
     if (!principal.allChannels) {
@@ -314,7 +328,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
 
     recordUsageQuietly(principal, req.ip);
     // accept refunds an unqueued video before it returns, so even a fresh job can carry a credit (issue #25).
-    res.status(202).json({ ...mapJob(job, await ingestJobService.jobCredits(job)), collection_token: collectionToken });
+    res.status(202).json({ ...mapJob(job, await creditsOrNone(job)), collection_token: collectionToken });
   } catch (error) {
     next(error);
   }
