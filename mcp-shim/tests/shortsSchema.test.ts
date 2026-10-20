@@ -19,6 +19,11 @@ describe('issue #27: Shorts fields in the ingest tool schemas', () => {
     }
   });
 
+  it('max_videos_per_channel says it caps eligible videos, after the Shorts and minimum-length skips', () => {
+    const description = TOOLS.find((t) => t.name === 'transcribe')!.inputShape.max_videos_per_channel.description;
+    expect(description).toBe('Newest-first cap on eligible videos per channel or playlist (default 25); Shorts and videos below min_duration_seconds are skipped before the cap.');
+  });
+
   it('forwards both fields to /v1 verbatim', async () => {
     const harness = await startHarness(() => jsonResponse(200, { quote_id: 'q_1' }));
     const client = await connectClient(harness.url, 'llm_live_synthetic_test_key');
