@@ -13,7 +13,7 @@ import { encodePaymentSignatureHeader } from '@x402/core/http';
 import type { PaymentPayload } from '@x402/core/types';
 import { TOOLS } from './tools';
 import { V1Client, V1Credential } from './v1Client';
-import { toToolResult, transportErrorResult, errorResult, ToolResult } from './result';
+import { toToolResult, transportErrorResult, errorResult, ToolResult, AuthState } from './result';
 
 export const SERVER_NAME = 'llmexpert-mcp-shim';
 export const SERVER_VERSION = '0.2.0';
@@ -25,6 +25,8 @@ export interface BuildServerOptions {
    * /v1 as X-API-Key) or a `ct_` collection token (forwarded as Authorization: Bearer).
    */
   credential?: V1Credential;
+  /** How the request authenticated, used only to word 401/403 results in MCP terms (issue #24). */
+  authState?: AuthState;
   /** Correlation id from the /mcp gateway hop, propagated to the /v1 call. */
   requestId?: string;
   /** The inbound `X-Forwarded-For`, forwarded verbatim on every /v1 call (T4 R3). */
@@ -90,7 +92,7 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
             forwardedFor: opts.forwardedFor,
             paymentSignature,
           });
-          return toToolResult(res);
+          return toToolResult(res, { authState: opts.authState });
         } catch (err) {
           return transportErrorResult(err);
         }

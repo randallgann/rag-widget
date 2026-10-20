@@ -15,6 +15,16 @@ import { MCP_PAYMENT_RESPONSE_META_KEY } from '@x402/mcp';
 import { decodePaymentRequiredHeader, decodePaymentResponseHeader } from '@x402/core/http';
 import { V1Response } from './v1Client';
 
+/**
+ * What the MCP request presented (issue #24): no Authorization header, a header that is not a
+ * non-empty Bearer, or the kind of Bearer credential. Used only to word auth failures.
+ */
+export type AuthState = 'none' | 'malformed' | 'api_key' | 'collection_token';
+
+export interface ToToolResultOptions {
+  authState?: AuthState;
+}
+
 export interface ToolResult {
   content: Array<{ type: 'text'; text: string }>;
   structuredContent?: Record<string, unknown>;
@@ -93,12 +103,61 @@ function ok(res: V1Response): ToolResult {
   return result;
 }
 
+/** A gateway-internal 401: the server's own credentials, never the caller's (D5). */
+const GATEWAY_INTERNAL_DETAIL = /^Missing or (?:invalid gateway credentials|malformed gateway principal headers)\./;
+
+/** The reason an API key was refused, in a word where /v1's text has a known one. */
+function apiKeyReason(detail: string | undefined, status: number): string {
+  if (detail === 'Invalid API key.') return 'unknown key';
+  if (detail?.endsWith('revoked.')) return 'revoked';
+  if (detail?.endsWith('expired.')) return 'expired';
+  return detail ?? `HTTP ${status}`;
+}
+
+/**
+ * Auth guidance in MCP terms (issue #24, D3): a 401, or a 403 refusing the key itself, tells the
+ * caller what to send as `Authorization: Bearer`, since an MCP caller never sends /v1's X-API-Key.
+ * Every other failure, the ownership 403 included, keeps /v1's wording.
+ */
+function mcpAuthText(status: number, detail: string | undefined, authState: AuthState): string | undefined {
+  if (status === 403) {
+    return detail?.startsWith('This key ') ? `Your Bearer API key is valid but not allowed here: ${detail}` : undefined;
+  }
+  if (status !== 401 || (detail && GATEWAY_INTERNAL_DETAIL.test(detail))) return undefined;
+  switch (authState) {
+    case 'none':
+      return 'Authentication required: send the header "Authorization: Bearer <your LLMExpert API key>" with the MCP request '
+        + '(a ct_ collection token works for that collection\'s reads). Without a key, only transcribe and query_collection '
+        + 'can be paid per call with x402.';
+    case 'malformed':
+      return 'The Authorization header was empty or not a Bearer token. Send "Authorization: Bearer <your LLMExpert API key>".';
+    case 'api_key':
+      return `The Bearer API key was not accepted: ${apiKeyReason(detail, status)}. Check the key or create a new one in the dashboard.`;
+    case 'collection_token':
+      return 'The ct_ collection token was not accepted (invalid or revoked).';
+  }
+}
+
 /** Format a non-2xx /v1 response as an MCP tool error, preserving the problem detail. */
-function fail(res: V1Response): ToolResult {
+function fail(res: V1Response, authState?: AuthState): ToolResult {
   const problem: Problem = isPlainObject(res.body) ? (res.body as Problem) : {};
   const title = problem.title ?? httpReason(res.status);
+  const authText = authState ? mcpAuthText(res.status, problem.detail, authState) : undefined;
+  if (authText) {
+    const upstream = problem.instance ? `upstream HTTP ${res.status}; request id ${problem.instance}` : `upstream HTTP ${res.status}`;
+    const text = `${authText} (${upstream})` + (res.isJson ? `\n${JSON.stringify(res.body, null, 2)}` : '');
+    const result: ToolResult = { content: textBlock(text), isError: true };
+    if (isPlainObject(res.body)) {
+      const { accepts: _accepts, ...rest } = res.body;
+      result.structuredContent = { ...rest, detail: authText, upstream_detail: problem.detail };
+    }
+    return result;
+  }
   const parts = [`/v1 request failed — HTTP ${res.status} ${title}.`];
   if (problem.detail) parts.push(problem.detail);
+  if (authState && res.status === 401 && problem.detail && GATEWAY_INTERNAL_DETAIL.test(problem.detail)) {
+    parts.push('This is a server-side error, not your credential.');
+  }
   if (problem.errors && problem.errors.length) {
     parts.push(
       'Field errors: ' +
@@ -118,9 +177,9 @@ function fail(res: V1Response): ToolResult {
   return result;
 }
 
-export function toToolResult(res: V1Response): ToolResult {
+export function toToolResult(res: V1Response, opts: ToToolResultOptions = {}): ToolResult {
   if (res.ok) return ok(res);
-  return isPaymentRequired(res) ? paymentRequired(res) : fail(res);
+  return isPaymentRequired(res) ? paymentRequired(res) : fail(res, opts.authState);
 }
 
 /** A tool error the shim decides itself (no /v1 call was made). */

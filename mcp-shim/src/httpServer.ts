@@ -15,6 +15,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { ShimConfig } from './config';
 import { V1Client, V1Credential } from './v1Client';
 import { buildMcpServer } from './mcpServer';
+import { AuthState } from './result';
 
 export interface AppDeps {
   config: ShimConfig;
@@ -31,6 +32,15 @@ export function extractCredential(header: string | undefined): V1Credential | un
   if (!match) return undefined;
   const value = match[1].trim();
   return { kind: value.startsWith('ct_') ? 'collection_token' : 'api_key', value };
+}
+
+/**
+ * How the request authenticated, for wording auth failures (issue #24, D2): no header, a header that
+ * is not a non-empty Bearer (`Bearer ` alone, another scheme), or the credential's kind.
+ */
+export function authStateOf(header: string | undefined, credential: V1Credential | undefined): AuthState {
+  if (credential) return credential.kind;
+  return header === undefined ? 'none' : 'malformed';
 }
 
 function firstHeader(value: string | string[] | undefined): string | undefined {
@@ -60,13 +70,15 @@ export function createApp(deps: AppDeps): Express {
   });
 
   app.post('/mcp', async (req: Request, res: Response) => {
-    const credential = extractCredential(firstHeader(req.headers.authorization));
+    const authorization = firstHeader(req.headers.authorization);
+    const credential = extractCredential(authorization);
+    const authState = authStateOf(authorization, credential);
     const requestId = firstHeader(req.headers['x-request-id']);
     // The chain the gateway sent, verbatim; the shim never composes an address itself (T4 R3).
     const forwardedFor = firstHeader(req.headers['x-forwarded-for']);
 
     // Fresh, isolated server + transport for this request only.
-    const server = buildMcpServer({ v1Client: deps.v1Client, credential, requestId, forwardedFor });
+    const server = buildMcpServer({ v1Client: deps.v1Client, credential, authState, requestId, forwardedFor });
     const transport = new StreamableHTTPServerTransport({
       sessionIdGenerator: undefined, // stateless
       enableJsonResponse: true, // plain application/json responses, no SSE
