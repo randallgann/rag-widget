@@ -113,7 +113,7 @@ jest.mock('../../../../src/services/x402/collectionTokenService', () => ({
 }));
 
 import {
-  createCollection, listCollections, getCollection, postQuote, addSources, transcribe, getJob, queryCollection,
+  createCollection, listCollections, getCollection, postQuote, addSources, transcribe, getJob, queryCollection, sourceInput,
 } from '../../../../src/api/controllers/v1/v1CollectionController';
 import { authorizeChannelAccess } from '../../../../src/services/programmaticApiKey/authorization';
 import { problems } from '../../../../src/api/middlewares/problemDetails';
@@ -490,5 +490,20 @@ describe('issue #25: credits on job bodies', () => {
     mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
     const refunded = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
     expect(refunded.body).toMatchObject({ credits: CREDITS, collection_token: 'ct_test-token' });
+  });
+});
+
+describe('issue #27: sourceInput carries the Shorts fields', () => {
+  it('copies exclude_shorts false and min_duration_seconds; leaves the default true out so it hashes like an absent field', () => {
+    const url = 'https://www.youtube.com/@x';
+    expect(sourceInput({ channel_url: url, exclude_shorts: true })).toEqual(sourceInput({ channel_url: url }));
+    expect(sourceInput({ channel_url: url, exclude_shorts: true })).not.toHaveProperty('exclude_shorts');
+    expect(sourceInput({ channel_url: url, exclude_shorts: false, min_duration_seconds: 600 }))
+      .toEqual({ channel_url: url, exclude_shorts: false, min_duration_seconds: 600 });
+  });
+
+  it('passes a wrongly typed value through for the service to reject (400 there)', () => {
+    expect(sourceInput({ url: 'https://youtu.be/aaaaaaaaaaa', exclude_shorts: 'yes', min_duration_seconds: '1' }))
+      .toEqual({ url: 'https://youtu.be/aaaaaaaaaaa', exclude_shorts: 'yes', min_duration_seconds: '1' });
   });
 });

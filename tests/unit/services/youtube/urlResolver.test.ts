@@ -13,6 +13,10 @@ import {
   UrlResolveError,
   FetchFn,
   ParsedYouTubeUrl,
+  SHORTS_MAX_SECONDS,
+  EXPANSION_SCAN_FACTOR,
+  EXPANSION_SCAN_MIN,
+  EXPANSION_SCAN_MAX,
 } from '../../../../src/services/youtube/urlResolver';
 
 const VID = 'dQw4w9WgXcQ';
@@ -180,7 +184,7 @@ beforeAll(() => {
 afterAll(() => consoleSpies.forEach(s => s.mockRestore()));
 
 describe('resolveChannel', () => {
-  it('stops at maxVideos across page boundaries and only asks for what it still needs', async () => {
+  it('stops at maxVideos across page boundaries (full pages, classified page by page)', async () => {
     const uploads = ids(120);
     const api = fakeApi({ uploads, details: uploads.map(id => ({ id })), pageSize: 50 });
 
@@ -192,7 +196,9 @@ describe('resolveChannel', () => {
     expect(result.rejected).toEqual([]);
 
     const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
-    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '23']);
+    // issue #27: pages are listed whole (bounded by the scan limit, 73 x 4) and classified as they
+    // come, since a rejected video no longer uses a cap slot; accepted ones past 73 are dropped.
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '50']);
     expect(pages[0].searchParams.get('playlistId')).toBe('UU' + CHAN.substring(2));
   });
 
@@ -364,8 +370,9 @@ describe('resolvePlaylist', () => {
 
     const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
     expect(pages.every(u => u.searchParams.get('playlistId') === PL)).toBe(true);
-    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '10']);
-    expect(result.videos.map(v => v.videoId)).toEqual(items.slice(1, 60));
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '50']);
+    // issue #27: the private first item no longer uses a cap slot, so 60 eligible videos are accepted.
+    expect(result.videos.map(v => v.videoId)).toEqual(items.slice(1, 61));
     expect(result.rejected).toEqual([{ videoId: items[0], reason: 'private' }]);
     // Each video keeps its own channel as source (a playlist can mix channels).
     expect(result.videos[0].sourceChannelId).toBe(CHAN);
@@ -394,5 +401,96 @@ describe('resolvePlaylist', () => {
     const api = fakeApi({ uploads: [], details: [], playlistStatus: 404 });
     const result = await resolveChannel({ kind: 'channel', channelId: CHAN }, { apiKey: 'k', maxVideos: 5, fetch: api.fetch });
     expect(result).toEqual({ channelId: CHAN, channelTitle: 'Fake Channel', videos: [], rejected: [] });
+  });
+});
+
+describe('issue #27: Shorts and the eligible-video cap', () => {
+  const short = (id: string) => ({ id, duration: 'PT45S' });
+  const long = (id: string) => ({ id, duration: 'PT12M' });
+  const opts = (fetch: FetchFn, o: Record<string, unknown> = {}) => ({ apiKey: 'k', maxVideos: 3, excludeShorts: true, fetch, ...o });
+
+  it('the constants are the planned values', () => {
+    expect([SHORTS_MAX_SECONDS, EXPANSION_SCAN_FACTOR, EXPANSION_SCAN_MIN, EXPANSION_SCAN_MAX]).toEqual([180, 4, 50, 1000]);
+  });
+
+  it('newest 10 Shorts then 5 long videos, cap 3: the 3 newest long videos, every scanned Short reported', async () => {
+    const shorts = ids(10, 's');
+    const longs = ids(5, 'L');
+    const api = fakeApi({ uploads: [...shorts, ...longs], details: [...shorts.map(short), ...longs.map(long)] });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch));
+    expect(result.videos.map(v => v.videoId)).toEqual(longs.slice(0, 3));
+    expect(result.rejected).toEqual(shorts.map(videoId => ({ videoId, reason: 'short' })));
+  });
+
+  it('exclude_shorts false: Shorts are accepted and counted by the cap', async () => {
+    const shorts = ids(8, 's');
+    const api = fakeApi({ uploads: [...shorts, ...ids(5, 'L')], details: [...shorts.map(short), ...ids(5, 'L').map(long)] });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch, { excludeShorts: false }));
+    expect(result.videos.map(v => v.videoId)).toEqual(shorts.slice(0, 3));
+    expect(result.rejected).toEqual([]);
+  });
+
+  it('180 s is a Short, 181 s is not; min_duration_seconds 600 rejects shorter ones below_min_duration, a Short stays short (order)', async () => {
+    const api = fakeApi({
+      uploads: ['exactly0180', 'over0000181', 'ninety00090', 'tenMinutes0'],
+      details: [{ id: 'exactly0180', duration: 'PT3M' }, { id: 'over0000181', duration: 'PT3M1S' }, { id: 'ninety00090', duration: 'PT1M30S' }, { id: 'tenMinutes0', duration: 'PT10M' }],
+    });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch, { maxVideos: 10, minDurationSeconds: 600 }));
+    expect(result.videos.map(v => v.videoId)).toEqual(['tenMinutes0']);
+    expect(result.rejected).toEqual([
+      { videoId: 'exactly0180', reason: 'short' },
+      { videoId: 'over0000181', reason: 'below_min_duration' },
+      { videoId: 'ninety00090', reason: 'short' },
+    ]);
+  });
+
+  it('an upcoming placeholder no longer takes a cap slot', async () => {
+    const api = fakeApi({
+      uploads: ['upcoming001', 'longVideo01', 'longVideo02', 'longVideo03', 'longVideo04'],
+      details: [{ id: 'upcoming001', live: 'upcoming', duration: 'P0D' }, ...['longVideo01', 'longVideo02', 'longVideo03', 'longVideo04'].map(long)],
+    });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch));
+    expect(result.videos.map(v => v.videoId)).toEqual(['longVideo01', 'longVideo02', 'longVideo03']);
+    expect(result.rejected).toEqual([{ videoId: 'upcoming001', reason: 'upcoming' }]);
+  });
+
+  it('60 Shorts then a long video at cap 3: the scan stops at the 50-id floor, 0 accepted, 50 short rejections', async () => {
+    const shorts = ids(60, 's');
+    const api = fakeApi({ uploads: [...shorts, 'longVideo01'], details: [...shorts.map(short), long('longVideo01')] });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch));
+    expect(result.videos).toEqual([]);
+    expect(result.rejected).toEqual(shorts.slice(0, 50).map(videoId => ({ videoId, reason: 'short' })));
+    const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50']);
+  });
+
+  it('a larger cap: maxVideos x 4 governs (cap 20 -> 80 ids scanned)', async () => {
+    const shorts = ids(100, 's');
+    const api = fakeApi({ uploads: shorts, details: shorts.map(short) });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch, { maxVideos: 20 }));
+    expect(result.rejected).toHaveLength(80);
+    const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
+    expect(pages.map(u => u.searchParams.get('maxResults'))).toEqual(['50', '30']);
+  });
+
+  it('the scan limit is capped at EXPANSION_SCAN_MAX ids, in pages of 50', async () => {
+    const shorts = ids(1100, 's');
+    const api = fakeApi({ uploads: shorts, details: shorts.map(short) });
+    const result = await resolveChannel({ kind: 'handle', handle: 'fake' }, opts(api.fetch, { maxVideos: 300 }));
+    expect(result.rejected).toHaveLength(1000);
+    expect(api.calls.filter(u => u.pathname.endsWith('/playlistItems'))).toHaveLength(20);
+  });
+
+  it('a playlist follows the same rules', async () => {
+    const api = fakeApi({ uploads: ['shortVid001', 'longVideo01'], details: [short('shortVid001'), long('longVideo01')] });
+    const result = await resolvePlaylist({ kind: 'playlist', playlistId: 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf' }, opts(api.fetch));
+    expect(result).toEqual({ videos: [expect.objectContaining({ videoId: 'longVideo01' })], rejected: [{ videoId: 'shortVid001', reason: 'short' }] });
+  });
+
+  it('explicit videos without the options are never filtered: a 30-second video is accepted', async () => {
+    const api = fakeApi({ uploads: [], details: [{ id: VID, duration: 'PT30S' }] });
+    const result = await resolveVideos([VID], { apiKey: 'k', maxDurationSeconds: 14400, fetch: api.fetch });
+    expect(result.videos.map(v => v.videoId)).toEqual([VID]);
+    expect(result.rejected).toEqual([]);
   });
 });

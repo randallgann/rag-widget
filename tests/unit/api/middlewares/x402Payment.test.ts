@@ -345,6 +345,10 @@ describe('R14: keyless transcribe caps and the body-hash quote cache', () => {
     expect(quoteBodyHash({ url: 'HTTPS://YOUTU.BE/dQw4w9WgXcQ' })).toBe(quoteBodyHash({ url: ' https://youtu.be/dQw4w9WgXcQ' }));
     expect(quoteBodyHash({ urls: ['https://youtu.be/b', 'https://youtu.be/a'] })).toBe(quoteBodyHash({ urls: ['https://youtu.be/a', 'https://youtu.be/b'] }));
     expect(quoteBodyHash({ url: 'https://youtu.be/a', quality: 'standard' })).not.toBe(quoteBodyHash({ url: 'https://youtu.be/a', quality: 'whisper' }));
+    // issue #27: sourceInput drops exclude_shorts: true, so it hashes like an absent field; false and a minimum are distinct
+    expect(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x' })).toBe(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x', exclude_shorts: undefined }));
+    expect(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x' })).not.toBe(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x', exclude_shorts: false }));
+    expect(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x' })).not.toBe(quoteBodyHash({ channel_url: 'https://www.youtube.com/@x', min_duration_seconds: 600 }));
   });
 });
 

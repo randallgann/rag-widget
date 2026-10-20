@@ -58,6 +58,10 @@ export interface IngestSourceInput {
   channel_url?: string;
   channel_urls?: string[];
   max_videos_per_channel?: number;
+  /** Skip Shorts (videos of SHORTS_MAX_SECONDS or less) when expanding a channel or playlist; default true (issue #27). */
+  exclude_shorts?: boolean;
+  /** Skip expanded videos shorter than this many seconds (issue #27). */
+  min_duration_seconds?: number;
   quality?: IngestQuality;
   language?: string;
 }
@@ -269,7 +273,10 @@ function youtubeUnavailable(detail: string): ProblemError {
   return new ProblemError({ status: 503, title: 'YouTube unavailable', detail, typeSlug: 'upstream-unavailable' });
 }
 
-function validateInput(input: IngestSourceInput, lim: IngestLimits): { sources: string[]; perChannel: number; quality: IngestQuality } {
+function validateInput(
+  input: IngestSourceInput,
+  lim: IngestLimits
+): { sources: string[]; perChannel: number; quality: IngestQuality; excludeShorts: boolean; minDurationSeconds?: number } {
   const unique = sourceList(input);
   if (unique.length === 0) {
     throw problems.badRequest('At least one of url, urls, channel_url or channel_urls is required.', [
@@ -289,7 +296,18 @@ function validateInput(input: IngestSourceInput, lim: IngestLimits): { sources: 
     ]);
   }
 
-  return { sources: unique, perChannel, quality };
+  if (input.exclude_shorts !== undefined && typeof input.exclude_shorts !== 'boolean') {
+    throw problems.badRequest('exclude_shorts must be a boolean.', [{ field: 'exclude_shorts', message: 'invalid value' }]);
+  }
+  const minDuration = input.min_duration_seconds;
+  if (minDuration !== undefined
+    && (typeof minDuration !== 'number' || !Number.isInteger(minDuration) || minDuration < 0 || minDuration > lim.maxVideoSeconds)) {
+    throw problems.badRequest(`min_duration_seconds must be an integer from 0 to ${lim.maxVideoSeconds}.`, [
+      { field: 'min_duration_seconds', message: 'out of range' },
+    ]);
+  }
+
+  return { sources: unique, perChannel, quality, excludeShorts: input.exclude_shorts ?? true, minDurationSeconds: minDuration };
 }
 
 class IngestJobService {
@@ -299,7 +317,7 @@ class IngestJobService {
    * partial expansion would under-quote.
    */
   async expandSources(input: IngestSourceInput, lim: IngestLimits = limits()): Promise<ExpandedSources> {
-    const { sources, perChannel } = validateInput(input, lim);
+    const { sources, perChannel, excludeShorts, minDurationSeconds } = validateInput(input, lim);
     const apiKey = config.youtube.apiKey;
     const rejected: RejectedSource[] = [];
     const explicitIds: string[] = [];
@@ -324,7 +342,8 @@ class IngestJobService {
           continue;
         }
         expandable++;
-        const opts = { apiKey, maxVideos: perChannel, maxDurationSeconds: lim.maxVideoSeconds };
+        // The Shorts and minimum-length filters apply to expansion only; explicit videos are never filtered (issue #27).
+        const opts = { apiKey, maxVideos: perChannel, maxDurationSeconds: lim.maxVideoSeconds, excludeShorts, minDurationSeconds };
         try {
           const result = parsed.kind === 'playlist'
             ? await resolvePlaylist(parsed, opts)

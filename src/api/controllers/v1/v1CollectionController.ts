@@ -153,6 +153,13 @@ export function sourceInput(body: unknown): AcceptInput {
   if (b.quality !== undefined) {
     input.quality = b.quality as AcceptInput['quality']; // checked by the service
   }
+  // issue #27: true is the default, so it is left out and hashes like an absent field (x402 quote cache).
+  if (b.exclude_shorts !== undefined && b.exclude_shorts !== true) {
+    input.exclude_shorts = b.exclude_shorts as boolean; // type-checked by the service
+  }
+  if (b.min_duration_seconds !== undefined) {
+    input.min_duration_seconds = b.min_duration_seconds as number; // range-checked by the service
+  }
   return input;
 }
 

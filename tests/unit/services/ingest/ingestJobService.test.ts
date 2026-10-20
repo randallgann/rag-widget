@@ -184,10 +184,14 @@ describe('expandSources', () => {
       { channel_urls: [CH, 'https://www.youtube.com/playlist?list=PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf'], max_videos_per_channel: 7 },
       testLimits()
     );
-    expect(mockResolveChannel).toHaveBeenCalledWith({ kind: 'handle', handle: 'somechannel' }, { apiKey: 'yt-key', maxVideos: 7, maxDurationSeconds: 14400 });
+    // issue #27: expansion also gets the Shorts filter (on by default) and the optional minimum
+    expect(mockResolveChannel).toHaveBeenCalledWith(
+      { kind: 'handle', handle: 'somechannel' },
+      { apiKey: 'yt-key', maxVideos: 7, maxDurationSeconds: 14400, excludeShorts: true, minDurationSeconds: undefined }
+    );
     expect(mockResolvePlaylist).toHaveBeenCalledWith(
       { kind: 'playlist', playlistId: 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf' },
-      { apiKey: 'yt-key', maxVideos: 7, maxDurationSeconds: 14400 }
+      { apiKey: 'yt-key', maxVideos: 7, maxDurationSeconds: 14400, excludeShorts: true, minDurationSeconds: undefined }
     );
   });
 
@@ -1153,5 +1157,50 @@ describe('issue #25: quote and job responses an agent can act on', () => {
       await ingestJobService.onVideoTerminal('vid-1', 'failed', 'x');
       expect(mockRefundIngest).toHaveBeenCalledWith('user-1', refundLineMicros(row as never, 61), 'job-1', 'vid-1', tx);
     });
+  });
+});
+
+describe('issue #27: Shorts filter options', () => {
+  it('exclude_shorts false and min_duration_seconds reach the channel and playlist expansion', async () => {
+    await ingestJobService.expandSources({ channel_url: CH, exclude_shorts: false, min_duration_seconds: 600 }, testLimits());
+    expect(mockResolveChannel).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ excludeShorts: false, minDurationSeconds: 600 }));
+  });
+
+  it('explicit videos (a /shorts/ URL too) are resolved without any Shorts or minimum option', async () => {
+    mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 30)], rejected: [] }));
+    const out = await ingestJobService.expandSources({ url: 'https://www.youtube.com/shorts/aaaaaaaaaaa', min_duration_seconds: 600 }, testLimits());
+    expect(out.videos.map(v => v.videoId)).toEqual(['aaaaaaaaaaa']);
+    expect(mockResolveVideos).toHaveBeenCalledWith(['aaaaaaaaaaa'], { apiKey: 'yt-key', maxDurationSeconds: 14400 });
+  });
+
+  it('a channel whose scanned videos were all Shorts: per-video short entries, no_eligible_videos, counted per video', async () => {
+    const shorts = Array.from({ length: 50 }, (_, i) => `s${String(i).padStart(10, '0')}`);
+    mockResolveChannel.mockImplementation(() => Promise.resolve({
+      channelId: 'UCx', channelTitle: 'X', videos: [], rejected: shorts.map(videoId => ({ videoId, reason: 'short' })),
+    }));
+    const q = await ingestJobService.quote(principal, null, { channel_url: CH, max_videos_per_channel: 3 });
+    expect(q.videos_accepted).toBe(0);
+    expect(q.videos_rejected).toBe(50);
+    expect(q.rejected[q.rejected.length - 1]).toEqual({ source: CH, reason: 'no_eligible_videos' });
+  });
+
+  it.each([
+    [{ exclude_shorts: 'yes' }, 'exclude_shorts'],
+    [{ exclude_shorts: 1 }, 'exclude_shorts'],
+    [{ min_duration_seconds: -1 }, 'min_duration_seconds'],
+    [{ min_duration_seconds: 1.5 }, 'min_duration_seconds'],
+    [{ min_duration_seconds: 14401 }, 'min_duration_seconds'],
+    [{ min_duration_seconds: '600' }, 'min_duration_seconds'],
+  ])('%o -> 400 on %s', async (extra, field) => {
+    const err = await ingestJobService.expandSources({ channel_url: CH, ...(extra as object) }, testLimits()).catch(e => e);
+    expect(err).toMatchObject({ status: 400 });
+    expect(JSON.stringify(err)).toContain(field);
+    expect(mockResolveChannel).not.toHaveBeenCalled();
+  });
+
+  it('the bounds are accepted: min_duration_seconds 0 and the duration cap, exclude_shorts true/false', async () => {
+    for (const extra of [{ min_duration_seconds: 0 }, { min_duration_seconds: 14400 }, { exclude_shorts: true }, { exclude_shorts: false }]) {
+      await expect(ingestJobService.expandSources({ channel_url: CH, ...extra }, testLimits())).resolves.toBeDefined();
+    }
   });
 });

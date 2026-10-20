@@ -37,7 +37,7 @@ export type InvalidUrlReason =
   | 'invalid_playlist_id'
   | 'unrecognized_url';
 
-export type RejectionReason = 'private' | 'live' | 'upcoming' | 'too_long' | 'not_found';
+export type RejectionReason = 'private' | 'live' | 'upcoming' | 'too_long' | 'short' | 'below_min_duration' | 'not_found';
 
 export interface ResolvedVideo {
   videoId: string;
@@ -69,13 +69,32 @@ export interface ResolveOptions {
   apiKey: string;
   /** Videos longer than this are rejected as too_long. Omit for no cap. */
   maxDurationSeconds?: number;
+  /** Reject videos of SHORTS_MAX_SECONDS or less as short (issue #27). Expansion only; explicit videos never pass it. */
+  excludeShorts?: boolean;
+  /** Reject videos shorter than this as below_min_duration (issue #27). Expansion only. */
+  minDurationSeconds?: number;
   fetch?: FetchFn;
 }
 
 export interface ResolveChannelOptions extends ResolveOptions {
-  /** Stop collecting upload ids once this many are gathered (newest first). */
+  /** Stop once this many videos are ACCEPTED (newest first); rejected ones do not use the cap (issue #27). */
   maxVideos: number;
 }
+
+/**
+ * A video this short is treated as a YouTube Short (issue #27): YouTube's published Shorts
+ * length limit. The API has no Shorts flag, so a regular upload of 3 minutes or less is also
+ * excluded; a caller undoes that with exclude_shorts: false.
+ */
+export const SHORTS_MAX_SECONDS = 180;
+/**
+ * Expansion scans at most maxVideos x EXPANSION_SCAN_FACTOR ids (issue #27), never fewer than
+ * EXPANSION_SCAN_MIN (one full page costs the same list call and details batch as a short one)
+ * and never more than EXPANSION_SCAN_MAX.
+ */
+export const EXPANSION_SCAN_FACTOR = 4;
+export const EXPANSION_SCAN_MIN = 50;
+export const EXPANSION_SCAN_MAX = 1000;
 
 export type ResolveErrorCode = 'channel_not_found' | 'playlist_not_found' | 'youtube_unavailable' | 'unsupported_kind';
 
@@ -162,12 +181,14 @@ export function parseYouTubeUrl(input: string): ParsedYouTubeUrl {
   return { kind: 'invalid', reason: 'unrecognized_url' };
 }
 
-function classify(item: YouTubeVideo, maxDurationSeconds?: number): RejectionReason | ResolvedVideo {
+function classify(item: YouTubeVideo, opts: ResolveOptions): RejectionReason | ResolvedVideo {
   if (!canProcessVideo(item.status?.privacyStatus, 'public')) return 'private';
   const live = item.snippet?.liveBroadcastContent;
   if (live === 'live' || live === 'upcoming') return live;
   const durationSeconds = parseDuration(item.contentDetails?.duration);
-  if (maxDurationSeconds !== undefined && durationSeconds > maxDurationSeconds) return 'too_long';
+  if (opts.maxDurationSeconds !== undefined && durationSeconds > opts.maxDurationSeconds) return 'too_long';
+  if (opts.excludeShorts && durationSeconds <= SHORTS_MAX_SECONDS) return 'short';
+  if (opts.minDurationSeconds !== undefined && durationSeconds < opts.minDurationSeconds) return 'below_min_duration';
   return {
     videoId: item.id,
     title: item.snippet.title,
@@ -244,7 +265,7 @@ export async function resolveVideos(videoIds: string[], opts: ResolveOptions): P
       rejected.push({ videoId: id, reason: 'not_found' });
       continue;
     }
-    const result = classify(item, opts.maxDurationSeconds);
+    const result = classify(item, opts);
     if (typeof result === 'string') rejected.push({ videoId: id, reason: result });
     else videos.push(result);
   }
@@ -252,40 +273,52 @@ export async function resolveVideos(videoIds: string[], opts: ResolveOptions): P
 }
 
 /**
- * Page through a playlist until maxVideos distinct video ids are collected or the
- * playlist ends. A failed page throws youtube_unavailable: a silently short list would
- * under-quote.
+ * Page through a playlist, classifying each page as it comes (issue #27), until maxVideos
+ * videos are ACCEPTED, the playlist ends, or the scan limit (see EXPANSION_SCAN_FACTOR) is
+ * reached. Rejected videos never use a cap slot, and every scanned
+ * rejection is reported; accepted videos past maxVideos on the last page are dropped, as the
+ * newest-first cap always did. A failed page throws youtube_unavailable: a silently short
+ * list would under-quote.
  */
-async function collectPlaylistIds(
+async function expandPlaylist(
   playlistId: string,
   opts: ResolveChannelOptions,
   label: string,
   onNotFound: 'empty' | 'throw'
-): Promise<string[]> {
-  const ids: string[] = [];
+): Promise<ResolvedVideos & { scanned: number }> {
+  const scanLimit = Math.min(EXPANSION_SCAN_MAX, Math.max(EXPANSION_SCAN_MIN, opts.maxVideos * EXPANSION_SCAN_FACTOR));
+  const seen = new Set<string>();
+  const videos: ResolvedVideo[] = [];
+  const rejected: RejectedVideo[] = [];
   let pageToken: string | undefined;
-  while (ids.length < opts.maxVideos) {
-    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, opts.maxVideos - ids.length);
+  while (videos.length < opts.maxVideos && seen.size < scanLimit) {
+    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, scanLimit - seen.size);
     const recorder = failureRecordingFetch(opts.fetch || nodeFetch);
     const page = await fetchPlaylistVideos(playlistId, opts.apiKey, pageSize, pageToken, recorder.fetch);
     if (!page) {
       // YouTube answers 404 playlistNotFound for a bad id (and for some empty uploads
       // lists). That is the caller's problem, not an outage.
-      if (recorder.status() === 404 && ids.length === 0) {
-        if (onNotFound === 'empty') return [];
+      if (recorder.status() === 404 && seen.size === 0) {
+        if (onNotFound === 'empty') return { videos: [], rejected: [], scanned: 0 };
         throw new UrlResolveError('playlist_not_found', `No YouTube playlist found for ${label}`);
       }
       throw new UrlResolveError('youtube_unavailable', `Could not list ${label}`);
     }
+    const pageIds: string[] = [];
     for (const item of page.items || []) {
       const id = item.contentDetails?.videoId;
-      if (id && !ids.includes(id)) ids.push(id);
-      if (ids.length >= opts.maxVideos) break;
+      if (id && !seen.has(id) && seen.size < scanLimit) {
+        seen.add(id);
+        pageIds.push(id);
+      }
     }
+    const result = await resolveVideos(pageIds, opts);
+    videos.push(...result.videos);
+    rejected.push(...result.rejected);
     pageToken = page.nextPageToken;
-    if (!pageToken) break;
+    if (!pageToken || pageIds.length === 0) break;
   }
-  return ids;
+  return { videos: videos.slice(0, opts.maxVideos), rejected, scanned: seen.size };
 }
 
 /**
@@ -297,12 +330,11 @@ export async function resolvePlaylist(parsed: ParsedYouTubeUrl, opts: ResolveCha
   if (parsed.kind !== 'playlist') {
     throw new UrlResolveError('unsupported_kind', `resolvePlaylist cannot expand a ${parsed.kind}`);
   }
-  const ids = await collectPlaylistIds(parsed.playlistId, opts, `playlist ${parsed.playlistId}`, 'throw');
-  const result = await resolveVideos(ids, opts);
+  const { videos, rejected, scanned } = await expandPlaylist(parsed.playlistId, opts, `playlist ${parsed.playlistId}`, 'throw');
   logger.info(
-    `[urlResolver] playlist ${parsed.playlistId}: ${ids.length} video(s) collected, ${result.videos.length} accepted, ${result.rejected.length} rejected`
+    `[urlResolver] playlist ${parsed.playlistId}: ${scanned} video(s) scanned, ${videos.length} accepted, ${rejected.length} rejected`
   );
-  return result;
+  return { videos, rejected };
 }
 
 /**
@@ -322,10 +354,9 @@ export async function resolveChannel(parsed: ParsedYouTubeUrl, opts: ResolveChan
   const channel = response.items?.[0];
   if (!channel) throw new UrlResolveError('channel_not_found', `No YouTube channel found for ${target}`);
 
-  const ids = await collectPlaylistIds(getUploadsPlaylistId(channel.id), opts, `uploads for ${target}`, 'empty');
-  const { videos, rejected } = await resolveVideos(ids, opts);
+  const { videos, rejected, scanned } = await expandPlaylist(getUploadsPlaylistId(channel.id), opts, `uploads for ${target}`, 'empty');
   logger.info(
-    `[urlResolver] ${target} -> ${channel.id}: ${ids.length} upload(s) collected, ${videos.length} accepted, ${rejected.length} rejected`
+    `[urlResolver] ${target} -> ${channel.id}: ${scanned} upload(s) scanned, ${videos.length} accepted, ${rejected.length} rejected`
   );
   return { channelId: channel.id, channelTitle: channel.snippet.title, videos, rejected };
 }

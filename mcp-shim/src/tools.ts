@@ -84,6 +84,10 @@ const ingestShape = {
   channel_urls: z.array(z.string()).optional().describe('Several channel or playlist URLs.'),
   max_videos_per_channel: z.number().int().min(1).max(200).optional()
     .describe('Newest-first cap applied to each channel or playlist (default 25).'),
+  exclude_shorts: z.boolean().optional()
+    .describe('Skip videos of 3 minutes or less when expanding a channel or playlist (default true); explicit video URLs are never skipped.'),
+  min_duration_seconds: z.number().int().min(0).max(14400).optional()
+    .describe('Skip expanded videos shorter than this many seconds.'),
   quality: z.enum(['standard', 'whisper']).optional().describe('Transcription quality (default standard).'),
   language: z.string().optional().describe('Optional BCP-47 hint for transcription, e.g. en.'),
 };
