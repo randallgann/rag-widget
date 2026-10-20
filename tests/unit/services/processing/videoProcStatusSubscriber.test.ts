@@ -161,13 +161,15 @@ describe('VideoProcStatusSubscriber — routing guard (18-08)', () => {
     // Must have called findByPk with the UUID
     expect(mockVideoFindByPk).toHaveBeenCalledWith(uuid);
 
-    // Must have updated the video row
-    expect(mockVideoUpdate).toHaveBeenCalledWith(
+    // Must have updated the video row, never over a final outcome (issue #19 R2)
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         processingStatus: 'processing',
         processingProgress: 42,
-      })
+      }),
+      { where: { id: uuid, processingStatus: { [Op.notIn]: ['completed', 'failed'] } } }
     );
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
 
     // Must NOT have called findOne (youtube-id fallback)
     expect(mockVideoFindOne).not.toHaveBeenCalled();
@@ -417,6 +419,34 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
   });
 
   it.each([
+    ['started', 'job-1'],
+    ['processing', 'job-1'],
+    ['started', null],
+    ['processing', null],
+  ])('R2: a %s progress write (ingest job %s) never overwrites a final outcome', async (status, ingestJobId) => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId, processingStatus: 'failed' })));
+    mockVideoStaticUpdate.mockImplementation(() => Promise.resolve([0]));
+    const msg = makeMessage({ video_id: uuid, status, progress_percent: 20, current_stage: 'download' });
+
+    await handle(msg);
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'download' }), interimWhere);
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(0);
+    expect(msg.ack).toHaveBeenCalled();
+  });
+
+  it('R2 leaves the transcriptor completed write as it was (ingest: guarded <> completed, so R1 still lands)', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'failed' })));
+
+    await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' }));
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(expect.anything(), guardedWhere);
+  });
+
+  it.each([
     ['ingest', 'job-1'],
     ['non-ingest', null],
   ])('an interim failure that matches no row (%s video already final) writes, reports and broadcasts nothing', async (_kind, ingestJobId) => {
@@ -438,7 +468,7 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
     await handle(makeMessage({ video_id: uuid, status: 'processing', progress_percent: 40, current_stage: 'transcription', final: false }));
 
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ processingStatus: 'processing', processingStage: 'transcription' }), guardedWhere);
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'transcription' }), interimWhere);
     expect(mockOnVideoTerminal).not.toHaveBeenCalled();
   });
 

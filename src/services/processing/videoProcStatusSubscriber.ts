@@ -468,18 +468,21 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // read above and this write, so the guard is the write's own predicate
       // (status <> 'completed'), evaluated by Postgres atomically. If no row matched,
       // the message is stale: no failure accounting, no broadcast.
-      // Videos outside an ingest job keep their existing behaviour (instance update).
+      // A final outcome of a video outside an ingest job keeps its existing behaviour (instance update).
       //
-      // Issues #17/#19: an interim failure is from an attempt that is already over, and Pub/Sub
-      // does not keep order, so it can arrive after the video's FINAL outcome. It never
-      // overwrites a terminal row ('completed' or 'failed'), for any video, and the predicate
-      // is again the write's own, so a final failure committing after our read still wins.
-      if (interimFailure) {
+      // Issues #17/#19 (R1, R2): a non-terminal message (progress, or an interim failure) can be
+      // from an attempt that is already over, and Pub/Sub does not keep order, so it can arrive
+      // after the video's FINAL outcome. It never overwrites a terminal row ('completed' or
+      // 'failed'), for any video, and the predicate is again the write's own, so a final outcome
+      // committing after our read still wins. A re-processed video is reset to 'processing' by
+      // videoProcessor when it is queued again. A transcriptor 'completed' (still 'completed'
+      // here) keeps the paths below (R1: a late success after a final failure still lands).
+      if (processingStatus === 'processing') {
         const [affected] = await Video.update(updateData, {
           where: { id: video.id, processingStatus: { [Op.notIn]: ['completed', 'failed'] } }
         });
         if (affected === 0) {
-          logger.info(`Ignoring interim failure for video ${video.id}: it already has a final outcome`);
+          logger.info(`Ignoring transcriptor status '${status}' for video ${video.id}: it already has a final outcome`);
           return;
         }
       } else if (video.ingestJobId) {

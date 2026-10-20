@@ -297,6 +297,19 @@ describe('ingest job completion waits for the memory import', () => {
     expect(mockRefundIngest).toHaveBeenCalledTimes(1);
   });
 
+  it('R2: a delayed progress message cannot resurrect a final failure or stall its sibling recount', async () => {
+    seed([A, B], 'job-1');
+    job.videosAccepted = 2;
+
+    await transcriptor(A, 'failed', 'error', 'last attempt', true);
+    await transcriptor(A, 'processing', 'download');
+    await memoryImport(B, 'completed');
+
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'partial', videosCompleted: 1, videosFailed: 1 });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+  });
+
   it('a delayed interim failure cannot overwrite an imported video', async () => {
     seed([A], 'job-1');
     job.videosAccepted = 1;
