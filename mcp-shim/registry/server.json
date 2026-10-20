@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.llmexpert/transcription",
-  "title": "LLMExpert transcription",
-  "description": "YouTube transcription and collection Q&A over MCP; pay with an API key or x402 USDC.",
-  "version": "0.2.0",
+  "title": "LLMExpert: cited Q&A over YouTube videos",
+  "description": "Ask cited questions across sets of YouTube videos, and get their transcripts. API key or x402 USDC.",
+  "version": "0.2.1",
   "websiteUrl": "https://llmexpert.io",
   "remotes": [
     {
