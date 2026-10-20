@@ -118,6 +118,7 @@ function makeStatusUpdate(overrides: Partial<{
 // WebSocket.Server that we can push fake clients into via the 'connection' event.
 
 import { setupWebSocketServer } from '../../../../src/api/controllers/statusController';
+import { logger } from '../../../../src/config/logger';
 import { createServer } from 'http';
 
 // ---------------------------------------------------------------------------
@@ -223,8 +224,10 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
 
     const connectedClients: WebSocket[] = [];
 
+    // Indexed, not pushed: an unauthenticated client opens without the auth wait, so push
+    // order would not match the order the caller destructures.
     await Promise.all(
-      clients.map((opts) =>
+      clients.map((opts, i) =>
         new Promise<void>((resolve, reject) => {
           const ws = new WebSocket(`ws://127.0.0.1:${port}/api/status-updates`);
           ws.on('open', async () => {
@@ -235,7 +238,7 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
               // Small delay to allow the async auth handler to complete
               await new Promise<void>((r) => setTimeout(r, 50));
             }
-            connectedClients.push(ws);
+            connectedClients[i] = ws;
             resolve();
           });
           ws.on('error', reject);
@@ -378,5 +381,170 @@ describe('statusController — owner-scoped statusUpdate broadcast', () => {
     expect(received.some((m) => m.type === 'statusUpdate' || m.ownerUserId)).toBe(false);
 
     wsUnknown.close();
+  });
+
+  // -------------------------------------------------------------------------
+  // Issue #6: every kind is delivered only to its owner, and fails closed
+  // -------------------------------------------------------------------------
+
+  const updatedAt = new Date('2026-10-20T12:00:00.000Z');
+
+  // emitter, event, the emitted event (minus ownerUserId), and what the owner must receive
+  // (minus serverTimestamp). Spread kinds must not leak the routing field onto the wire;
+  // the video statusUpdate (#1) has always carried ownerUserId and keeps it.
+  const KINDS: Array<{
+    name: string;
+    emitter: EventEmitter;
+    event: string;
+    emitted: Record<string, unknown>;
+    sent: Record<string, unknown>;
+  }> = [
+    {
+      name: '1 subscriber statusUpdate',
+      emitter: fakeSubscriber,
+      event: 'statusUpdate',
+      emitted: { videoId: 'yt-1', youtubeId: 'yt-1', databaseId: 'db-1', processingStatus: 'processing', processingProgress: 40, processingStage: null, processingError: null, processingLastUpdated: updatedAt },
+      sent: { videoId: 'yt-1', youtubeId: 'yt-1', databaseId: 'db-1', ownerUserId: 'user-A', processingStatus: 'processing', processingProgress: 40, processingStage: null, processingError: null, processingLastUpdated: updatedAt.toISOString() },
+    },
+    {
+      name: '2 subscriber uploadStatusUpdate',
+      emitter: fakeSubscriber,
+      event: 'uploadStatusUpdate',
+      emitted: { uploadId: 'up-1', processingStatus: 'processing', processingProgress: 30, processingStage: 'chunking', processingError: null, processingLastUpdated: updatedAt },
+      sent: { uploadId: 'up-1', processingStatus: 'processing', processingProgress: 30, processingStage: 'chunking', processingError: null, processingLastUpdated: updatedAt.toISOString(), type: 'upload_status' },
+    },
+    {
+      name: '3 memory statusUpdate (memory_import)',
+      emitter: fakeTranscriptMemory,
+      event: 'statusUpdate',
+      emitted: { videoId: 'yt-1', databaseId: 'db-1', youtubeId: 'yt-1', processingStatus: 'processing', processingProgress: 90, processingStage: 'memory_import', processingError: null, processingLastUpdated: updatedAt },
+      sent: { videoId: 'yt-1', databaseId: 'db-1', youtubeId: 'yt-1', processingStatus: 'processing', processingProgress: 90, processingStage: 'memory_import', processingError: null, processingLastUpdated: updatedAt.toISOString(), type: 'memory_import' },
+    },
+    {
+      name: '4 memory uploadStatusUpdate',
+      emitter: fakeTranscriptMemory,
+      event: 'uploadStatusUpdate',
+      emitted: { uploadId: 'up-1', processingStatus: 'completed', processingProgress: 100, processingStage: 'completed', processingError: null, processingLastUpdated: updatedAt },
+      sent: { uploadId: 'up-1', processingStatus: 'completed', processingProgress: 100, processingStage: 'completed', processingError: null, processingLastUpdated: updatedAt.toISOString(), type: 'upload_status' },
+    },
+    {
+      name: '5 memory documentImported',
+      emitter: fakeTranscriptMemory,
+      event: 'documentImported',
+      emitted: { uploadId: 'up-1', messageId: 'm-1', documentType: 'pdf', collectionName: 'cc-user-A-default-default', segmentsImported: 12 },
+      sent: { type: 'document_imported', uploadId: 'up-1', messageId: 'm-1', documentType: 'pdf', collectionName: 'cc-user-A-default-default', segmentsImported: 12 },
+    },
+    {
+      name: '6 memory documentImportError',
+      emitter: fakeTranscriptMemory,
+      event: 'documentImportError',
+      emitted: { uploadId: 'up-1', messageId: 'm-1', error: 'boom' },
+      sent: { type: 'document_import_error', uploadId: 'up-1', messageId: 'm-1', error: 'boom' },
+    },
+    {
+      name: '7 memory contentSourceStatusUpdate',
+      emitter: fakeTranscriptMemory,
+      event: 'contentSourceStatusUpdate',
+      emitted: { contentSourceId: 'cs-1', widgetId: 'w-1', processingStatus: 'processing', processingProgress: 95, processingStage: 'generating_embeddings', processingError: null, processingLastUpdated: updatedAt },
+      sent: { contentSourceId: 'cs-1', widgetId: 'w-1', processingStatus: 'processing', processingProgress: 95, processingStage: 'generating_embeddings', processingError: null, processingLastUpdated: updatedAt.toISOString(), type: 'content_source_status' },
+    },
+    {
+      name: '8 memory widgetContentImported',
+      emitter: fakeTranscriptMemory,
+      event: 'widgetContentImported',
+      emitted: { contentSourceId: 'cs-1', widgetId: 'w-1', messageId: 'm-1', sourceType: 'url', collectionName: 'cc-user-A-w-1-default', segmentsImported: 4 },
+      sent: { type: 'widget_content_imported', contentSourceId: 'cs-1', widgetId: 'w-1', messageId: 'm-1', sourceType: 'url', collectionName: 'cc-user-A-w-1-default', segmentsImported: 4 },
+    },
+    {
+      name: '9 memory widgetContentImportError',
+      emitter: fakeTranscriptMemory,
+      event: 'widgetContentImportError',
+      emitted: { contentSourceId: 'cs-1', widgetId: 'w-1', sourceType: 'url', messageId: 'm-1', error: 'boom' },
+      sent: { type: 'widget_content_import_error', contentSourceId: 'cs-1', widgetId: 'w-1', sourceType: 'url', messageId: 'm-1', error: 'boom' },
+    },
+    {
+      name: '10 subscriber contentSourceStatusUpdate',
+      emitter: fakeSubscriber,
+      event: 'contentSourceStatusUpdate',
+      emitted: { contentSourceId: 'cs-1', widgetId: 'w-1', sourceType: 'youtube', processingStatus: 'processing', processingProgress: 20, processingStage: 'downloading', processingError: null, processingLastUpdated: updatedAt },
+      sent: { contentSourceId: 'cs-1', widgetId: 'w-1', sourceType: 'youtube', processingStatus: 'processing', processingProgress: 20, processingStage: 'downloading', processingError: null, processingLastUpdated: updatedAt.toISOString(), type: 'content_source_status' },
+    },
+    {
+      name: '11 memory transcriptImported',
+      emitter: fakeTranscriptMemory,
+      event: 'transcriptImported',
+      emitted: { videoId: 'yt-1', databaseId: 'db-1', messageId: 'm-1', collectionName: 'cc-user-A-ch-1-default', segmentsImported: 30 },
+      sent: { type: 'transcript_imported', videoId: 'yt-1', databaseId: 'db-1', messageId: 'm-1', collectionName: 'cc-user-A-ch-1-default', segmentsImported: 30 },
+    },
+    {
+      name: '12 memory transcriptImportError',
+      emitter: fakeTranscriptMemory,
+      event: 'transcriptImportError',
+      emitted: { videoId: 'yt-1', messageId: 'm-1', error: 'boom' },
+      sent: { type: 'transcript_import_error', videoId: 'yt-1', messageId: 'm-1', error: 'boom' },
+    },
+  ];
+
+  /** Connect owner A, a second authenticated user B and one unauthenticated client. */
+  async function connectOwnerOtherAndAnonymous() {
+    const [wsA, wsB, wsAnon] = await startServerAndConnect([
+      { fakeUserId: 'user-A' },
+      { fakeUserId: 'user-B' },
+      {}
+    ]);
+    type Received = Array<Record<string, unknown>>;
+    const received = { A: [] as Received, B: [] as Received, anon: [] as Received };
+    const record = (ws: WebSocket, into: Received) => ws.on('message', (data) => {
+      const msg = JSON.parse(data.toString());
+      if (msg.type !== 'connection' && msg.type !== 'auth_error') into.push(msg);
+    });
+    record(wsA, received.A);
+    record(wsB, received.B);
+    record(wsAnon, received.anon);
+    const close = () => { wsA.close(); wsB.close(); wsAnon.close(); };
+    return { received, close };
+  }
+
+  it.each(KINDS)('kind $name reaches only the owner, with the unchanged event', async ({ emitter, event, emitted, sent }) => {
+    const { received, close } = await connectOwnerOtherAndAnonymous();
+
+    emitter.emit(event, { ...emitted, ownerUserId: 'user-A' });
+    await new Promise<void>((r) => setTimeout(r, 100));
+
+    expect(received.A).toHaveLength(1);
+    const { serverTimestamp, ...body } = received.A[0];
+    expect(typeof serverTimestamp).toBe('string');
+    expect(body).toEqual(sent);
+    expect(received.B).toHaveLength(0);
+    expect(received.anon).toHaveLength(0);
+
+    close();
+  });
+
+  it.each(KINDS)('kind $name with a null owner reaches no one and is logged (fail closed)', async ({ emitter, event, emitted }) => {
+    const { received, close } = await connectOwnerOtherAndAnonymous();
+
+    emitter.emit(event, { ...emitted, ownerUserId: null });
+    await new Promise<void>((r) => setTimeout(r, 100));
+
+    expect(received.A).toHaveLength(0);
+    expect(received.B).toHaveLength(0);
+    expect(received.anon).toHaveLength(0);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('has no ownerUserId — dropping event (fail closed)'));
+
+    close();
+  });
+
+  it('an event with no ownerUserId field at all is dropped too', async () => {
+    const { received, close } = await connectOwnerOtherAndAnonymous();
+
+    fakeTranscriptMemory.emit('transcriptImported', { videoId: 'yt-1', databaseId: 'db-1', messageId: 'm-1', collectionName: 'c', segmentsImported: 1 });
+    await new Promise<void>((r) => setTimeout(r, 100));
+
+    expect(received.A).toHaveLength(0);
+    expect(received.B).toHaveLength(0);
+    expect(received.anon).toHaveLength(0);
+
+    close();
   });
 });

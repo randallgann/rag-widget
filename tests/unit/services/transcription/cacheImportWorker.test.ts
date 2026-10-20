@@ -40,6 +40,12 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   ingestJobService: { onVideoTerminal: (...a: unknown[]) => mockIngestTerminal(...a) },
 }));
 
+const mockResolveOwner = jest.fn<(...args: unknown[]) => Promise<string | null>>();
+jest.mock('../../../../src/services/processing/videoProcStatusSubscriber', () => ({
+  __esModule: true,
+  resolveVideoOwnerUserId: (...a: unknown[]) => mockResolveOwner(...a),
+}));
+
 import { handleCacheImport, handleCacheImportFailure } from '../../../../src/services/transcription/cacheImportWorker';
 
 const VIDEO = { id: 'vid-1', youtubeId: 'dQw4w9WgXcQ', processingStatus: 'processing', transcriptCacheId: 'cache-1' };
@@ -56,6 +62,7 @@ beforeEach(() => {
   mockVideoUpdate.mockResolvedValue([1]);
   mockIngestTerminal.mockResolvedValue(undefined);
   mockCacheTerminal.mockResolvedValue(undefined);
+  mockResolveOwner.mockResolvedValue('user-A');
 });
 
 describe('handleCacheImport', () => {
@@ -127,6 +134,27 @@ describe('handleCacheImportFailure (after the last attempt)', () => {
     expect(mockIngestTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'Cache import failed: gcs 503');
     expect(mockCacheTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'Cache import failed: gcs 503');
     expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ databaseId: 'vid-1', processingStatus: 'failed' }));
+  });
+
+  it('the failure event carries the owner resolved from the video channel (issue #6)', async () => {
+    mockVideoFindByPk.mockResolvedValue({ ...VIDEO, channelId: 'ch-1' });
+    await handleCacheImportFailure(job.data, new Error('gcs 503'));
+    expect(mockVideoFindByPk).toHaveBeenCalledWith('vid-1', { attributes: ['id', 'youtubeId', 'channelId'] });
+    expect(mockResolveOwner).toHaveBeenCalledWith(expect.objectContaining({ id: 'vid-1', channelId: 'ch-1' }));
+    expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ databaseId: 'vid-1', ownerUserId: 'user-A' }));
+  });
+
+  it('the failure event carries a null owner when the channel or the video is missing (fail closed)', async () => {
+    mockResolveOwner.mockResolvedValue(null);
+    await handleCacheImportFailure(job.data, new Error('gcs 503'));
+    expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ ownerUserId: null }));
+
+    mockEmit.mockClear();
+    mockResolveOwner.mockClear();
+    mockVideoFindByPk.mockResolvedValue(null);
+    await handleCacheImportFailure(job.data, new Error('gcs 503'));
+    expect(mockResolveOwner).not.toHaveBeenCalled();
+    expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ ownerUserId: null }));
   });
 
   it('a video that completed meanwhile is left alone and not refunded', async () => {

@@ -421,6 +421,8 @@ export class TranscriptMemoryService extends EventEmitter {
    */
   private async processWidgetContent(completionData: WidgetContentCompletionMessage) {
     const { content_source_id, widget_id, segments, metadata, message_id, source_type } = completionData;
+    // Issue #6: the content source's owner routes the import events; null until it is loaded.
+    let contentSourceRecord: ContentSource | null = null;
 
     try {
       logger.info(`Processing widget content for ${content_source_id} (${source_type})`);
@@ -457,7 +459,7 @@ export class TranscriptMemoryService extends EventEmitter {
       logger.info(`[COLLECTION_DEBUG] Final context: userId=${ref.userId}, contextId=${ref.contextId}, source=${ref.source}`);
 
       // META-02: fetch ContentSource for uploadDate fallback (D-09)
-      const contentSourceRecord = await ContentSource.findByPk(content_source_id);
+      contentSourceRecord = await ContentSource.findByPk(content_source_id);
 
       // Prepare import request for chat-copilot
       const importRequest: ChatCopilotImportRequest = {
@@ -507,6 +509,7 @@ export class TranscriptMemoryService extends EventEmitter {
         this.emit('widgetContentImported', {
           contentSourceId: content_source_id,
           widgetId: widget_id,
+          ownerUserId: contentSourceRecord?.userId ?? null,
           messageId: message_id,
           sourceType: source_type,
           collectionName: importResponse.collectionName,
@@ -526,6 +529,7 @@ export class TranscriptMemoryService extends EventEmitter {
       this.emit('widgetContentImportError', {
         contentSourceId: content_source_id,
         widgetId: widget_id,
+        ownerUserId: contentSourceRecord?.userId ?? null,
         sourceType: source_type,
         messageId: message_id,
         error: error.message
@@ -580,6 +584,7 @@ export class TranscriptMemoryService extends EventEmitter {
       this.emit('contentSourceStatusUpdate', {
         contentSourceId: contentSourceId,
         widgetId: contentSource?.widgetId,
+        ownerUserId: contentSource?.userId ?? null,
         processingStatus: status,
         processingProgress: progress,
         processingStage: stage || null,
@@ -646,6 +651,7 @@ export class TranscriptMemoryService extends EventEmitter {
       // Emit error event
       this.emit('transcriptImportError', {
         videoId: completionData.video_id,
+        ownerUserId: await this.videoOwnerUserId(video),
         messageId: completionData.message_id,
         error: error.message
       });
@@ -722,12 +728,14 @@ export class TranscriptMemoryService extends EventEmitter {
     const completion = ctx.completion;
     const videoRef = completion?.video_id ?? video.id;
     const messageId = ctx.messageId ?? completion?.message_id;
+    // Issue #6: the channel's owner routes the import events; null until it is loaded.
+    let channel: Channel | null = null;
     try {
       // Update video status to indicate memory import is starting
       await this.updateVideoStatus(video.id, 'processing', 90, 'memory_import');
 
       // Get channel information
-      const channel = await Channel.findByPk(video.channelId);
+      channel = await Channel.findByPk(video.channelId);
       if (!channel) {
         logger.error(`Channel not found for video ${videoRef}`);
         if (ctx.fromCache) {
@@ -788,6 +796,7 @@ export class TranscriptMemoryService extends EventEmitter {
         this.emit('transcriptImported', {
           videoId: videoRef,
           databaseId: video.id,
+          ownerUserId: channel.userId,
           messageId,
           collectionName: importResponse.collectionName,
           segmentsImported: importResponse.segmentsImported
@@ -811,6 +820,7 @@ export class TranscriptMemoryService extends EventEmitter {
       // Emit error event
       this.emit('transcriptImportError', {
         videoId: videoRef,
+        ownerUserId: channel?.userId ?? null,
         messageId,
         error: message
       });
@@ -949,12 +959,14 @@ export class TranscriptMemoryService extends EventEmitter {
    */
   private async processDocument(completionData: DocumentCompletionMessage) {
     const { upload_id, user_id, channel_id, segments, metadata, message_id } = completionData;
+    // Issue #6: the upload's owner routes the import events; null until it is loaded.
+    let upload: Upload | null = null;
 
     try {
       logger.info(`Processing document for upload ${upload_id} (${metadata.documentType})`);
 
       // Find the upload in database
-      const upload = await Upload.findByPk(upload_id);
+      upload = await Upload.findByPk(upload_id);
       if (!upload) {
         logger.error(`Upload not found in database for ID: ${upload_id}`);
         return;
@@ -1033,6 +1045,7 @@ export class TranscriptMemoryService extends EventEmitter {
         // Emit success event
         this.emit('documentImported', {
           uploadId: upload_id,
+          ownerUserId: upload.userId,
           messageId: message_id,
           documentType: metadata.documentType,
           collectionName: importResponse.collectionName,
@@ -1055,6 +1068,7 @@ export class TranscriptMemoryService extends EventEmitter {
       // Emit error event
       this.emit('documentImportError', {
         uploadId: upload_id,
+        ownerUserId: upload?.userId ?? null,
         messageId: message_id,
         error: error.message
       });
@@ -1094,9 +1108,19 @@ export class TranscriptMemoryService extends EventEmitter {
 
       logger.debug(`Updated upload ${uploadId} status: ${status} (${progress}%) - ${stage}`);
 
+      // Issue #6: the upload's owner routes the event; null (dropped) if it cannot be read.
+      let ownerUserId: string | null = null;
+      try {
+        const owner = await Upload.findByPk(uploadId, { attributes: ['userId'] });
+        ownerUserId = owner?.userId ?? null;
+      } catch (ownerError: unknown) {
+        logger.warn(`Could not resolve the owner of upload ${uploadId}: ${ownerError instanceof Error ? ownerError.message : ownerError}`);
+      }
+
       // Emit status update event for WebSocket broadcasting
       this.emit('uploadStatusUpdate', {
         uploadId: uploadId,
+        ownerUserId,
         processingStatus: status,
         processingProgress: progress,
         processingStage: stage || null,
@@ -1302,6 +1326,24 @@ export class TranscriptMemoryService extends EventEmitter {
   }
   
   /**
+   * The user who owns a video, for owner-only WebSocket delivery (issue #6). Null when the
+   * video or its owner is unknown; the controller then drops the event (fail closed).
+   */
+  private async videoOwnerUserId(video: Video | null): Promise<string | null> {
+    if (!video) {
+      return null;
+    }
+    try {
+      // Imported lazily so the pipeline module does not construct the status subscriber.
+      const { resolveVideoOwnerUserId } = await import('../processing/videoProcStatusSubscriber');
+      return await resolveVideoOwnerUserId(video);
+    } catch (ownerError: unknown) {
+      logger.warn(`Could not resolve the owner of video ${video.id}: ${ownerError instanceof Error ? ownerError.message : ownerError}`);
+      return null;
+    }
+  }
+
+  /**
    * Update video status in database
    */
   private async updateVideoStatus(
@@ -1349,14 +1391,16 @@ export class TranscriptMemoryService extends EventEmitter {
       // Fetch the video to get the youtubeId for the WebSocket event
       // This ensures the frontend can match the update to tracked videos
       let youtubeId: string | undefined;
+      let video: Video | null = null;
       try {
-        const video = await Video.findByPk(databaseId);
+        video = await Video.findByPk(databaseId);
         if (video) {
           youtubeId = video.youtubeId;
         }
       } catch (fetchError: any) {
         logger.warn(`Could not fetch video ${databaseId} for youtubeId: ${fetchError.message}`);
       }
+      const ownerUserId = await this.videoOwnerUserId(video);
 
       // Emit status update event for WebSocket broadcasting
       // Use youtubeId as videoId to match how videos are registered in the frontend
@@ -1365,6 +1409,7 @@ export class TranscriptMemoryService extends EventEmitter {
         videoId: youtubeId,      // YouTube ID as primary lookup key
         databaseId: databaseId,  // Database UUID
         youtubeId: youtubeId,    // YouTube ID (redundant but explicit)
+        ownerUserId,             // Routing only (issue #6): the controller does not send it
         processingStatus: status,
         processingProgress: progress,
         processingStage: stage || null,

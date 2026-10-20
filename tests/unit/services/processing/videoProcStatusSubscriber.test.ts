@@ -120,7 +120,7 @@ jest.mock('../../../../src/services/transcription/transcriptCacheService', () =>
 // -------------------------------------------------------------------
 // Import the class (after all mocks are in place)
 // -------------------------------------------------------------------
-import { VideoProcStatusSubscriber } from '../../../../src/services/processing/videoProcStatusSubscriber';
+import { VideoProcStatusSubscriber, resolveVideoOwnerUserId } from '../../../../src/services/processing/videoProcStatusSubscriber';
 import { logger } from '../../../../src/config/logger';
 
 // -------------------------------------------------------------------
@@ -487,5 +487,96 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
     await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' }));
 
     expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('Late success'));
+  });
+});
+
+// -------------------------------------------------------------------
+describe('VideoProcStatusSubscriber — every emit carries its owner (issue #6)', () => {
+  let subscriber: VideoProcStatusSubscriber;
+  let emitted: Array<{ event: string; payload: unknown }>;
+  const handleMessage = (message: unknown) =>
+    (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(message);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
+    subscriber = new VideoProcStatusSubscriber();
+    emitted = [];
+    for (const event of ['statusUpdate', 'uploadStatusUpdate', 'contentSourceStatusUpdate']) {
+      subscriber.on(event, (payload) => emitted.push({ event, payload }));
+    }
+  });
+
+  it('uploadStatusUpdate carries upload.userId', async () => {
+    mockUploadFindByPk.mockImplementation(() => Promise.resolve({ id: 'up-1', userId: 'user-A', update: jest.fn().mockImplementation(() => Promise.resolve()) }));
+
+    await handleMessage(makeMessage({ type: 'document', upload_id: 'up-1', stage: 'chunking', progress: 30 }));
+
+    expect(emitted).toEqual([{ event: 'uploadStatusUpdate', payload: expect.objectContaining({ uploadId: 'up-1', ownerUserId: 'user-A' }) }]);
+  });
+
+  it('a widget_content status carries the stored ContentSource.userId, not the message user_id', async () => {
+    mockContentSourceFindByPk.mockImplementation(() => Promise.resolve({
+      id: 'cs-1', widgetId: 'w-1', userId: 'user-A', processingStartedAt: null, update: mockContentSourceUpdate,
+    }));
+
+    await handleMessage(makeMessage({
+      type: 'widget_content', content_source_id: 'cs-1', widget_id: 'w-1', user_id: 'user-B',
+      source_type: 'url', status: 'processing', progress: 20, stage: 'scraping',
+    }));
+
+    expect(emitted).toEqual([{ event: 'contentSourceStatusUpdate', payload: expect.objectContaining({ contentSourceId: 'cs-1', ownerUserId: 'user-A' }) }]);
+  });
+
+  it('a video-path ContentSource status carries ContentSource.userId', async () => {
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([{
+      id: 'cs-2', widgetId: 'w-2', userId: 'user-A', sourceType: 'youtube',
+      metadata: { youtubeVideoId: 'demoVideoYtId' }, processingStartedAt: null, update: mockContentSourceUpdate,
+    }]));
+
+    await handleMessage(makeMessage({ video_id: 'demoVideoYtId', status: 'processing', progress_percent: 50 }));
+
+    expect(emitted).toEqual([{ event: 'contentSourceStatusUpdate', payload: expect.objectContaining({ contentSourceId: 'cs-2', ownerUserId: 'user-A' }) }]);
+  });
+
+  it('the video statusUpdate still carries the channel owner, through the shared resolver', async () => {
+    const uuid = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890';
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(makeFakeVideo(uuid, 'yt-abc123')));
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve({ userId: 'user-A' }));
+
+    await handleMessage(makeMessage({ video_id: uuid, status: 'processing', progress_percent: 42 }));
+
+    expect(mockChannelFindByPk).toHaveBeenCalledWith('channel-uuid-1', { attributes: ['userId'] });
+    expect(emitted).toEqual([{ event: 'statusUpdate', payload: expect.objectContaining({ databaseId: uuid, ownerUserId: 'user-A' }) }]);
+  });
+});
+
+describe('resolveVideoOwnerUserId (issue #6 D3)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it('returns the channel owner', async () => {
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve({ userId: 'user-A' }));
+    await expect(resolveVideoOwnerUserId({ id: 'v-1', channelId: 'ch-1' })).resolves.toBe('user-A');
+    expect(mockChannelFindByPk).toHaveBeenCalledWith('ch-1', { attributes: ['userId'] });
+  });
+
+  it('returns null and warns on a missing channel', async () => {
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
+    await expect(resolveVideoOwnerUserId({ id: 'v-1', channelId: 'ch-1' })).resolves.toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Could not resolve ownerUserId for video v-1'));
+  });
+
+  it('returns null without a lookup when the video has no channel', async () => {
+    await expect(resolveVideoOwnerUserId({ id: 'v-1', channelId: null })).resolves.toBeNull();
+    expect(mockChannelFindByPk).not.toHaveBeenCalled();
+  });
+
+  it('returns null and warns when the lookup fails', async () => {
+    mockChannelFindByPk.mockImplementation(() => Promise.reject(new Error('db down')));
+    await expect(resolveVideoOwnerUserId({ id: 'v-1', channelId: 'ch-1' })).resolves.toBeNull();
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Error resolving ownerUserId for video v-1: db down'));
   });
 });

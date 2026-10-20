@@ -45,6 +45,29 @@ interface WidgetContentStatusMessage {
 }
 
 /**
+ * Resolve the user who owns a video (video.channelId -> Channel.userId), so its WebSocket
+ * events reach only that user's connections. Returns null, with a warning, when the owner
+ * cannot be resolved; the controller then drops the event (fail closed, issue #6).
+ */
+export async function resolveVideoOwnerUserId(video: { id: string; channelId?: string | null }): Promise<string | null> {
+  if (!video.channelId) {
+    logger.warn(`Video ${video.id} has no channelId; ownerUserId will be null`);
+    return null;
+  }
+  try {
+    const channel = await Channel.findByPk(video.channelId, { attributes: ['userId'] });
+    const ownerUserId = channel?.userId ?? null;
+    if (!ownerUserId) {
+      logger.warn(`Could not resolve ownerUserId for video ${video.id}: channel ${video.channelId} has no userId`);
+    }
+    return ownerUserId;
+  } catch (channelErr: any) {
+    logger.warn(`Error resolving ownerUserId for video ${video.id}: ${channelErr.message}`);
+    return null;
+  }
+}
+
+/**
  * Service for subscribing to video processing status updates
  *
  * IMPORTANT: This service uses a pre-configured subscription from environment config.
@@ -239,6 +262,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // Emit status update event for WebSocket broadcasting
       this.emit('uploadStatusUpdate', {
         uploadId,
+        ownerUserId: upload.userId,
         processingStatus,
         processingProgress: progress,
         processingStage: stage,
@@ -336,6 +360,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       this.emit('contentSourceStatusUpdate', {
         contentSourceId,
         widgetId,
+        ownerUserId: contentSource.userId, // the stored owner, never the message's user_id
         sourceType: data.source_type,
         processingStatus,
         processingProgress: progress,
@@ -524,20 +549,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       }
 
       // Resolve owning userId from video.channelId -> Channel.userId for per-user WS delivery
-      let ownerUserId: string | null = null;
-      if (video.channelId) {
-        try {
-          const channel = await Channel.findByPk(video.channelId, { attributes: ['userId'] });
-          ownerUserId = channel?.userId ?? null;
-          if (!ownerUserId) {
-            logger.warn(`Could not resolve ownerUserId for video ${video.id}: channel ${video.channelId} has no userId`);
-          }
-        } catch (channelErr: any) {
-          logger.warn(`Error resolving ownerUserId for video ${video.id}: ${channelErr.message}`);
-        }
-      } else {
-        logger.warn(`Video ${video.id} has no channelId; ownerUserId will be null`);
-      }
+      const ownerUserId = await resolveVideoOwnerUserId(video);
 
       // Calculate estimated time remaining (simplified version - could be more complex in production)
       // For now, let's just use a simple linear projection
@@ -637,6 +649,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       this.emit('contentSourceStatusUpdate', {
         contentSourceId: contentSource.id,
         widgetId: contentSource.widgetId,
+        ownerUserId: contentSource.userId,
         processingStatus,
         processingProgress: progress,
         processingStage: stage || null,

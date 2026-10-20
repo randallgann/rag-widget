@@ -602,3 +602,139 @@ describe('TranscriptMemoryService - ingest job accounting hook (T1)', () => {
     expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('Ingest job accounting failed'));
   });
 });
+
+describe('TranscriptMemoryService - every emit carries its owner (issue #6)', () => {
+  let service: TranscriptMemoryService;
+  type Payload = Record<string, unknown>;
+  type Internals = Record<string, (...args: unknown[]) => Promise<unknown>>;
+  let emitted: Array<{ event: string; payload: Payload }>;
+  let Upload: { findByPk: MockFn; update: MockFn };
+  let importSpy: jest.SpiedFunction<(...args: unknown[]) => Promise<unknown>>;
+  const internals = () => service as unknown as Internals;
+  const asVideo = (row: object) => row as unknown as Parameters<TranscriptMemoryService['importTranscriptForVideo']>[0];
+  const asTranscript = (data: object) => data as unknown as Parameters<TranscriptMemoryService['importTranscriptForVideo']>[1];
+  const EVENTS = [
+    'statusUpdate', 'uploadStatusUpdate', 'documentImported', 'documentImportError', 'contentSourceStatusUpdate',
+    'widgetContentImported', 'widgetContentImportError', 'transcriptImported', 'transcriptImportError',
+  ];
+  const ofType = (event: string) => emitted.filter((e) => e.event === event).map((e) => e.payload);
+  const success = { importId: 'imp-1', status: 'success', collectionName: 'cc-x', segmentsImported: 2 };
+  const video = {
+    id: 'db-video-1', channelId: 'channel-1', youtubeId: 'yt-1', title: 'T',
+    publishedAt: new Date('2026-01-01T00:00:00Z'), createdAt: new Date('2026-01-02T00:00:00Z'),
+  };
+  const transcript = { video_id: 'yt-1', video_title: 'T', video_url: '', segments: [{ text: 'hi', start_time: 0, end_time: 5 }] };
+  const documentCompletion = {
+    message_id: 'msg-1', type: 'document' as const, upload_id: 'upload-1', video_id: 'upload-1', user_id: 'user-B',
+    channel_id: 'default', status: 'completed' as const, segments: [{ text: 'p', start_time: 0, end_time: 1 }],
+    metadata: { documentType: 'pdf' as const, filename: 'a.pdf', title: 'A', chunkCount: 1, totalCharacters: 1, estimatedTokens: 1 },
+    timestamp: new Date().toISOString(),
+  };
+  const widgetCompletion = {
+    message_id: 'msg-1', type: 'widget_content' as const, content_source_id: 'cs-1', widget_id: 'widget-1', user_id: 'user-B',
+    source_type: 'url' as const, status: 'completed' as const, segments: [{ text: 'p', start_time: 0, end_time: 1 }],
+    metadata: { title: 'A', chunkCount: 1, totalCharacters: 1 }, timestamp: new Date().toISOString(),
+  };
+
+  beforeEach(async () => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    emitted = [];
+    for (const event of EVENTS) {
+      service.on(event, (payload: Payload) => emitted.push({ event, payload }));
+    }
+    Upload = (await import('../../../../src/db/models/Upload')).default as unknown as { findByPk: MockFn; update: MockFn };
+    (Upload.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+    (Video.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+    (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve(video));
+    (ContentSource.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+    (Channel.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'channel-1', userId: 'user-A', name: 'Ch' }));
+    importSpy = jest.spyOn(internals(), 'importToChatCopilot').mockImplementation(() => Promise.resolve(success));
+    jest.spyOn(internals(), 'updateWidgetQdrantStatus').mockImplementation(() => Promise.resolve());
+  });
+
+  it('updateUploadStatus reads the upload owner by primary key and carries it', async () => {
+    (Upload.findByPk as MockFn).mockImplementation(() => Promise.resolve({ userId: 'user-A' }));
+    await internals().updateUploadStatus('upload-1', 'processing', 90, 'memory_import');
+    expect(Upload.findByPk).toHaveBeenCalledWith('upload-1', { attributes: ['userId'] });
+    expect(ofType('uploadStatusUpdate')).toEqual([expect.objectContaining({ uploadId: 'upload-1', ownerUserId: 'user-A' })]);
+  });
+
+  it('updateUploadStatus emits a null owner when the owner read fails (fail closed)', async () => {
+    (Upload.findByPk as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+    await internals().updateUploadStatus('upload-1', 'processing', 90, 'memory_import');
+    expect(ofType('uploadStatusUpdate')).toEqual([expect.objectContaining({ ownerUserId: null })]);
+  });
+
+  it('documentImported carries upload.userId, not the message user_id', async () => {
+    (Upload.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'upload-1', userId: 'user-A', title: 'A', createdAt: new Date() }));
+    await internals().processDocument(documentCompletion);
+    expect(ofType('documentImported')).toEqual([expect.objectContaining({ uploadId: 'upload-1', ownerUserId: 'user-A' })]);
+  });
+
+  it('documentImportError carries upload.userId once loaded, and null when the load itself failed', async () => {
+    (Upload.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'upload-1', userId: 'user-A', title: 'A', createdAt: new Date() }));
+    importSpy.mockImplementation(() => Promise.reject(new Error('copilot down')));
+    await internals().processDocument(documentCompletion);
+    expect(ofType('documentImportError')).toEqual([expect.objectContaining({ ownerUserId: 'user-A' })]);
+
+    emitted = [];
+    (Upload.findByPk as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+    await internals().processDocument(documentCompletion);
+    expect(ofType('documentImportError')).toEqual([expect.objectContaining({ ownerUserId: null })]);
+  });
+
+  it('contentSourceStatusUpdate and widgetContentImported carry ContentSource.userId', async () => {
+    (Widget.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'widget-1', channelId: null, slug: 's', userId: 'user-A', name: 'W' }));
+    (ContentSource.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'cs-1', widgetId: 'widget-1', userId: 'user-A', createdAt: new Date() }));
+    await internals().processWidgetContent(widgetCompletion);
+    expect(ofType('contentSourceStatusUpdate').length).toBeGreaterThan(0);
+    for (const update of ofType('contentSourceStatusUpdate')) {
+      expect(update.ownerUserId).toBe('user-A');
+    }
+    expect(ofType('widgetContentImported')).toEqual([expect.objectContaining({ contentSourceId: 'cs-1', ownerUserId: 'user-A' })]);
+  });
+
+  it('widgetContentImportError carries a null owner when it fails before the content source is loaded', async () => {
+    (Widget.findByPk as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+    (ContentSource.findByPk as MockFn).mockImplementation(() => Promise.resolve(null));
+    await internals().processWidgetContent(widgetCompletion);
+    expect(ofType('widgetContentImportError')).toEqual([expect.objectContaining({ contentSourceId: 'cs-1', ownerUserId: null })]);
+  });
+
+  it('transcriptImported carries channel.userId, and the memory statusUpdate the channel owner', async () => {
+    await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+    expect(ofType('transcriptImported')).toEqual([expect.objectContaining({ databaseId: 'db-video-1', ownerUserId: 'user-A' })]);
+    expect(ofType('statusUpdate').length).toBeGreaterThan(0);
+    for (const update of ofType('statusUpdate')) {
+      expect(update.ownerUserId).toBe('user-A');
+    }
+    expect(Channel.findByPk).toHaveBeenCalledWith('channel-1', { attributes: ['userId'] });
+  });
+
+  it('transcriptImportError (import path) carries channel.userId once loaded, else null', async () => {
+    importSpy.mockImplementation(() => Promise.reject(new Error('copilot down')));
+    await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+    expect(ofType('transcriptImportError')).toEqual([expect.objectContaining({ ownerUserId: 'user-A' })]);
+
+    emitted = [];
+    (Channel.findByPk as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+    await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+    expect(ofType('transcriptImportError')).toEqual([expect.objectContaining({ ownerUserId: null })]);
+  });
+
+  it('transcriptImportError (completion catch) resolves the owner from the video in hand, else null', async () => {
+    const resolveSpy = jest.spyOn(internals(), 'resolveVideoForCompletion').mockImplementation(() => Promise.resolve(video));
+    jest.spyOn(internals(), 'downloadTranscriptFromGCS').mockImplementation(() => Promise.reject(new Error('gcs 503')));
+    const completion = { message_id: 'msg-1', video_id: 'yt-1', status: 'completed', transcript_location: 'gs://b/t.json', timestamp: '' };
+    await internals().processTranscript(completion);
+    expect(ofType('transcriptImportError')).toEqual([expect.objectContaining({ videoId: 'yt-1', ownerUserId: 'user-A' })]);
+
+    emitted = [];
+    resolveSpy.mockImplementation(() => Promise.reject(new Error('db down')));
+    (Video.findOne as MockFn).mockImplementation(() => Promise.resolve(null));
+    (Video.findAll as MockFn).mockImplementation(() => Promise.resolve([]));
+    await internals().processTranscript(completion);
+    expect(ofType('transcriptImportError')).toEqual([expect.objectContaining({ ownerUserId: null })]);
+  });
+});

@@ -71,11 +71,15 @@ export async function handleCacheImportFailure(data: CacheImportJobData, error: 
     const { ingestJobService } = await import('../ingest/ingestJobService');
     await ingestJobService.onVideoTerminal(data.videoId, 'failed', message);
     await transcriptCacheService.onVideoTerminal(data.videoId, 'failed', message);
-    const video = await Video.findByPk(data.videoId, { attributes: ['id', 'youtubeId'] });
+    const video = await Video.findByPk(data.videoId, { attributes: ['id', 'youtubeId', 'channelId'] });
+    // Issue #6: the owner routes the event to that user's connections only (null fails closed).
+    // Imported lazily like ingestJobService above, so this module does not construct the subscriber.
+    const { resolveVideoOwnerUserId } = await import('../processing/videoProcStatusSubscriber');
     transcriptMemoryService.emit('statusUpdate', {
       videoId: video?.youtubeId,
       databaseId: data.videoId,
       youtubeId: video?.youtubeId,
+      ownerUserId: video ? await resolveVideoOwnerUserId(video) : null,
       processingStatus: 'failed',
       processingProgress: 0,
       processingStage: null,
