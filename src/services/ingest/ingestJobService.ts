@@ -103,7 +103,7 @@ export function rejectedVideoCount(rejected: RejectedSource[]): number {
 export interface JobCredit {
   source_id: string;
   youtube_id: string | null;
-  reason: 'queue_failed' | 'timed_out' | 'import_failed' | 'transcription_failed' | 'unknown';
+  reason: 'queue_failed' | 'timed_out' | 'import_failed' | 'transcription_failed' | 'completed_after_refund' | 'unknown';
   detail: string | null;
   usd: string | null;
   usd_micros: number | null;
@@ -120,10 +120,13 @@ export function refundLineMicros(job: Pick<IngestJob, 'priceUsdMicros' | 'billed
   return billableMinutes(durationSeconds) * rate;
 }
 
-/** Why a credited video failed, from its stored error and stage (a convention, not a code). */
-function creditReason(error: string | null | undefined, stage: string | null | undefined): JobCredit['reason'] {
+/**
+ * Why a credited video failed, from its stored error and stage (a convention, not a code).
+ * `timeoutPrefixes` are the stale sweep's messages (both of its buckets).
+ */
+function creditReason(error: string | null | undefined, stage: string | null | undefined, timeoutPrefixes: string[]): JobCredit['reason'] {
   if (error?.startsWith('Failed to queue for processing')) return 'queue_failed';
-  if (error?.startsWith('Timed out after')) return 'timed_out';
+  if (error && timeoutPrefixes.some(prefix => error.startsWith(prefix))) return 'timed_out';
   if (stage === 'memory_import' || stage === 'generating_embeddings') return 'import_failed';
   return 'transcription_failed';
 }
@@ -936,8 +939,10 @@ class IngestJobService {
     if (videoIds.length === 0) return [];
     const videos = await Video.findAll({
       where: { id: videoIds },
-      attributes: ['id', 'youtubeId', 'durationSeconds', 'processingError', 'processingStage'],
+      attributes: ['id', 'youtubeId', 'durationSeconds', 'processingStatus', 'processingError', 'processingStage'],
     });
+    const { STALE_IMPORT_MESSAGE_PREFIX, STALE_PROCESSING_MESSAGE_PREFIX } = await import('../transcription/staleVideoSweep');
+    const timeoutPrefixes = [STALE_IMPORT_MESSAGE_PREFIX, STALE_PROCESSING_MESSAGE_PREFIX];
     return videoIds.map((id): JobCredit => {
       const video = videos.find(v => v.id === id);
       if (!video) {
@@ -945,11 +950,13 @@ class IngestJobService {
         return { source_id: id, youtube_id: null, reason: 'unknown', detail: null, usd: null, usd_micros: null };
       }
       const micros = refundLineMicros(job, video.durationSeconds);
+      // Refunded, then imported late (#19 R1): the refund stays, and the failure it paid for is gone.
+      const completed = video.processingStatus === 'completed';
       return {
         source_id: video.id,
         youtube_id: video.youtubeId,
-        reason: creditReason(video.processingError, video.processingStage),
-        detail: video.processingError ? video.processingError.slice(0, 200) : null,
+        reason: completed ? 'completed_after_refund' : creditReason(video.processingError, video.processingStage, timeoutPrefixes),
+        detail: !completed && video.processingError ? video.processingError.slice(0, 200) : null,
         usd: microsToUsdString(micros),
         usd_micros: micros,
       };

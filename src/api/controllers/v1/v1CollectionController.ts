@@ -305,7 +305,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
       // A concurrent request with the same Idempotency-Key won; its job lives elsewhere.
       await cleanupQuietly(collection, 'superseded by an idempotent replay');
       recordUsageQuietly(principal, req.ip);
-      res.status(202).json(mapJob(job));
+      res.status(202).json(mapJob(job, await ingestJobService.jobCredits(job)));
       return;
     }
     if (!principal.allChannels) {
@@ -313,7 +313,8 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
     }
 
     recordUsageQuietly(principal, req.ip);
-    res.status(202).json({ ...mapJob(job), collection_token: collectionToken });
+    // accept refunds an unqueued video before it returns, so even a fresh job can carry a credit (issue #25).
+    res.status(202).json({ ...mapJob(job, await ingestJobService.jobCredits(job)), collection_token: collectionToken });
   } catch (error) {
     next(error);
   }

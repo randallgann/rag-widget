@@ -34,6 +34,9 @@ const UserMock = { findByPk: jest.fn() };
 jest.mock('../../../../src/db/models/User', () => ({ __esModule: true, default: UserMock }));
 const TokenTransactionMock = { findAll: jest.fn() };
 jest.mock('../../../../src/db/models/TokenTransaction', () => ({ __esModule: true, default: TokenTransactionMock }));
+// jobCredits reads the stale sweep's message prefixes; its own dependencies are not exercised here.
+jest.mock('../../../../src/db/models/TranscriptCache', () => ({ __esModule: true, default: {} }));
+jest.mock('../../../../src/services/transcription/transcriptCacheService', () => ({ __esModule: true, transcriptCacheService: {}, WAITING_CACHE_STAGE: 'waiting_cache' }));
 
 const mockDebitUsd = jest.fn();
 const mockRefundIngest = jest.fn();
@@ -92,6 +95,7 @@ import {
   ingestJobService, limits, microsToUsdString, IngestLimits, newQuoteId, refundLineMicros,
 } from '../../../../src/services/ingest/ingestJobService';
 import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
+import { STALE_IMPORT_MESSAGE_PREFIX, STALE_PROCESSING_MESSAGE_PREFIX } from '../../../../src/services/transcription/staleVideoSweep';
 import { UrlResolveError, ResolvedVideo } from '../../../../src/services/youtube/urlResolver';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
 import type Channel from '../../../../src/db/models/Channel';
@@ -1093,6 +1097,39 @@ describe('issue #25: quote and job responses an agent can act on', () => {
       const [credit] = await ingestJobService.jobCredits(job(200_000));
       expect(credit.reason).toBe(reason);
       expect(credit.detail).toBe(long ? long.slice(0, 200) : null);
+    });
+
+    it('refunded, then imported late (status completed): completed_after_refund, detail null, the amount kept', async () => {
+      TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([refund('vid-1')]));
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([
+        { id: 'vid-1', youtubeId: 'aaaaaaaaaaa', durationSeconds: 61, processingStatus: 'completed', processingStage: 'completed',
+          processingError: 'Timed out after 180 minutes without a status update' },
+      ]));
+      expect(await ingestJobService.jobCredits(job(200_000))).toEqual([
+        { source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'completed_after_refund', detail: null, usd: '0.20', usd_micros: 200_000 },
+      ]);
+      expect(VideoMock.findAll).toHaveBeenCalledWith(expect.objectContaining({ attributes: expect.arrayContaining(['processingStatus']) }));
+    });
+
+    it.each([
+      [`${STALE_IMPORT_MESSAGE_PREFIX} 30 minutes`, 'captions'],
+      [`${STALE_IMPORT_MESSAGE_PREFIX} 30 minutes`, 'transcription_completed'],
+      [`${STALE_IMPORT_MESSAGE_PREFIX} 30 minutes`, 'memory_import'],
+      [`${STALE_PROCESSING_MESSAGE_PREFIX} 180 minutes without a status update`, 'downloading'],
+      [`${STALE_PROCESSING_MESSAGE_PREFIX} 180 minutes without a status update`, 'generating_embeddings'],
+    ])('the stale sweep message %p at stage %s -> timed_out (before the stage rule)', async (error, stage) => {
+      TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([refund('vid-1')]));
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([
+        { id: 'vid-1', youtubeId: 'aaaaaaaaaaa', durationSeconds: 61, processingStatus: 'failed', processingStage: stage, processingError: error },
+      ]));
+      expect(await ingestJobService.jobCredits(job(200_000))).toEqual([
+        { source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'timed_out', detail: error, usd: '0.20', usd_micros: 200_000 },
+      ]);
+    });
+
+    it('the sweep prefixes are the texts #8 writes', () => {
+      expect(STALE_IMPORT_MESSAGE_PREFIX).toBe('Transcribed but not imported within');
+      expect(STALE_PROCESSING_MESSAGE_PREFIX).toBe('Timed out after');
     });
 
     it('a refund whose video row is gone (x402 retention) -> an unknown item; the sum then cannot match', async () => {

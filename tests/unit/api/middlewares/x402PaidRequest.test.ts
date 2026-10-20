@@ -63,6 +63,7 @@ const mockAccept = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 const mockConsumeQuote = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const mockIsQuoteConsumed = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 const mockRestoreQuote = jest.fn<(...a: unknown[]) => Promise<boolean>>();
+const mockJobCredits = jest.fn<(...a: unknown[]) => Promise<unknown[]>>();
 const SNAPSHOT = { keyId: 'x402', userId: null, channelId: null, quality: 'standard', videos: [], rejected: [], pricing: {} };
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
@@ -73,6 +74,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
     consumeQuote: (...a: unknown[]) => mockConsumeQuote(...a),
     isQuoteConsumed: (...a: unknown[]) => mockIsQuoteConsumed(...a),
     restoreQuote: (...a: unknown[]) => mockRestoreQuote(...a),
+    jobCredits: (...a: unknown[]) => mockJobCredits(...a),
   },
 }));
 const mockCreateCollectionRow = jest.fn<(...a: unknown[]) => Promise<unknown>>();
@@ -197,6 +199,7 @@ beforeEach(() => {
   mockCreditUsd.mockImplementation(async (...a: unknown[]) => { record('TokenTransaction.create')(...a); return { tokens: 1000, alreadyCredited: false, tokenTransactionId: 'tt-1' }; });
   mockCreateCollectionRow.mockImplementation(async () => ({ collection: { id: 'col-new', userId: 'payer-1', kind: 'collection' }, collectionToken: 'ct_new-token' }));
   mockAccept.mockImplementation(async () => ({ ...JOB }));
+  mockJobCredits.mockImplementation(async () => []);
   mockConsumeQuote.mockImplementation(async () => true);
   mockCleanup.mockImplementation(async () => undefined);
   mockJobUpdate.mockImplementation(async () => [1]);
@@ -252,6 +255,23 @@ describe('settled transcribe, end to end', () => {
       payment: { id: 'pay-1', network: SEPOLIA, tx_hash: HASH, amount_atomic: '316000', payer },
     });
     expect(decodePaymentResponseHeader(out.headers['PAYMENT-RESPONSE'])).toMatchObject({ success: true, transaction: HASH });
+  });
+
+  it('issue #25: a paid transcribe whose video failed to queue returns its credit in the 202; a failed read leaves []', async () => {
+    const s = await signFor('/transcribe', TRANSCRIBE); payer = s.payer; valid(); settled();
+    const CREDITS = [{ source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'queue_failed', detail: 'Failed to queue for processing: not published', usd: '0.316', usd_micros: 316_000 }];
+    mockAccept.mockImplementation(async () => ({ ...JOB, creditedUsdMicros: '316000' }));
+    mockJobCredits.mockImplementation(async () => CREDITS);
+    const out = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s.header }), TRANSCRIBE);
+    expect(out.status).toBe(202);
+    expect(mockJobCredits).toHaveBeenCalledWith(expect.objectContaining({ id: 'job-1' }));
+    expect(out.body).toMatchObject({ job_id: 'job-1', credited_usd_micros: 316_000, credits: CREDITS });
+
+    const s2 = await signFor('/transcribe', TRANSCRIBE); payer = s2.payer; valid(); settled();
+    mockJobCredits.mockImplementation(async () => { throw new Error('db down'); });
+    const out2 = await run('POST', '/transcribe', x402Headers({ 'payment-signature': s2.header }), TRANSCRIBE);
+    expect(out2.status).toBe(202);
+    expect(out2.body).toMatchObject({ credits: [] });
   });
 
   it('the quote store failing at the pre-settle spend -> 503, ledger failed, nothing settled or created', async () => {

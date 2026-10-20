@@ -442,7 +442,11 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
     }
     await touchAccess(job.channelId);
     if (paymentResponse) res.setHeader('PAYMENT-RESPONSE', encodePaymentResponseHeader(paymentResponse));
-    res.status(202).json({ ...mapJob(job), ...(collectionToken ? { collection_token: collectionToken } : {}), payment: paymentBody });
+    // The job's credits, like every job body (issue #25): accept refunds an unqueued video before it returns. Money has
+    // moved, so a failed read leaves them empty rather than failing the 202.
+    const { ingestJobService } = await import('../../services/ingest/ingestJobService');
+    const credits = await ingestJobService.jobCredits(job).catch(() => []);
+    res.status(202).json({ ...mapJob(job, credits), ...(collectionToken ? { collection_token: collectionToken } : {}), payment: paymentBody });
     return;
   }
 

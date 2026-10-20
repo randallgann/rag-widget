@@ -454,9 +454,21 @@ describe('issue #25: credits on job bodies', () => {
     expect(out.body).toMatchObject({ credited_usd_micros: 200_000, credits: CREDITS });
   });
 
-  it('a fresh transcribe 202 has credits [] and reads none', async () => {
+  it('a transcribe that lost the same-key race answers with the winner job and its credits', async () => {
+    mockAccept.mockImplementationOnce(() => Promise.resolve({ ...CREDITED, id: 'job-winner', channelId: 'col-1' }));
+    mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+    expect(out.body).toMatchObject({ job_id: 'job-winner', credits: CREDITS });
+    expect(out.body).not.toHaveProperty('collection_token');
+  });
+
+  it('a fresh transcribe 202 carries the new job credits too (accept refunds an unqueued video before returning)', async () => {
     const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
-    expect(out.body).toMatchObject({ credits: [] });
-    expect(mockJobCredits).not.toHaveBeenCalled();
+    expect(out.body).toMatchObject({ credits: [], collection_token: 'ct_test-token' });
+
+    mockAccept.mockImplementationOnce(() => Promise.resolve({ ...CREDITED, channelId: 'col-new' }));
+    mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
+    const refunded = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+    expect(refunded.body).toMatchObject({ credits: CREDITS, collection_token: 'ct_test-token' });
   });
 });

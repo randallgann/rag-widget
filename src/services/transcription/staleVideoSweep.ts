@@ -42,6 +42,10 @@ export const IMPORT_STAGES = ['transcription_completed', 'memory_import', 'gener
 /** The captions path's last progress before its completion: the transcript is uploaded. */
 export const CAPTIONS_DONE_PROGRESS = 90;
 
+/** How the sweep's failure messages begin (issue #25: a job credit reads them as timed_out). */
+export const STALE_IMPORT_MESSAGE_PREFIX = 'Transcribed but not imported within';
+export const STALE_PROCESSING_MESSAGE_PREFIX = 'Timed out after';
+
 /** 1a: transcribed, not imported. */
 const TRANSCRIBED_NOT_IMPORTED: WhereOptions = {
   [Op.and]: [{
@@ -122,13 +126,13 @@ class StaleVideoSweep {
     counts.importStale += await this.failStuckProcessing(
       TRANSCRIBED_NOT_IMPORTED,
       importCutoff,
-      `Transcribed but not imported within ${importTimeoutMinutes} minutes`,
+      `${STALE_IMPORT_MESSAGE_PREFIX} ${importTimeoutMinutes} minutes`,
       batch
     );
     counts.stuckFailed += await this.failStuckProcessing(
       {},
       cutoff,
-      `Timed out after ${timeoutMinutes} minutes without a status update`,
+      `${STALE_PROCESSING_MESSAGE_PREFIX} ${timeoutMinutes} minutes without a status update`,
       batch
     );
     await this.resolveOrphanedWaiters(cutoff, batch, counts);
