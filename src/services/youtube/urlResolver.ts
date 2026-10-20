@@ -275,7 +275,8 @@ export async function resolveVideos(videoIds: string[], opts: ResolveOptions): P
 /**
  * Page through a playlist, classifying each page as it comes (issue #27), until maxVideos
  * videos are ACCEPTED, the playlist ends, or the scan limit (see EXPANSION_SCAN_FACTOR) is
- * reached. Rejected videos never use a cap slot, and every scanned
+ * reached. The limit counts every playlist entry inspected, duplicates included, so it bounds
+ * the YouTube calls; duplicates are only classified once. Rejected videos never use a cap slot, and every scanned
  * rejection is reported; accepted videos past maxVideos on the last page are dropped, as the
  * newest-first cap always did. A failed page throws youtube_unavailable: a silently short
  * list would under-quote.
@@ -290,24 +291,27 @@ async function expandPlaylist(
   const seen = new Set<string>();
   const videos: ResolvedVideo[] = [];
   const rejected: RejectedVideo[] = [];
+  let inspected = 0;
   let pageToken: string | undefined;
-  while (videos.length < opts.maxVideos && seen.size < scanLimit) {
-    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, scanLimit - seen.size);
+  while (videos.length < opts.maxVideos && inspected < scanLimit) {
+    const pageSize = Math.min(PLAYLIST_PAGE_SIZE, scanLimit - inspected);
     const recorder = failureRecordingFetch(opts.fetch || nodeFetch);
     const page = await fetchPlaylistVideos(playlistId, opts.apiKey, pageSize, pageToken, recorder.fetch);
     if (!page) {
       // YouTube answers 404 playlistNotFound for a bad id (and for some empty uploads
       // lists). That is the caller's problem, not an outage.
-      if (recorder.status() === 404 && seen.size === 0) {
+      if (recorder.status() === 404 && inspected === 0) {
         if (onNotFound === 'empty') return { videos: [], rejected: [], scanned: 0 };
         throw new UrlResolveError('playlist_not_found', `No YouTube playlist found for ${label}`);
       }
       throw new UrlResolveError('youtube_unavailable', `Could not list ${label}`);
     }
+    const items = (page.items || []).slice(0, scanLimit - inspected);
     const pageIds: string[] = [];
-    for (const item of page.items || []) {
+    for (const item of items) {
+      inspected++;
       const id = item.contentDetails?.videoId;
-      if (id && !seen.has(id) && seen.size < scanLimit) {
+      if (id && !seen.has(id)) {
         seen.add(id);
         pageIds.push(id);
       }
@@ -316,9 +320,10 @@ async function expandPlaylist(
     videos.push(...result.videos);
     rejected.push(...result.rejected);
     pageToken = page.nextPageToken;
-    if (!pageToken || pageIds.length === 0) break;
+    // An empty page with a token would otherwise loop without using any of the budget.
+    if (!pageToken || items.length === 0) break;
   }
-  return { videos: videos.slice(0, opts.maxVideos), rejected, scanned: seen.size };
+  return { videos: videos.slice(0, opts.maxVideos), rejected, scanned: inspected };
 }
 
 /**

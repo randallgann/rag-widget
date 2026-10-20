@@ -494,3 +494,20 @@ describe('issue #27: Shorts and the eligible-video cap', () => {
     expect(result.rejected).toEqual([]);
   });
 });
+
+describe('issue #27 R3: the scan limit counts inspected entries, duplicates included', () => {
+  it("the reviewer's case: 150 entries mostly repeating one Short, cap 20 -> limit 80 requested as [50, 30]", async () => {
+    const unique = ids(4);
+    const uploads = unique.slice(1).flatMap(id => [...Array(49).fill(unique[0]), id]);
+    const api = fakeApi({ uploads, details: unique.map(id => ({ id, duration: 'PT30S' })) });
+    const result = await resolvePlaylist(
+      { kind: 'playlist', playlistId: 'PLrAXtmErZgOeiKm4sgNOknGvNjby9efdf' },
+      { apiKey: 'k', maxVideos: 20, excludeShorts: true, fetch: api.fetch }
+    );
+    const pages = api.calls.filter(u => u.pathname.endsWith('/playlistItems'));
+    expect(pages.map(u => Number(u.searchParams.get('maxResults')))).toEqual([50, 30]);
+    // the 30 entries of the second page all repeat the first video; each distinct video is classified once
+    expect(result.rejected).toEqual([{ videoId: unique[0], reason: 'short' }, { videoId: unique[1], reason: 'short' }]);
+    expect(result.videos).toEqual([]);
+  });
+});
