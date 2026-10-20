@@ -445,6 +445,15 @@ describe('issue #25: credits on job bodies', () => {
     expect(mockAccept).not.toHaveBeenCalled();
   });
 
+  it('an addSources replay (accept returned the earlier job) carries its credits', async () => {
+    mockAccept.mockImplementationOnce(() => Promise.resolve(CREDITED));
+    mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
+    const out = await call(addSources, { params: { collectionId: 'col-1' }, headers: { 'Idempotency-Key': 'idem-9' }, body: { quote_id: 'qt_x' } });
+    expect(out.status).toBe(202);
+    expect(mockJobCredits).toHaveBeenCalledWith(CREDITED);
+    expect(out.body).toMatchObject({ credited_usd_micros: 200_000, credits: CREDITS });
+  });
+
   it('a fresh transcribe 202 has credits [] and reads none', async () => {
     const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
     expect(out.body).toMatchObject({ credits: [] });

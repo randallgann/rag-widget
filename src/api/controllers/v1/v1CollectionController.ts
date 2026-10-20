@@ -252,7 +252,9 @@ export const addSources = async (req: Request, res: Response, next: NextFunction
       req.header('Idempotency-Key') || undefined
     );
     recordUsageQuietly(principal, req.ip);
-    res.status(202).json(mapJob(job));
+    // accept may return an earlier job for the same Idempotency-Key (issue #25): it answers with
+    // that job's credits, as GET would. A fresh job has none and jobCredits reads nothing.
+    res.status(202).json(mapJob(job, await ingestJobService.jobCredits(job)));
   } catch (error) {
     next(error);
   }
