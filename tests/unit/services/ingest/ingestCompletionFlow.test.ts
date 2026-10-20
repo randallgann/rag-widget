@@ -42,12 +42,20 @@ async function interleave() {
 
 /** A WHERE predicate evaluated against the row AT WRITE TIME, as Postgres does. */
 function rowMatches(r: Row, where: Record<string | symbol, unknown>): boolean {
+  // Op.or is a symbol key, which Object.entries skips: evaluate it explicitly (the stale sweep uses it).
+  const ands = (where as Record<symbol, unknown>)[Op.and] as Array<Record<string | symbol, unknown>> | undefined;
+  const ors = (where as Record<symbol, unknown>)[Op.or] as Array<Record<string | symbol, unknown>> | undefined;
+  if (ands && !ands.every(branch => rowMatches(r, branch))) return false;
+  if (ors && !ors.some(branch => rowMatches(r, branch))) return false;
   return Object.entries(where).every(([k, cond]) => {
     const value = (r as unknown as Record<string, unknown>)[k];
     if (cond !== null && typeof cond === 'object') {
       const ops = cond as Record<symbol, unknown>;
       if (Op.ne in ops) return value !== ops[Op.ne];
       if (Op.notIn in ops) return !(ops[Op.notIn] as unknown[]).includes(value);
+      if (Op.in in ops) return (ops[Op.in] as unknown[]).includes(value);
+      if (Op.lt in ops) return value instanceof Date && value < (ops[Op.lt] as Date);
+      if (Op.gte in ops) return (value as number) >= (ops[Op.gte] as number);
       throw new Error(`unsupported operator in fake WHERE for ${k}`);
     }
     return value === cond;
@@ -80,7 +88,11 @@ jest.mock('../../../../src/db/models/Video', () => ({
       return Promise.resolve([...rows.values()].filter(r =>
         Object.entries(where).every(([k, v]) => (r as unknown as Record<string, unknown>)[k] === v)).length);
     },
-    findAll: () => Promise.resolve([]),
+    findAll: (q: unknown) => {
+      const { where, limit } = (q ?? {}) as { where?: Record<string | symbol, unknown>; limit?: number };
+      const hits = [...rows.values()].filter(r => !where || rowMatches(r, where)).map(asInstance);
+      return Promise.resolve(limit ? hits.slice(0, limit) : hits);
+    },
     findOne: () => Promise.resolve(null),
   },
 }));
@@ -117,7 +129,13 @@ jest.mock('../../../../src/config/redis', () => ({ __esModule: true, getRedisCli
 jest.mock('../../../../src/config/db', () => ({
   __esModule: true,
   default: {
-    transaction: () => Promise.resolve({ commit: () => Promise.resolve(), rollback: () => Promise.resolve(), LOCK: { UPDATE: 'UPDATE' } }),
+    // A managed transaction (the stale sweep's lock) runs its callback; an unmanaged one is returned.
+    transaction: (cb?: unknown) => {
+      const tx = { commit: () => Promise.resolve(), rollback: () => Promise.resolve(), LOCK: { UPDATE: 'UPDATE' } };
+      return typeof cb === 'function' ? (cb as (t: unknown) => Promise<unknown>)(tx) : Promise.resolve(tx);
+    },
+    // The sweep's advisory lock: this process always gets it.
+    query: () => Promise.resolve([{ locked: true }]),
     where: jest.fn(),
     json: jest.fn(),
   },
@@ -143,10 +161,14 @@ jest.mock('../../../../src/db/models/Upload', () => ({ __esModule: true, default
 jest.mock('../../../../src/db/models/ContentSource', () => ({ __esModule: true, default: { findAll: () => Promise.resolve([]), findByPk: jest.fn(), findOne: jest.fn(), update: jest.fn() } }));
 jest.mock('../../../../src/db/models/Folder', () => ({ __esModule: true, default: { findByPk: jest.fn() } }));
 jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), update: jest.fn() } }));
+// The stale sweep imports the cache model statically; no video here belongs to a cache row.
+jest.mock('../../../../src/db/models/TranscriptCache', () => ({ __esModule: true, default: { findByPk: () => Promise.resolve(null), update: jest.fn() } }));
 jest.mock('../../../../src/db/models/KnowledgeContext', () => ({ __esModule: true, default: { findByPk: jest.fn(), findOne: jest.fn(), bulkCreate: jest.fn() } }));
 
 import { VideoProcStatusSubscriber } from '../../../../src/services/processing/videoProcStatusSubscriber';
 import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
+import { staleVideoSweep } from '../../../../src/services/transcription/staleVideoSweep';
+import { logger } from '../../../../src/config/logger';
 
 const A = 'aaaaaaaa-0000-4000-8000-00000000000a';
 const B = 'bbbbbbbb-0000-4000-8000-00000000000b';
@@ -376,5 +398,76 @@ describe('an in-flight transcriptor message cannot overwrite an import that comm
     expect(refunded.size).toBe(0);
     expect(Number(job.creditedUsdMicros)).toBe(0);
     expect(emitted).toHaveLength(0); // no stale broadcast
+  });
+});
+
+describe('issue #8: the stale sweep fails a transcribed-but-never-imported video, and a late import keeps completed', () => {
+  const minutesAgo = (min: number) => new Date(Date.now() - min * 60 * 1000);
+
+  it('a swept video is refunded once and its job settles; the late import then completes it and the refund stays', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+    // The Whisper path's last progress message (cloud-vm-processor.py: processing / transcription_completed / 90).
+    await transcriptor(A, 'processing', 'transcription_completed');
+    expect(rows.get(A)).toMatchObject({ processingStatus: 'processing', processingStage: 'transcription_completed' });
+    (rows.get(A) as Row).processingLastUpdated = minutesAgo(31);
+
+    const counts = await staleVideoSweep.runOnce();
+    expect(counts).toMatchObject({ importStale: 1, stuckFailed: 0 });
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'failed', videosFailed: 1 });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+    expect(Number(job.creditedUsdMicros)).toBe(200_000);
+
+    // A second sweep finds nothing: refunded exactly once.
+    expect(await staleVideoSweep.runOnce()).toMatchObject({ importStale: 0, stuckFailed: 0 });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+
+    // The import that was only slow arrives: its progress write cannot revive the row,
+    // its completion goes through under the #19 R1 rule (keep completed, keep the refund, warn).
+    await memoryImport(A, 'processing');
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    await memoryImport(A, 'completed');
+
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job).toMatchObject({ status: 'completed', videosCompleted: 1, videosFailed: 0 });
+    expect(refunded).toEqual(new Set([A]));
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+    expect(Number(job.creditedUsdMicros)).toBe(200_000);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`Late import after a final failure: video ${A}, ingest job job-1`));
+  });
+
+  it('the captions path: a video at its 90% captions message is swept at 30 minutes, one at 50% is not', async () => {
+    seed([A, B], 'job-1');
+    job.videosAccepted = 2;
+    // cloud-vm-processor.py captions path: processing / captions / 50, then 90 after the upload.
+    await (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
+      data: Buffer.from(JSON.stringify({ video_id: A, status: 'processing', progress_percent: 90, current_stage: 'captions' })), ack: jest.fn(),
+    });
+    await (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
+      data: Buffer.from(JSON.stringify({ video_id: B, status: 'processing', progress_percent: 50, current_stage: 'captions' })), ack: jest.fn(),
+    });
+    (rows.get(A) as Row).processingLastUpdated = minutesAgo(31);
+    (rows.get(B) as Row).processingLastUpdated = minutesAgo(40);
+
+    expect(await staleVideoSweep.runOnce()).toMatchObject({ importStale: 1, stuckFailed: 0 });
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(rows.get(B)?.processingStatus).toBe('processing');
+    expect(refunded).toEqual(new Set([A]));
+  });
+
+  it('a video still transcribing, or transcribed only minutes ago, is untouched', async () => {
+    seed([A, B], 'job-1');
+    job.videosAccepted = 2;
+    await transcriptor(A, 'processing', 'transcription');
+    (rows.get(A) as Row).processingLastUpdated = minutesAgo(40);
+    await transcriptor(B, 'processing', 'transcription_completed');
+    (rows.get(B) as Row).processingLastUpdated = minutesAgo(20);
+
+    expect(await staleVideoSweep.runOnce()).toMatchObject({ importStale: 0, stuckFailed: 0 });
+    expect(rows.get(A)?.processingStatus).toBe('processing');
+    expect(rows.get(B)?.processingStatus).toBe('processing');
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(job.status).toBe('processing');
   });
 });

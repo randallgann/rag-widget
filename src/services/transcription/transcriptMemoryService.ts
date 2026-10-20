@@ -1354,15 +1354,32 @@ export class TranscriptMemoryService extends EventEmitter {
     error?: string
   ) {
     try {
-      await Video.update({
+      // Issue #8 D3: never write over a final outcome (the #19 R2 rule). A progress write
+      // leaves completed and failed rows alone; completed and failed writes leave completed
+      // rows alone. A completion over a failure (a late import after the stale sweep) goes
+      // through under the #19 R1 rule: keep completed, keep the refund, warn.
+      if (status === 'completed') {
+        const current = await Video.findByPk(databaseId, { attributes: ['id', 'processingStatus', 'ingestJobId'] });
+        if (current?.processingStatus === 'failed') {
+          logger.warn(`Late import after a final failure: video ${databaseId}, ingest job ${current.ingestJobId ?? 'none'}. The video was already refunded and the refund stays.`);
+        }
+      }
+      const finalGuard = status === 'processing'
+        ? { [Op.notIn]: ['completed', 'failed'] }
+        : { [Op.ne]: 'completed' };
+      const [affected] = await Video.update({
         processingStatus: status,
         processingProgress: progress,
         processingStage: stage || null,
         processingError: error || null,
         processingLastUpdated: new Date()
       }, {
-        where: { id: databaseId }
+        where: { id: databaseId, processingStatus: finalGuard }
       });
+      if (affected === 0) {
+        logger.info(`Video ${databaseId} already has a final outcome; ${status} (${stage}) not written, no hooks or broadcast`);
+        return;
+      }
 
       logger.debug(`Updated video ${databaseId} status: ${status} (${progress}%) - ${stage}`);
 

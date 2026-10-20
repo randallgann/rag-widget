@@ -5,8 +5,15 @@
  * setInterval singleton in the API process (modelled on demoCleanupJob), registered in
  * src/app.ts beside it. Each run handles at most STALE_SWEEP_BATCH videos per bucket:
  *
- *   1. Stuck processing: no status update for STALE_VIDEO_TIMEOUT_MINUTES -> failed and
- *      refunded; a stuck creator also fails (and refunds) the videos waiting on it.
+ *   1. Stuck processing, failed and refunded; a stuck creator also fails (and refunds) the
+ *      videos waiting on it. Two windows (issue #8):
+ *      1a. Transcribed, not imported: stage transcription_completed / memory_import /
+ *          generating_embeddings, or captions at 90 % or more, with no update for
+ *          STALE_IMPORT_TIMEOUT_MINUTES (30). Those are written only after the transcript
+ *          exists (the captions path never sends transcription_completed; its 90 % message
+ *          follows the upload), so a transcription in flight never matches. cache_import is
+ *          left to 1b: its queue wait is unbounded.
+ *      1b. No progress at all: any stage, no update for STALE_VIDEO_TIMEOUT_MINUTES (180).
  *   2. Orphaned waiters (`pending` + `waiting_cache`): row completed (missed fan-out) ->
  *      released to cache-import; row failed or gone -> failed and refunded; row still
  *      processing but no creator is processing it and the row is older than the timeout
@@ -14,15 +21,41 @@
  *
  * Every failure goes through the guarded writes and ingestJobService.onVideoTerminal, so a
  * refund happens exactly as for any other failure (idempotent per video).
+ *
+ * One run at a time across replicas: each run holds a transaction-scoped Postgres advisory
+ * lock (SWEEP_LOCK_KEY); a replica that cannot take it skips that interval.
  */
 
-import { Op } from 'sequelize';
+import { Op, QueryTypes, WhereOptions } from 'sequelize';
 import { logger } from '../../config/logger';
+import sequelize from '../../config/db';
 import Video from '../../db/models/Video';
 import TranscriptCache from '../../db/models/TranscriptCache';
 import { transcriptCacheService, WAITING_CACHE_STAGE } from './transcriptCacheService';
 
+/** Fixed advisory-lock key for this sweep (issue #8). */
+export const SWEEP_LOCK_KEY = 7210019;
+
+/** Stages written only after transcription finished, before the import completed. */
+export const IMPORT_STAGES = ['transcription_completed', 'memory_import', 'generating_embeddings'];
+
+/** The captions path's last progress before its completion: the transcript is uploaded. */
+export const CAPTIONS_DONE_PROGRESS = 90;
+
+/** 1a: transcribed, not imported. */
+const TRANSCRIBED_NOT_IMPORTED: WhereOptions = {
+  [Op.and]: [{
+    [Op.or]: [
+      { processingStage: { [Op.in]: IMPORT_STAGES } },
+      { processingStage: 'captions', processingProgress: { [Op.gte]: CAPTIONS_DONE_PROGRESS } },
+    ],
+  }],
+};
+
 export interface SweepCounts {
+  /** 1a: transcribed, not imported within STALE_IMPORT_TIMEOUT_MINUTES. */
+  importStale: number;
+  /** 1b: no status update within STALE_VIDEO_TIMEOUT_MINUTES. */
   stuckFailed: number;
   waitersReleased: number;
   waitersFailed: number;
@@ -55,21 +88,22 @@ class StaleVideoSweep {
   }
 
   async runOnce(now: Date = new Date()): Promise<SweepCounts> {
-    const counts: SweepCounts = { stuckFailed: 0, waitersReleased: 0, waitersFailed: 0, rowsAbandoned: 0 };
+    const counts: SweepCounts = { importStale: 0, stuckFailed: 0, waitersReleased: 0, waitersFailed: 0, rowsAbandoned: 0 };
     if (this.running) return counts;
     this.running = true;
     try {
-      const timeoutMinutes = minutes('STALE_VIDEO_TIMEOUT_MINUTES', 180);
-      const batch = Math.floor(minutes('STALE_SWEEP_BATCH', 200));
-      const cutoff = new Date(now.getTime() - timeoutMinutes * 60 * 1000);
-      await this.failStuckProcessing(cutoff, timeoutMinutes, batch, counts);
-      await this.resolveOrphanedWaiters(cutoff, batch, counts);
-      const total = counts.stuckFailed + counts.waitersReleased + counts.waitersFailed + counts.rowsAbandoned;
-      if (total > 0) {
-        logger.info('Stale video sweep', counts);
-      } else {
-        logger.debug('Stale video sweep: nothing to do');
-      }
+      // The transaction only holds the lock (released at commit); the writes below run as before.
+      await sequelize.transaction(async (transaction) => {
+        const [lock] = await sequelize.query<{ locked: boolean }>(
+          'SELECT pg_try_advisory_xact_lock(:key) AS locked',
+          { replacements: { key: SWEEP_LOCK_KEY }, type: QueryTypes.SELECT, transaction }
+        );
+        if (!lock?.locked) {
+          logger.debug('Stale video sweep: another instance holds the sweep lock');
+          return;
+        }
+        await this.sweep(now, counts);
+      });
     } catch (error: unknown) {
       logger.error(`Stale video sweep error: ${error instanceof Error ? error.message : error}`);
     } finally {
@@ -78,28 +112,56 @@ class StaleVideoSweep {
     return counts;
   }
 
-  private async failStuckProcessing(cutoff: Date, timeoutMinutes: number, batch: number, counts: SweepCounts): Promise<void> {
-    const stuck = await Video.findAll({
-      where: {
-        processingStatus: 'processing',
-        [Op.or]: [
-          { processingLastUpdated: { [Op.lt]: cutoff } },
-          { processingLastUpdated: null, updatedAt: { [Op.lt]: cutoff } },
-        ],
-      },
-      attributes: ['id'],
-      limit: batch,
-    });
-    const message = `Timed out after ${timeoutMinutes} minutes without a status update`;
+  private async sweep(now: Date, counts: SweepCounts): Promise<void> {
+    const timeoutMinutes = minutes('STALE_VIDEO_TIMEOUT_MINUTES', 180);
+    const importTimeoutMinutes = minutes('STALE_IMPORT_TIMEOUT_MINUTES', 30);
+    const batch = Math.floor(minutes('STALE_SWEEP_BATCH', 200));
+    const cutoff = new Date(now.getTime() - timeoutMinutes * 60 * 1000);
+    const importCutoff = new Date(now.getTime() - importTimeoutMinutes * 60 * 1000);
+    // 1a first, so a row past both windows is reported as the import that never ran.
+    counts.importStale += await this.failStuckProcessing(
+      TRANSCRIBED_NOT_IMPORTED,
+      importCutoff,
+      `Transcribed but not imported within ${importTimeoutMinutes} minutes`,
+      batch
+    );
+    counts.stuckFailed += await this.failStuckProcessing(
+      {},
+      cutoff,
+      `Timed out after ${timeoutMinutes} minutes without a status update`,
+      batch
+    );
+    await this.resolveOrphanedWaiters(cutoff, batch, counts);
+    const total = counts.importStale + counts.stuckFailed + counts.waitersReleased + counts.waitersFailed + counts.rowsAbandoned;
+    if (total > 0) {
+      logger.info('Stale video sweep', counts);
+    } else {
+      logger.debug('Stale video sweep: nothing to do');
+    }
+  }
+
+  /** Fails (guarded) and refunds `processing` rows matching `extra` with no update since `cutoff`. */
+  private async failStuckProcessing(extra: WhereOptions, cutoff: Date, message: string, batch: number): Promise<number> {
+    const where: WhereOptions = {
+      processingStatus: 'processing',
+      ...extra,
+      [Op.or]: [
+        { processingLastUpdated: { [Op.lt]: cutoff } },
+        { processingLastUpdated: null, updatedAt: { [Op.lt]: cutoff } },
+      ],
+    };
+    const stuck = await Video.findAll({ where, attributes: ['id'], limit: batch });
+    let failed = 0;
     for (const video of stuck) {
       try {
+        // The whole predicate guards the write: a row that moved on since the read is left alone.
         const [affected] = await Video.update(
           { processingStatus: 'failed', processingError: message, processingLastUpdated: new Date() },
-          { where: { id: video.id, processingStatus: 'processing' } }
+          { where: { ...where, id: video.id } }
         );
         if (affected === 0) continue;
         logger.warn(`Stale video sweep: failed stuck video ${video.id} (${message})`);
-        counts.stuckFailed++;
+        failed++;
         // Imported lazily so the sweep does not load the billing/ingest graph at startup.
         const { ingestJobService } = await import('../ingest/ingestJobService');
         await ingestJobService.onVideoTerminal(video.id, 'failed', message);
@@ -108,6 +170,7 @@ class StaleVideoSweep {
         logger.error(`Stale video sweep: could not fail video ${video.id}: ${error instanceof Error ? error.message : error}`);
       }
     }
+    return failed;
   }
 
   private async resolveOrphanedWaiters(cutoff: Date, batch: number, counts: SweepCounts): Promise<void> {

@@ -1,4 +1,5 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import { Op } from 'sequelize';
 
 // Mock all dependencies BEFORE importing the service
 
@@ -736,5 +737,67 @@ describe('TranscriptMemoryService - every emit carries its owner (issue #6)', ()
     (Video.findAll as MockFn).mockImplementation(() => Promise.resolve([]));
     await internals().processTranscript(completion);
     expect(ofType('transcriptImportError')).toEqual([expect.objectContaining({ ownerUserId: null })]);
+  });
+});
+
+describe('TranscriptMemoryService - updateVideoStatus never writes over a final outcome (issue #8 D3)', () => {
+  let service: TranscriptMemoryService;
+  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?];
+  const updateVideoStatus = (...args: StatusArgs) =>
+    (service as unknown as { updateVideoStatus(...a: StatusArgs): Promise<void> }).updateVideoStatus(...args);
+  const notFinal = { [Op.notIn]: ['completed', 'failed'] };
+  const notCompleted = { [Op.ne]: 'completed' };
+  let emitted: unknown[];
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TranscriptMemoryService();
+    emitted = [];
+    service.on('statusUpdate', (payload: unknown) => emitted.push(payload));
+    (Video.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+    (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'vid-1', youtubeId: 'yt-1', processingStatus: 'processing', ingestJobId: 'job-1' }));
+  });
+
+  const guards: Array<['processing' | 'completed' | 'failed', object]> = [
+    ['processing', notFinal],
+    ['completed', notCompleted],
+    ['failed', notCompleted],
+  ];
+  it.each(guards)('a %s write is guarded', async (status, guard) => {
+    await updateVideoStatus('vid-1', status, 90, 'memory_import');
+    expect(Video.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: status }),
+      { where: { id: 'vid-1', processingStatus: guard } });
+  });
+
+  it('a processing write on a failed (swept) row writes nothing: no hook, no broadcast', async () => {
+    (Video.update as MockFn).mockImplementation(() => Promise.resolve([0]));
+    await updateVideoStatus('vid-1', 'processing', 90, 'memory_import');
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(0);
+    expect(logger.info).toHaveBeenCalledWith(expect.stringContaining('vid-1 already has a final outcome'));
+  });
+
+  it('a completed write on a failed row warns with both ids, goes through, and runs the recount', async () => {
+    (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'vid-1', youtubeId: 'yt-1', processingStatus: 'failed', ingestJobId: 'job-1' }));
+    await updateVideoStatus('vid-1', 'completed', 100, 'completed');
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringMatching(/Late import after a final failure: video vid-1, ingest job job-1\..*refund stays/));
+    expect(Video.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'completed' }),
+      { where: { id: 'vid-1', processingStatus: notCompleted } });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'completed', undefined);
+    expect(emitted).toHaveLength(1);
+  });
+
+  it('an ordinary completion does not warn', async () => {
+    await updateVideoStatus('vid-1', 'completed', 100, 'completed');
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('Late import'));
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'completed', undefined);
+  });
+
+  it('a second completion (already completed) writes nothing and reports nothing', async () => {
+    (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'vid-1', processingStatus: 'completed', ingestJobId: 'job-1' }));
+    (Video.update as MockFn).mockImplementation(() => Promise.resolve([0]));
+    await updateVideoStatus('vid-1', 'completed', 100, 'completed');
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(0);
   });
 });
