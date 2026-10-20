@@ -469,7 +469,20 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // (status <> 'completed'), evaluated by Postgres atomically. If no row matched,
       // the message is stale: no failure accounting, no broadcast.
       // Videos outside an ingest job keep their existing behaviour (instance update).
-      if (video.ingestJobId) {
+      //
+      // Issues #17/#19: an interim failure is from an attempt that is already over, and Pub/Sub
+      // does not keep order, so it can arrive after the video's FINAL outcome. It never
+      // overwrites a terminal row ('completed' or 'failed'), for any video, and the predicate
+      // is again the write's own, so a final failure committing after our read still wins.
+      if (interimFailure) {
+        const [affected] = await Video.update(updateData, {
+          where: { id: video.id, processingStatus: { [Op.notIn]: ['completed', 'failed'] } }
+        });
+        if (affected === 0) {
+          logger.info(`Ignoring interim failure for video ${video.id}: it already has a final outcome`);
+          return;
+        }
+      } else if (video.ingestJobId) {
         if (processingStatus === 'completed') {
           processingStatus = 'processing';
           updateData.processingStatus = 'processing';

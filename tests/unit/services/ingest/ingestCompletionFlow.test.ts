@@ -47,6 +47,7 @@ function rowMatches(r: Row, where: Record<string | symbol, unknown>): boolean {
     if (cond !== null && typeof cond === 'object') {
       const ops = cond as Record<symbol, unknown>;
       if (Op.ne in ops) return value !== ops[Op.ne];
+      if (Op.notIn in ops) return !(ops[Op.notIn] as unknown[]).includes(value);
       throw new Error(`unsupported operator in fake WHERE for ${k}`);
     }
     return value === cond;
@@ -281,6 +282,33 @@ describe('ingest job completion waits for the memory import', () => {
     expect(refunded).toEqual(new Set([A]));
   });
 
+  // Reviewer's regression cases (issue #19 P1 review): Pub/Sub does not keep order.
+  it('a delayed interim failure cannot resurrect a refunded video or stall its sibling recount', async () => {
+    seed([A, B], 'job-1');
+    job.videosAccepted = 2;
+
+    await transcriptor(A, 'failed', 'error', 'last attempt', true);
+    expect(refunded).toEqual(new Set([A]));
+    await transcriptor(A, 'failed', 'retrying', 'earlier attempt', false);
+    await memoryImport(B, 'completed');
+
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'partial', videosCompleted: 1, videosFailed: 1 });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+  });
+
+  it('a delayed interim failure cannot overwrite an imported video', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+
+    await memoryImport(A, 'completed');
+    await transcriptor(A, 'failed', 'retrying', 'earlier attempt', false);
+
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job).toMatchObject({ status: 'completed', videosCompleted: 1, videosFailed: 0 });
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+  });
+
   it('videos outside an ingest job keep the legacy behaviour', async () => {
     seed([LEGACY], null);
 
@@ -288,6 +316,26 @@ describe('ingest job completion waits for the memory import', () => {
 
     expect(rows.get(LEGACY)?.processingStatus).toBe('completed');
     expect(mockRefundIngest).not.toHaveBeenCalled();
+  });
+});
+
+describe('an in-flight interim failure cannot overwrite a final outcome that commits after its read', () => {
+  it('a final failure commits between the interim handler read and its write', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+    const emitted: Array<Record<string, unknown>> = [];
+    const onEmit = (payload: Record<string, unknown>) => emitted.push(payload);
+    subscriber.on('statusUpdate', onEmit);
+    beforeNextWrite = () => transcriptor(A, 'failed', 'error', 'last attempt', true);
+
+    await transcriptor(A, 'failed', 'retrying', 'earlier attempt', false);
+    subscriber.off('statusUpdate', onEmit);
+
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'failed', videosFailed: 1 });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+    // the final failure's own broadcast only: no stale 'processing' one from the interim message
+    expect(emitted.map(e => e.processingStatus)).toEqual(['failed']);
   });
 });
 

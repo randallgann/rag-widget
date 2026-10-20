@@ -344,6 +344,8 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
   const uuid = 'c1b2c3d4-e5f6-7890-abcd-ef1234567890';
   const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-retry1'), ...o });
   const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
+  // An interim failure never overwrites a terminal row, ingest or not.
+  const interimWhere = { where: { id: uuid, processingStatus: { [Op.notIn]: ['completed', 'failed'] } } };
   const failed = (extra: Record<string, unknown>) => makeMessage({
     video_id: uuid, status: 'failed', progress_percent: 5, current_stage: 'error', error: 'yt-dlp timed out', ...extra
   });
@@ -371,7 +373,7 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
       processingError: 'yt-dlp timed out',
       processingStage: 'retrying',
       processingLastUpdated: expect.any(Date),
-    }, guardedWhere);
+    }, interimWhere);
     expect(mockOnVideoTerminal).not.toHaveBeenCalled();
     expect(mockCacheOnVideoTerminal).not.toHaveBeenCalled();
     expect(emitted).toHaveLength(1);
@@ -400,17 +402,36 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
     expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
   });
 
-  it('an interim failure of a video outside an ingest job is not terminal either', async () => {
+  it('an interim failure of a video outside an ingest job is not terminal either, and is guarded the same way', async () => {
     mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: null })));
 
     await handle(failed({ final: false }));
 
-    expect(mockVideoUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ processingStatus: 'processing', processingStage: 'retrying', processingError: 'yt-dlp timed out' }));
-    expect(mockVideoStaticUpdate).not.toHaveBeenCalled();
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'retrying', processingError: 'yt-dlp timed out' }),
+      interimWhere);
+    expect(mockVideoUpdate).not.toHaveBeenCalled(); // never the unconditional instance write
     expect(mockOnVideoTerminal).not.toHaveBeenCalled();
     expect(mockCacheOnVideoTerminal).not.toHaveBeenCalled();
     expect(emitted[0]).toMatchObject({ processingStatus: 'processing', processingStage: 'retrying' });
+  });
+
+  it.each([
+    ['ingest', 'job-1'],
+    ['non-ingest', null],
+  ])('an interim failure that matches no row (%s video already final) writes, reports and broadcasts nothing', async (_kind, ingestJobId) => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId, processingStatus: 'failed' })));
+    mockVideoStaticUpdate.mockImplementation(() => Promise.resolve([0]));
+    const msg = failed({ final: false });
+
+    await handle(msg);
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(expect.anything(), interimWhere);
+    expect(mockVideoUpdate).not.toHaveBeenCalled();
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(mockCacheOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(0);
+    expect(msg.ack).toHaveBeenCalled();
   });
 
   it('final: false on a non-failure status changes nothing', async () => {
