@@ -57,8 +57,11 @@ export function mapCollection(channel: Channel, videoCount: number): Record<stri
   return { ...mapChannel(channel, videoCount), kind: 'collection' };
 }
 
-/** OpenAPI IngestJob (T1). Money as exact decimal USD strings plus integer micros. */
-export function mapJob(job: IngestJob): Record<string, unknown> {
+/**
+ * OpenAPI IngestJob (T1). Money as exact decimal USD strings plus integer micros. `credits`
+ * explains credited_usd per video (issue #25); a fresh job has none.
+ */
+export function mapJob(job: IngestJob, credits: unknown[] = []): Record<string, unknown> {
   const price = Number(job.priceUsdMicros) || 0;
   const credited = Number(job.creditedUsdMicros) || 0;
   const iso = (d: Date | null | undefined) => (d ? new Date(d).toISOString() : null);
@@ -80,6 +83,7 @@ export function mapJob(job: IngestJob): Record<string, unknown> {
     price_usd_micros: price,
     credited_usd: microsToUsdString(credited),
     credited_usd_micros: credited,
+    credits,
     rejected: job.rejected,
     error: job.error,
     created_at: iso(job.createdAt),

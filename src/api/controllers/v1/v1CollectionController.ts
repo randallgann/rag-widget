@@ -285,7 +285,7 @@ export const transcribe = async (req: Request, res: Response, next: NextFunction
     if (idempotencyKey) {
       const prior = await ingestJobService.findByIdempotencyKey(principal, idempotencyKey);
       if (prior) {
-        res.status(202).json(mapJob(prior));
+        res.status(202).json(mapJob(prior, await ingestJobService.jobCredits(prior)));
         return;
       }
     }
@@ -326,7 +326,7 @@ export const getJob = async (req: Request, res: Response, next: NextFunction) =>
     if (!job) {
       throw problems.notFound(`Job '${req.params.jobId}' does not exist.`);
     }
-    res.json(mapJob(job));
+    res.json(mapJob(job, await ingestJobService.jobCredits(job)));
   } catch (error) {
     next(error);
   }

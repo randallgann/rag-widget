@@ -10,7 +10,7 @@ import Video from '../../db/models/Video';
 import { problems, ProblemError } from '../../api/middlewares/problemDetails';
 import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
 import { InsufficientTokensError, tokenTrackingService } from '../billing/tokenTrackingService';
-import { checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
+import { checkIngestBudget, recordSpendInRedis, tokensToUsdMicros, usdMicrosToTokens } from '../programmaticApiKey/costGovernance';
 import { sourceList } from './sourceList';
 import {
   billableMinutes,
@@ -64,14 +64,71 @@ export interface IngestSourceInput {
 
 export type JobRejectionReason = RejectedVideo['reason'] | 'job_video_cap' | 'job_minute_cap';
 
+/**
+ * Why a channel, handle or playlist contributed no accepted video (issue #25, D1): it listed
+ * nothing; every video it listed was rejected per video; every eligible one was already taken
+ * by an earlier source; or the job caps dropped them all.
+ */
+export type EmptySourceReason = 'no_videos' | 'no_eligible_videos' | 'all_duplicates' | 'job_cap';
+
 export type RejectedSource =
   | { videoId: string; reason: JobRejectionReason }
-  | { source: string; reason: InvalidUrlReason | ResolveErrorCode | 'too_many_channels' };
+  | { source: string; reason: InvalidUrlReason | ResolveErrorCode | 'too_many_channels' | EmptySourceReason };
+
+/** An accepted video and the input string it came from, exactly as sent (first source wins). */
+export type ExpandedVideo = ResolvedVideo & { source: string };
 
 export interface ExpandedSources {
-  videos: ResolvedVideo[];
+  videos: ExpandedVideo[];
   rejected: RejectedSource[];
 }
+
+/** A quote line with what the agent is buying and where it came from (issue #25, D4). */
+export interface IngestQuoteLineDetail extends IngestQuoteLine {
+  title?: string;
+  duration_seconds?: number;
+  source?: string;
+  source_channel_title?: string;
+}
+
+/** Per-video rejections only: source entries are not videos (issue #25, D2). */
+export function rejectedVideoCount(rejected: RejectedSource[]): number {
+  return rejected.filter(r => 'videoId' in r).length;
+}
+
+/**
+ * One credited video on a job (issue #25, D6). `usd_micros` values sum to the job's
+ * credited_usd_micros, except an `unknown` item whose video row is gone (null amounts).
+ */
+export interface JobCredit {
+  source_id: string;
+  youtube_id: string | null;
+  reason: 'queue_failed' | 'timed_out' | 'import_failed' | 'transcription_failed' | 'unknown';
+  detail: string | null;
+  usd: string | null;
+  usd_micros: number | null;
+}
+
+/**
+ * What a failed video of this job is refunded: its billable minutes at the job's own rate
+ * (price / billed minutes), never today's price list. onVideoTerminal and jobCredits share it,
+ * so the credits always add up to credited_usd_micros.
+ */
+export function refundLineMicros(job: Pick<IngestJob, 'priceUsdMicros' | 'billedMinutes'>, durationSeconds: number): number {
+  const price = Number(job.priceUsdMicros);
+  const rate = job.billedMinutes > 0 ? Math.round(price / job.billedMinutes) : 0;
+  return billableMinutes(durationSeconds) * rate;
+}
+
+/** Why a credited video failed, from its stored error and stage (a convention, not a code). */
+function creditReason(error: string | null | undefined, stage: string | null | undefined): JobCredit['reason'] {
+  if (error?.startsWith('Failed to queue for processing')) return 'queue_failed';
+  if (error?.startsWith('Timed out after')) return 'timed_out';
+  if (stage === 'memory_import' || stage === 'generating_embeddings') return 'import_failed';
+  return 'transcription_failed';
+}
+
+const REFUND_DESCRIPTION_PREFIX = 'ingest-refund:';
 
 export interface IngestLimits {
   maxVideoSeconds: number;
@@ -91,9 +148,12 @@ export interface IngestQuote {
   billed_minutes: number;
   price_usd_micros: number;
   price_usd: string;
-  lines: IngestQuoteLine[];
+  lines: IngestQuoteLineDetail[];
   rejected: RejectedSource[];
   expires_at: string | null;
+  /** Keyed callers only (issue #25, D5): the owner's spendable wallet and whether it covers the price. */
+  wallet_usd?: string;
+  sufficient_funds?: boolean;
 }
 
 /** What the quote cache holds: enough to accept without re-calling YouTube. */
@@ -240,8 +300,8 @@ class IngestJobService {
     const apiKey = config.youtube.apiKey;
     const rejected: RejectedSource[] = [];
     const explicitIds: string[] = [];
-    const expansions: ResolvedVideo[][] = [];
-    const expansionRejections: RejectedVideo[] = [];
+    const explicitSource = new Map<string, string>();
+    const expansions: Array<{ source: string; videos: ResolvedVideo[]; rejected: RejectedVideo[] }> = [];
     let expandable = 0;
 
     try {
@@ -253,6 +313,7 @@ class IngestJobService {
         }
         if (parsed.kind === 'video') {
           explicitIds.push(parsed.videoId);
+          if (!explicitSource.has(parsed.videoId)) explicitSource.set(parsed.videoId, source);
           continue;
         }
         if (expandable >= lim.maxChannelsPerJob) {
@@ -265,8 +326,7 @@ class IngestJobService {
           const result = parsed.kind === 'playlist'
             ? await resolvePlaylist(parsed, opts)
             : await resolveChannel(parsed, opts);
-          expansions.push(result.videos);
-          expansionRejections.push(...result.rejected);
+          expansions.push({ source, videos: result.videos, rejected: result.rejected });
         } catch (error: unknown) {
           if (error instanceof UrlResolveError && error.code !== 'youtube_unavailable') {
             rejected.push({ source, reason: error.code });
@@ -282,8 +342,12 @@ class IngestJobService {
 
       // Explicit videos first, then each channel/playlist in request order; first wins.
       const seen = new Set<string>();
-      const ordered: ResolvedVideo[] = [];
-      for (const v of [...explicit.videos, ...expansions.flat()]) {
+      const ordered: ExpandedVideo[] = [];
+      const candidates: ExpandedVideo[] = [
+        ...explicit.videos.map(v => ({ ...v, source: explicitSource.get(v.videoId) ?? v.videoId })),
+        ...expansions.flatMap(e => e.videos.map(v => ({ ...v, source: e.source }))),
+      ];
+      for (const v of candidates) {
         if (!seen.has(v.videoId)) {
           seen.add(v.videoId);
           ordered.push(v);
@@ -291,7 +355,7 @@ class IngestJobService {
       }
 
       const rejectedIds = new Set<string>();
-      for (const r of [...explicit.rejected, ...expansionRejections]) {
+      for (const r of [...explicit.rejected, ...expansions.flatMap(e => e.rejected)]) {
         if (!seen.has(r.videoId) && !rejectedIds.has(r.videoId)) {
           rejectedIds.add(r.videoId);
           rejected.push({ videoId: r.videoId, reason: r.reason });
@@ -299,7 +363,7 @@ class IngestJobService {
       }
 
       // Job caps: video count, then billable minutes. Both drop from the end of the list.
-      const videos: ResolvedVideo[] = [];
+      const videos: ExpandedVideo[] = [];
       let minutes = 0;
       let minuteCapHit = false;
       for (const v of ordered) {
@@ -315,6 +379,18 @@ class IngestJobService {
         }
         minutes += m;
         videos.push(v);
+      }
+
+      // A channel or playlist that contributed nothing says why (issue #25, D1). Its own
+      // per-video rejections, if any, stay listed above.
+      const owners = new Set(ordered.map(v => v.source));
+      const contributors = new Set(videos.map(v => v.source));
+      for (const e of expansions) {
+        if (contributors.has(e.source)) continue;
+        const reason: EmptySourceReason = e.videos.length === 0
+          ? (e.rejected.length === 0 ? 'no_videos' : 'no_eligible_videos')
+          : owners.has(e.source) ? 'job_cap' : 'all_duplicates';
+        rejected.push({ source: e.source, reason });
       }
 
       return { videos, rejected };
@@ -374,18 +450,49 @@ class IngestJobService {
       pricing,
     }, lim.quoteTtlSeconds);
 
+    const byId = new Map(expanded.videos.map(v => [v.videoId, v]));
     return {
       quote_id: quoteId,
       videos_accepted: priced.lines.filter(l => !l.free).length,
       videos_already_in_collection: priced.lines.filter(l => l.free).length,
-      videos_rejected: expanded.rejected.length,
+      videos_rejected: rejectedVideoCount(expanded.rejected),
       billed_minutes: priced.billedMinutes,
       price_usd_micros: priced.priceUsdMicros,
       price_usd: microsToUsdString(priced.priceUsdMicros),
-      lines: priced.lines,
+      lines: priced.lines.map(line => {
+        const v = byId.get(line.youtubeId);
+        return v
+          ? { ...line, title: v.title, duration_seconds: v.durationSeconds, source: v.source, source_channel_title: v.sourceChannelTitle }
+          : line;
+      }),
       rejected: expanded.rejected,
       expires_at: quoteId ? new Date(Date.now() + lim.quoteTtlSeconds * 1000).toISOString() : null,
+      ...(await this.wallet(principal, priced.priceUsdMicros)),
     };
+  }
+
+  /**
+   * The keyed owner's spendable wallet and whether it covers `priceUsdMicros`, by debitUsd's
+   * own rule (trial + paid tokens against usdMicrosToTokens(price), never on payment_required).
+   * Nothing for an x402 caller (no owner at quote time, R10) or when the read fails: the quote
+   * never fails on it, and transcribe's 402 stays the enforcement point. A per-key spend cap is
+   * not reflected here.
+   */
+  private async wallet(principal: ProgrammaticPrincipal, priceUsdMicros: number): Promise<{ wallet_usd?: string; sufficient_funds?: boolean }> {
+    if (principal.authMode === 'x402' || !principal.ownerUserId) return {};
+    try {
+      const { default: User } = await import('../../db/models/User');
+      const user = await User.findByPk(principal.ownerUserId, { attributes: ['tokenBalance', 'trialTokensRemaining', 'subscriptionStatus'] });
+      if (!user) return {};
+      const available = (user.trialTokensRemaining || 0) + (user.tokenBalance || 0);
+      return {
+        wallet_usd: microsToUsdString(tokensToUsdMicros(available)),
+        sufficient_funds: user.subscriptionStatus !== 'payment_required' && available >= usdMicrosToTokens(priceUsdMicros),
+      };
+    } catch (error: unknown) {
+      logger.warn(`ingest quote: wallet read failed for user ${principal.ownerUserId}; omitting it: ${error instanceof Error ? error.message : error}`);
+      return {};
+    }
   }
 
   private async cacheQuote(keyId: string, entry: CachedQuote, ttlSeconds: number): Promise<string | null> {
@@ -608,9 +715,9 @@ class IngestJobService {
         status: newVideos.length > 0 ? 'queued' : expansion.videos.length > 0 ? 'completed' : 'failed',
         quality: expansion.quality,
         language: expansion.language,
-        videosRequested: expansion.videos.length + expansion.rejected.length,
+        videosRequested: expansion.videos.length + rejectedVideoCount(expansion.rejected),
         videosAccepted: newVideos.length,
-        videosRejected: expansion.rejected.length,
+        videosRejected: rejectedVideoCount(expansion.rejected),
         billedMinutes: priced.billedMinutes,
         priceUsdMicros: priced.priceUsdMicros,
         apiKeyId: attributedKeyId(principal),
@@ -773,10 +880,7 @@ class IngestJobService {
       ownerUserId = job.userId;
 
       if (status === 'failed') {
-        // The job's own rate (price / billed minutes), not today's env price list.
-        const price = Number(job.priceUsdMicros);
-        const rate = job.billedMinutes > 0 ? Math.round(price / job.billedMinutes) : 0;
-        const lineMicros = billableMinutes(video.durationSeconds) * rate;
+        const lineMicros = refundLineMicros(job, video.durationSeconds);
         if (lineMicros > 0) {
           const refund = await tokenTrackingService.refundIngest(job.userId, lineMicros, job.id, video.id, transaction);
           if (refund) {
@@ -810,6 +914,46 @@ class IngestJobService {
     if (refunded && ownerUserId) {
       await tokenTrackingService.broadcastBalanceUpdate(ownerUserId);
     }
+  }
+
+  /**
+   * Each refunded video of a job, with why and how much (issue #25, D6), from its refund rows
+   * and video rows. Nothing to read when nothing was credited.
+   */
+  async jobCredits(job: IngestJob): Promise<JobCredit[]> {
+    if (!(Number(job.creditedUsdMicros) > 0)) return [];
+    // Imported lazily, like the other reads here that only some callers need.
+    const { default: TokenTransaction } = await import('../../db/models/TokenTransaction');
+    const refunds = await TokenTransaction.findAll({
+      where: { ingestJobId: job.id, transactionType: 'refund' },
+      attributes: ['description', 'createdAt'],
+      order: [['createdAt', 'ASC']],
+    });
+    const videoIds = refunds
+      .map(r => r.description ?? '')
+      .filter(d => d.startsWith(REFUND_DESCRIPTION_PREFIX))
+      .map(d => d.slice(REFUND_DESCRIPTION_PREFIX.length));
+    if (videoIds.length === 0) return [];
+    const videos = await Video.findAll({
+      where: { id: videoIds },
+      attributes: ['id', 'youtubeId', 'durationSeconds', 'processingError', 'processingStage'],
+    });
+    return videoIds.map((id): JobCredit => {
+      const video = videos.find(v => v.id === id);
+      if (!video) {
+        logger.warn(`ingest job ${job.id}: refunded video ${id} no longer exists; its credit is listed as unknown`);
+        return { source_id: id, youtube_id: null, reason: 'unknown', detail: null, usd: null, usd_micros: null };
+      }
+      const micros = refundLineMicros(job, video.durationSeconds);
+      return {
+        source_id: video.id,
+        youtube_id: video.youtubeId,
+        reason: creditReason(video.processingError, video.processingStage),
+        detail: video.processingError ? video.processingError.slice(0, 200) : null,
+        usd: microsToUsdString(micros),
+        usd_micros: micros,
+      };
+    });
   }
 
   /** A job, only if it belongs to the principal's owner (P3's GET /v1/jobs/{id}). */

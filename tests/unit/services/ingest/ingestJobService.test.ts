@@ -30,6 +30,10 @@ jest.mock('../../../../src/db/models/IngestJob', () => ({ __esModule: true, defa
 const VideoMock = { findAll: jest.fn(), bulkCreate: jest.fn(), update: jest.fn(), findByPk: jest.fn(), count: jest.fn() };
 jest.mock('../../../../src/db/models/Video', () => ({ __esModule: true, default: VideoMock }));
 jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: {} }));
+const UserMock = { findByPk: jest.fn() };
+jest.mock('../../../../src/db/models/User', () => ({ __esModule: true, default: UserMock }));
+const TokenTransactionMock = { findAll: jest.fn() };
+jest.mock('../../../../src/db/models/TokenTransaction', () => ({ __esModule: true, default: TokenTransactionMock }));
 
 const mockDebitUsd = jest.fn();
 const mockRefundIngest = jest.fn();
@@ -58,6 +62,9 @@ jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
   checkIngestBudget: (...a: unknown[]) => mockCheckIngestBudget(...a),
   recordSpendInRedis: (...a: unknown[]) => mockRecordSpend(...(a as [])),
+  // The real conversions at the default $0.316 / 1K tokens (316 micros per token).
+  usdMicrosToTokens: (m: number) => (m <= 0 ? 0 : Math.ceil(m / 316 - 1e-9)),
+  tokensToUsdMicros: (t: number) => (t <= 0 ? 0 : Math.floor(t * 316 + 1e-9)),
 }));
 
 const mockQueue = jest.fn();
@@ -81,7 +88,9 @@ jest.mock('../../../../src/services/youtube/urlResolver', () => {
   };
 });
 
-import { ingestJobService, limits, microsToUsdString, IngestLimits, newQuoteId } from '../../../../src/services/ingest/ingestJobService';
+import {
+  ingestJobService, limits, microsToUsdString, IngestLimits, newQuoteId, refundLineMicros,
+} from '../../../../src/services/ingest/ingestJobService';
 import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
 import { UrlResolveError, ResolvedVideo } from '../../../../src/services/youtube/urlResolver';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
@@ -116,6 +125,8 @@ beforeEach(() => {
   mockResolveChannel.mockImplementation(() => Promise.resolve({ channelId: 'UCx', channelTitle: 'X', videos: [], rejected: [] }));
   mockResolvePlaylist.mockImplementation(() => Promise.resolve({ videos: [], rejected: [] }));
   VideoMock.findAll.mockImplementation(() => Promise.resolve([]));
+  UserMock.findByPk.mockImplementation(() => Promise.resolve(null));
+  TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([]));
   mockCheckIngestBudget.mockImplementation(() => Promise.resolve({ allowed: true }));
   IngestJobMock.findOne.mockImplementation(() => Promise.resolve(null));
   IngestJobMock.create.mockImplementation((row: unknown) => Promise.resolve({ id: 'job-1', ...(row as Row) }));
@@ -179,7 +190,12 @@ describe('expandSources', () => {
   it('caps channels per job: sources past the cap are rejected too_many_channels and never expanded', async () => {
     const out = await ingestJobService.expandSources({ channel_urls: [CH, CH2, CH3] }, testLimits({ maxChannelsPerJob: 2 }));
     expect(mockResolveChannel).toHaveBeenCalledTimes(2);
-    expect(out.rejected).toEqual([{ source: CH3, reason: 'too_many_channels' }]);
+    // issue #25: the two expanded channels listed nothing, so each says so
+    expect(out.rejected).toEqual([
+      { source: CH3, reason: 'too_many_channels' },
+      { source: CH, reason: 'no_videos' },
+      { source: CH2, reason: 'no_videos' },
+    ]);
   });
 
   it('caps videos per job, then minutes per job, dropping from the end', async () => {
@@ -207,7 +223,11 @@ describe('expandSources', () => {
       channelId: 'UCx', channelTitle: 'X', videos: [], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'lllllllllll', reason: 'live' }],
     }));
     const out = await ingestJobService.expandSources({ url: V('ppppppppppp'), channel_url: CH }, testLimits());
-    expect(out.rejected).toEqual([{ videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'lllllllllll', reason: 'live' }]);
+    // issue #25: the channel's listed videos were all rejected, so it also says why it gave none
+    expect(out.rejected).toEqual([
+      { videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'lllllllllll', reason: 'live' },
+      { source: CH, reason: 'no_eligible_videos' },
+    ]);
   });
 
   it('rejects a channel that does not exist as a source', async () => {
@@ -885,6 +905,216 @@ describe('F13: an x402 payer principal never persists the sentinel key id (T3-P3
       expect(mockRedis.get).not.toHaveBeenCalled();
       mockRedis = null;
       expect(await ingestJobService.peekQuote(quotePrincipal, 'qt_AbCdEfGhIjKlMnOpQrStUvWx')).toBeNull();
+    });
+  });
+});
+
+describe('issue #25: quote and job responses an agent can act on', () => {
+  const channelOf = (byHandle: Record<string, { videos: ResolvedVideo[]; rejected?: Array<{ videoId: string; reason: string }> }>) =>
+    mockResolveChannel.mockImplementation((parsed: unknown) => {
+      const r = byHandle[(parsed as { handle: string }).handle] ?? { videos: [] };
+      return Promise.resolve({ channelId: 'UCx', channelTitle: 'X', videos: r.videos, rejected: r.rejected ?? [] });
+    });
+
+  describe('D1 source-level rejections', () => {
+    it('the live repro: two channels with nothing eligible -> two source entries, 200 quote, 0 accepted, 0 videos rejected', async () => {
+      const q = await ingestJobService.quote(principal, null, {
+        channel_urls: ['https://www.youtube.com/@SterlingSky', 'https://www.youtube.com/@GoogleSmallBusiness'],
+      });
+      expect(q).toMatchObject({ videos_accepted: 0, videos_rejected: 0, price_usd_micros: 0, lines: [] });
+      expect(q.rejected).toEqual([
+        { source: 'https://www.youtube.com/@SterlingSky', reason: 'no_videos' },
+        { source: 'https://www.youtube.com/@GoogleSmallBusiness', reason: 'no_videos' },
+      ]);
+    });
+
+    it('a 404 uploads list reaches here as an empty list (the resolver maps it): no_videos', async () => {
+      channelOf({ somechannel: { videos: [] } });
+      const out = await ingestJobService.expandSources({ channel_url: CH }, testLimits());
+      expect(out.rejected).toEqual([{ source: CH, reason: 'no_videos' }]);
+    });
+
+    it('every listed video rejected per video: the per-video entries plus no_eligible_videos', async () => {
+      channelOf({ somechannel: { videos: [], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'ttttttttttt', reason: 'too_long' }] } });
+      const out = await ingestJobService.expandSources({ channel_url: CH }, testLimits());
+      expect(out.rejected).toEqual([
+        { videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'ttttttttttt', reason: 'too_long' },
+        { source: CH, reason: 'no_eligible_videos' },
+      ]);
+    });
+
+    it('a channel fully covered by an earlier explicit URL: all_duplicates', async () => {
+      channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa')] } });
+      const out = await ingestJobService.expandSources({ urls: [V('aaaaaaaaaaa'), CH] }, testLimits());
+      expect(out.videos.map(v => v.videoId)).toEqual(['aaaaaaaaaaa']);
+      expect(out.rejected).toEqual([{ source: CH, reason: 'all_duplicates' }]);
+    });
+
+    it('a channel wholly cut by the video cap: its per-video cap entries plus job_cap', async () => {
+      channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa')] }, another: { videos: [vid('bbbbbbbbbbb'), vid('ccccccccccc')] } });
+      const out = await ingestJobService.expandSources({ channel_urls: [CH, CH2] }, testLimits({ maxVideosPerJob: 1 }));
+      expect(out.videos.map(v => v.videoId)).toEqual(['aaaaaaaaaaa']);
+      expect(out.rejected).toEqual([
+        { videoId: 'bbbbbbbbbbb', reason: 'job_video_cap' }, { videoId: 'ccccccccccc', reason: 'job_video_cap' },
+        { source: CH2, reason: 'job_cap' },
+      ]);
+    });
+
+    it('a channel with at least one accepted video gets no source entry, even when others of it are capped', async () => {
+      channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa'), vid('bbbbbbbbbbb')], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }] } });
+      const out = await ingestJobService.expandSources({ channel_url: CH }, testLimits({ maxVideosPerJob: 1 }));
+      expect(out.rejected).toEqual([{ videoId: 'ppppppppppp', reason: 'private' }, { videoId: 'bbbbbbbbbbb', reason: 'job_video_cap' }]);
+    });
+
+    it('explicit video URLs keep their per-video entries only', async () => {
+      mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }] }));
+      const out = await ingestJobService.expandSources({ url: V('ppppppppppp') }, testLimits());
+      expect(out.rejected).toEqual([{ videoId: 'ppppppppppp', reason: 'private' }]);
+    });
+  });
+
+  describe('D2 counts are per video', () => {
+    it('quote videos_rejected ignores source entries', async () => {
+      channelOf({ somechannel: { videos: [], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }] } });
+      const q = await ingestJobService.quote(principal, collection, { urls: ['https://evil.com/x', CH] });
+      expect(q.rejected).toHaveLength(3); // unsupported_host, the private video, no_eligible_videos
+      expect(q.videos_rejected).toBe(1);
+    });
+
+    it("the accepted job's videosRequested / videosRejected count per-video entries only", async () => {
+      channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa')], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }] } });
+      await ingestJobService.accept(principal, collection, { urls: ['https://evil.com/x', CH, CH2] });
+      expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({
+        videosRequested: 2, videosAccepted: 1, videosRejected: 1,
+        rejected: [
+          { source: 'https://evil.com/x', reason: 'unsupported_host' },
+          { videoId: 'ppppppppppp', reason: 'private' },
+          { source: CH2, reason: 'no_videos' },
+        ],
+      }), { transaction: tx });
+    });
+  });
+
+  describe('D4 lines', () => {
+    it('carry title, duration_seconds, source as sent (first source wins) and source_channel_title; the old keys stay', async () => {
+      const sent = 'https://www.youtube.com/watch?v=aaaaaaaaaaa';
+      channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 61)] } });
+      const q = await ingestJobService.quote(principal, null, { urls: [sent, CH] });
+      expect(q.lines).toEqual([
+        { youtubeId: 'aaaaaaaaaaa', minutes: 10, usdMicros: 1_000_000, free: false,
+          title: 'T aaaaaaaaaaa', duration_seconds: 600, source: sent, source_channel_title: 'Src' },
+        { youtubeId: 'bbbbbbbbbbb', minutes: 2, usdMicros: 200_000, free: false,
+          title: 'T bbbbbbbbbbb', duration_seconds: 61, source: CH, source_channel_title: 'Src' },
+      ]);
+    });
+  });
+
+  describe('D5 wallet (keyed only)', () => {
+    beforeEach(() => {
+      mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 600)], rejected: [] }));
+    });
+    // $1.00 = 3165 tokens (ceil of 1_000_000 / 316)
+    it.each([
+      [{ tokenBalance: 3000, trialTokensRemaining: 165, subscriptionStatus: 'active' }, '1.00014', true],
+      [{ tokenBalance: 3000, trialTokensRemaining: 164, subscriptionStatus: 'active' }, '0.999824', false],
+      [{ tokenBalance: 100_000, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' }, '31.60', false],
+    ])('%o -> wallet_usd %s, sufficient_funds %s, still 200', async (user, walletUsd, sufficient) => {
+      UserMock.findByPk.mockImplementation(() => Promise.resolve(user));
+      const q = await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa') });
+      expect(q.price_usd_micros).toBe(1_000_000);
+      expect(q).toMatchObject({ wallet_usd: walletUsd, sufficient_funds: sufficient });
+      expect(UserMock.findByPk).toHaveBeenCalledWith('user-1', { attributes: ['tokenBalance', 'trialTokensRemaining', 'subscriptionStatus'] });
+    });
+
+    it('an x402 principal: neither field, and no User read', async () => {
+      const x402 = { ...principal, authMode: 'x402' as const, keyId: 'x402', ownerUserId: '' };
+      const q = await ingestJobService.quote(x402, null, { url: V('aaaaaaaaaaa') });
+      expect(q).not.toHaveProperty('wallet_usd');
+      expect(q).not.toHaveProperty('sufficient_funds');
+      expect(UserMock.findByPk).not.toHaveBeenCalled();
+    });
+
+    it('a failed or empty User read: neither field, the quote still answers', async () => {
+      UserMock.findByPk.mockImplementation(() => Promise.reject(new Error('db down')));
+      const q = await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa') });
+      expect(q.price_usd_micros).toBe(1_000_000);
+      expect(q).not.toHaveProperty('wallet_usd');
+      expect(q).not.toHaveProperty('sufficient_funds');
+
+      UserMock.findByPk.mockImplementation(() => Promise.resolve(null));
+      expect(await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa') })).not.toHaveProperty('wallet_usd');
+    });
+  });
+
+  describe('D6 credits', () => {
+    // 6 billed minutes for $0.60: the job's rate is $0.10/min.
+    const job = (credited: number) => ({ id: 'job-1', priceUsdMicros: '600000', billedMinutes: 6, creditedUsdMicros: String(credited) }) as never;
+    const refund = (videoId: string) => ({ description: `ingest-refund:${videoId}`, createdAt: new Date() });
+
+    it('refundLineMicros is the job rate times billable minutes (0 with no billed minutes)', () => {
+      expect(refundLineMicros(job(0), 61)).toBe(200_000);
+      expect(refundLineMicros({ priceUsdMicros: '0', billedMinutes: 0 } as never, 600)).toBe(0);
+    });
+
+    it('credited 0 -> [] and no query', async () => {
+      expect(await ingestJobService.jobCredits(job(0))).toEqual([]);
+      expect(TokenTransactionMock.findAll).not.toHaveBeenCalled();
+      expect(VideoMock.findAll).not.toHaveBeenCalled();
+    });
+
+    it('queue failure and stale-sweep timeout -> queue_failed / timed_out, summing to credited_usd_micros', async () => {
+      TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([refund('vid-1'), refund('vid-2')]));
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([
+        { id: 'vid-2', youtubeId: 'bbbbbbbbbbb', durationSeconds: 600, processingError: 'Timed out after 180 minutes without a status update', processingStage: 'downloading' },
+        { id: 'vid-1', youtubeId: 'aaaaaaaaaaa', durationSeconds: 61, processingError: 'Failed to queue for processing: not published', processingStage: null },
+      ]));
+      const credits = await ingestJobService.jobCredits(job(1_200_000));
+      expect(credits).toEqual([
+        { source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'queue_failed', detail: 'Failed to queue for processing: not published', usd: '0.20', usd_micros: 200_000 },
+        { source_id: 'vid-2', youtube_id: 'bbbbbbbbbbb', reason: 'timed_out', detail: 'Timed out after 180 minutes without a status update', usd: '1.00', usd_micros: 1_000_000 },
+      ]);
+      expect(credits.reduce((sum, c) => sum + (c.usd_micros ?? 0), 0)).toBe(1_200_000);
+      expect(TokenTransactionMock.findAll).toHaveBeenCalledWith({
+        where: { ingestJobId: 'job-1', transactionType: 'refund' }, attributes: ['description', 'createdAt'], order: [['createdAt', 'ASC']],
+      });
+      expect(VideoMock.findAll).toHaveBeenCalledWith(expect.objectContaining({ where: { id: ['vid-1', 'vid-2'] } }));
+    });
+
+    it.each([
+      ['memory_import', 'chat-copilot 500', 'import_failed'],
+      ['generating_embeddings', null, 'import_failed'],
+      ['transcription_completed', 'transcription failed', 'transcription_failed'],
+    ])('stage %s, error %p -> %s; detail is cut to 200 characters', async (stage, error, reason) => {
+      TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([refund('vid-1')]));
+      const long = error ? error + 'x'.repeat(300) : null;
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([
+        { id: 'vid-1', youtubeId: 'aaaaaaaaaaa', durationSeconds: 61, processingError: long, processingStage: stage },
+      ]));
+      const [credit] = await ingestJobService.jobCredits(job(200_000));
+      expect(credit.reason).toBe(reason);
+      expect(credit.detail).toBe(long ? long.slice(0, 200) : null);
+    });
+
+    it('a refund whose video row is gone (x402 retention) -> an unknown item; the sum then cannot match', async () => {
+      TokenTransactionMock.findAll.mockImplementation(() => Promise.resolve([refund('vid-gone')]));
+      VideoMock.findAll.mockImplementation(() => Promise.resolve([]));
+      expect(await ingestJobService.jobCredits(job(200_000))).toEqual([
+        { source_id: 'vid-gone', youtube_id: null, reason: 'unknown', detail: null, usd: null, usd_micros: null },
+      ]);
+    });
+
+    it('onVideoTerminal refunds through the same helper', async () => {
+      const row: Row & { save?: jest.Mock } = {
+        id: 'job-1', userId: 'user-1', status: 'processing', videosAccepted: 3, billedMinutes: 6,
+        priceUsdMicros: '600000', creditedUsdMicros: '0', completedAt: null, error: null,
+      };
+      row.save = jest.fn(() => Promise.resolve(row));
+      IngestJobMock.findByPk.mockImplementation(() => Promise.resolve(row));
+      VideoMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'vid-1', ingestJobId: 'job-1', durationSeconds: 61 }));
+      VideoMock.count.mockImplementation(() => Promise.resolve(0));
+      mockRefundIngest.mockImplementation(() => Promise.resolve({ tokens: 633, tokenTransactionId: 'tt' }));
+      await ingestJobService.onVideoTerminal('vid-1', 'failed', 'x');
+      expect(mockRefundIngest).toHaveBeenCalledWith('user-1', refundLineMicros(row as never, 61), 'job-1', 'vid-1', tx);
     });
   });
 });

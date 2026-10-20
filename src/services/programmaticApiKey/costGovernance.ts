@@ -69,6 +69,19 @@ export function usdMicrosToTokens(usdMicros: number): number {
   return Math.ceil(usdMicros / microsPerToken - 1e-9);
 }
 
+/**
+ * Whole native tokens -> integer USD micros, rounded DOWN so a wallet is never overstated
+ * (issue #25: wallet_usd on a quote). The counterpart of usdMicrosToTokens.
+ */
+export function tokensToUsdMicros(tokens: number): number {
+  if (tokens <= 0) {
+    return 0;
+  }
+  const microsPerToken = USD_PER_1K_TOKENS * 1000;
+  // The epsilon keeps an exact product from rounding down on float noise.
+  return Math.floor(tokens * microsPerToken + 1e-9);
+}
+
 /** Redis key for a key's period spend counter, e.g. v1:spend:<keyId>:202607 */
 function spendCounterKey(keyId: string, window: PeriodWindow): string {
   const start = window.start;

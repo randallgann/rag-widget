@@ -15,7 +15,7 @@ jest.mock('../../../../src/db/models/TokenTransaction', () => ({ __esModule: tru
 jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: {} }));
 
 import User from '../../../../src/db/models/User';
-import { checkIngestBudget, checkQueryBudget, tokensToUsd, usdMicrosToTokens } from '../../../../src/services/programmaticApiKey/costGovernance';
+import { checkIngestBudget, checkQueryBudget, tokensToUsd, tokensToUsdMicros, usdMicrosToTokens } from '../../../../src/services/programmaticApiKey/costGovernance';
 import { programmaticApiKeyService } from '../../../../src/services/programmaticApiKey/programmaticApiKeyService';
 import { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
 
@@ -179,5 +179,26 @@ describe('checkIngestBudget (T1: exact check against the job price)', () => {
   it('denies when the owner account is missing', async () => {
     findByPkMock.mockReturnValue(Promise.resolve(null));
     expect(await checkIngestBudget(principal(), ONE_DOLLAR)).toMatchObject({ allowed: false, reason: 'payment_required' });
+  });
+});
+
+describe('tokensToUsdMicros (issue #25: wallet_usd, rounded down)', () => {
+  it('converts at the default 0.316 USD per 1k tokens, rounding DOWN', () => {
+    expect(tokensToUsdMicros(1)).toBe(316);
+    expect(tokensToUsdMicros(3165)).toBe(1_000_140);
+    expect(tokensToUsdMicros(100_000)).toBe(31_600_000);
+  });
+
+  it('is zero for zero or negative balances', () => {
+    expect(tokensToUsdMicros(0)).toBe(0);
+    expect(tokensToUsdMicros(-5)).toBe(0);
+  });
+
+  it('pinned against usdMicrosToTokens: a wallet worth its micros affords exactly that price, never more', () => {
+    for (const tokens of [1, 317, 3164, 3165, 1_000_000]) {
+      const micros = tokensToUsdMicros(tokens);
+      expect(usdMicrosToTokens(micros)).toBe(tokens);
+      expect(usdMicrosToTokens(micros + 1)).toBe(tokens + 1);
+    }
   });
 });

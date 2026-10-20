@@ -88,6 +88,7 @@ const mockQuote = jest.fn();
 const mockAccept = jest.fn();
 const mockGetJob = jest.fn();
 const mockFindByIdem = jest.fn((): Promise<unknown> => Promise.resolve(null));
+const mockJobCredits = jest.fn((): Promise<unknown[]> => Promise.resolve([]));
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
@@ -95,6 +96,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
     accept: (...a: unknown[]) => mockAccept(...a),
     getJob: (...a: unknown[]) => mockGetJob(...a),
     findByIdempotencyKey: (...a: unknown[]) => mockFindByIdem(...(a as [])),
+    jobCredits: (...a: unknown[]) => mockJobCredits(...(a as [])),
   },
 }));
 const mockQuery = jest.fn();
@@ -248,6 +250,7 @@ describe('addSources', () => {
       job_id: 'job-1', collection_id: 'col-1', status: 'processing', quality: 'standard', language: null,
       videos: { requested: 2, accepted: 2, rejected: 0, completed: 0, failed: 0 },
       billed_minutes: 12, price_usd: '1.20', price_usd_micros: 1_200_000, credited_usd: '0.00', credited_usd_micros: 0,
+      credits: [], // issue #25: a fresh 202 carries an empty credits list
       rejected: [], error: null, created_at: '2026-10-16T00:00:00.000Z', updated_at: '2026-10-16T00:00:00.000Z', completed_at: null,
     });
   });
@@ -418,5 +421,33 @@ describe('queryCollection', () => {
     expect((await call(queryCollection, { params: { collectionId: 'col-1' }, body: { query: 'q' }, principal: principal({ scopes: ['read'] }) })).error).toMatchObject({ status: 403 });
     expect((await call(queryCollection, { params: { collectionId: 'col-1' }, body: {} })).error).toMatchObject({ status: 400 });
     expect(mockQuery).not.toHaveBeenCalled();
+  });
+});
+
+describe('issue #25: credits on job bodies', () => {
+  const CREDITED = { ...JOB, status: 'partial', creditedUsdMicros: '200000' };
+  const CREDITS = [{ source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'timed_out', detail: 'Timed out after 30 minutes', usd: '0.20', usd_micros: 200_000 }];
+
+  it('GET /v1/jobs/{id} lists the credits beside credited_usd', async () => {
+    mockGetJob.mockImplementationOnce(() => Promise.resolve(CREDITED));
+    mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
+    const out = await call(getJob, { params: { jobId: 'job-1' } });
+    expect(mockJobCredits).toHaveBeenCalledWith(CREDITED);
+    expect(out.body).toMatchObject({ credited_usd: '0.20', credited_usd_micros: 200_000, credits: CREDITS });
+  });
+
+  it('the idempotent transcribe replay carries the prior job credits', async () => {
+    mockFindByIdem.mockImplementationOnce(() => Promise.resolve(CREDITED));
+    mockJobCredits.mockImplementationOnce(() => Promise.resolve(CREDITS));
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' }, headers: { 'Idempotency-Key': 'k1' } });
+    expect(out.status).toBe(202);
+    expect(out.body).toMatchObject({ job_id: 'job-1', credits: CREDITS });
+    expect(mockAccept).not.toHaveBeenCalled();
+  });
+
+  it('a fresh transcribe 202 has credits [] and reads none', async () => {
+    const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
+    expect(out.body).toMatchObject({ credits: [] });
+    expect(mockJobCredits).not.toHaveBeenCalled();
   });
 });
