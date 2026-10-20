@@ -155,9 +155,9 @@ const subscriber = new VideoProcStatusSubscriber();
 const memory = new TranscriptMemoryService();
 
 /** A transcriptor message on the progress topic (real shape: video_id, status, current_stage). */
-const transcriptor = (videoId: string, status: string, stage: string, error?: string) =>
+const transcriptor = (videoId: string, status: string, stage: string, error?: string, final?: boolean) =>
   (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
-    data: Buffer.from(JSON.stringify({ video_id: videoId, status, progress_percent: status === 'failed' ? 30 : 90, current_stage: stage, error })),
+    data: Buffer.from(JSON.stringify({ video_id: videoId, status, progress_percent: status === 'failed' ? 30 : 90, current_stage: stage, error, final })),
     ack: jest.fn(),
   });
 
@@ -245,6 +245,39 @@ describe('ingest job completion waits for the memory import', () => {
     await transcriptor(A, 'failed', 'error', 'yt-dlp 403');
 
     expect(job).toMatchObject({ status: 'failed', videosFailed: 1, error: 'yt-dlp 403' });
+    expect(refunded).toEqual(new Set([A]));
+  });
+
+  it('issue #19: an interim failure then a success on redelivery -> completed, charged once, no refund', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+
+    await transcriptor(A, 'failed', 'error', 'yt-dlp timed out', false);
+    expect(rows.get(A)).toMatchObject({ processingStatus: 'processing', processingStage: 'retrying' });
+    expect(job).toMatchObject({ status: 'processing', videosFailed: 0 });
+
+    await transcriptor(A, 'completed', 'completed');
+    await memoryImport(A, 'completed');
+
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(job).toMatchObject({ status: 'completed', videosCompleted: 1, videosFailed: 0 });
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(Number(job.creditedUsdMicros)).toBe(0);
+  });
+
+  it('issue #19: interim failures then a final failure -> failed with exactly one refund', async () => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+
+    await transcriptor(A, 'failed', 'error', 'yt-dlp timed out', false);
+    await transcriptor(A, 'failed', 'error', 'yt-dlp timed out', false);
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+
+    await transcriptor(A, 'failed', 'error', 'yt-dlp timed out', true);
+
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'failed', videosFailed: 1, error: 'yt-dlp timed out' });
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
     expect(refunded).toEqual(new Set([A]));
   });
 

@@ -110,10 +110,18 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   ingestJobService: { onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args) },
 }));
 
+// Transcript cache (T2-P3): its terminal hook fails and refunds cache waiters.
+const mockCacheOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
+jest.mock('../../../../src/services/transcription/transcriptCacheService', () => ({
+  __esModule: true,
+  transcriptCacheService: { onVideoTerminal: (...args: unknown[]) => mockCacheOnVideoTerminal(...args) },
+}));
+
 // -------------------------------------------------------------------
 // Import the class (after all mocks are in place)
 // -------------------------------------------------------------------
 import { VideoProcStatusSubscriber } from '../../../../src/services/processing/videoProcStatusSubscriber';
+import { logger } from '../../../../src/config/logger';
 
 // -------------------------------------------------------------------
 describe('VideoProcStatusSubscriber — routing guard (18-08)', () => {
@@ -325,5 +333,108 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
     expect(mockVideoStaticUpdate).toHaveBeenCalled();
     expect(emitted).toHaveLength(1);
     expect(msg.ack).toHaveBeenCalled();
+  });
+});
+
+describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19)', () => {
+  let subscriber: VideoProcStatusSubscriber;
+  let emitted: Array<Record<string, unknown>>;
+  const handle = (msg: unknown) =>
+    (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(msg);
+  const uuid = 'c1b2c3d4-e5f6-7890-abcd-ef1234567890';
+  const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-retry1'), ...o });
+  const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
+  const failed = (extra: Record<string, unknown>) => makeMessage({
+    video_id: uuid, status: 'failed', progress_percent: 5, current_stage: 'error', error: 'yt-dlp timed out', ...extra
+  });
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'processing' })));
+    mockVideoStaticUpdate.mockImplementation(() => Promise.resolve([1]));
+    subscriber = new VideoProcStatusSubscriber();
+    emitted = [];
+    subscriber.on('statusUpdate', (payload: Record<string, unknown>) => emitted.push(payload));
+  });
+
+  it('an interim failure (final: false) keeps an ingest video processing at stage retrying, with no terminal hook', async () => {
+    const msg = failed({ final: false, attempt: 1, max_attempts: 5 });
+
+    await handle(msg);
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledTimes(1);
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith({
+      processingStatus: 'processing',
+      processingProgress: 5,
+      processingError: 'yt-dlp timed out',
+      processingStage: 'retrying',
+      processingLastUpdated: expect.any(Date),
+    }, guardedWhere);
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(mockCacheOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted).toHaveLength(1);
+    expect(emitted[0]).toMatchObject({
+      databaseId: uuid, processingStatus: 'processing', processingStage: 'retrying', processingError: 'yt-dlp timed out'
+    });
+    expect(msg.ack).toHaveBeenCalled();
+  });
+
+  it('a final failure (final: true) is terminal exactly as before: failed, both hooks, broadcast failed', async () => {
+    await handle(failed({ final: true, attempt: 5, max_attempts: 5 }));
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), guardedWhere);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+    expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+    expect(emitted[0]).toMatchObject({ processingStatus: 'failed', processingStage: 'error' });
+  });
+
+  it('a failure without the final field (an old worker) is final', async () => {
+    await handle(failed({}));
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), guardedWhere);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+    expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+  });
+
+  it('an interim failure of a video outside an ingest job is not terminal either', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: null })));
+
+    await handle(failed({ final: false }));
+
+    expect(mockVideoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'retrying', processingError: 'yt-dlp timed out' }));
+    expect(mockVideoStaticUpdate).not.toHaveBeenCalled();
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+    expect(mockCacheOnVideoTerminal).not.toHaveBeenCalled();
+    expect(emitted[0]).toMatchObject({ processingStatus: 'processing', processingStage: 'retrying' });
+  });
+
+  it('final: false on a non-failure status changes nothing', async () => {
+    await handle(makeMessage({ video_id: uuid, status: 'processing', progress_percent: 40, current_stage: 'transcription', final: false }));
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'transcription' }), guardedWhere);
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
+  it('R1: a transcriptor success after a final failure goes through and warns with the video and job ids', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'failed' })));
+
+    await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' }));
+
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'processing', processingStage: 'completed' }), guardedWhere);
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining(`video ${uuid}, ingest job job-1`));
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
+  it('no R1 warning for an ordinary success', async () => {
+    await handle(makeMessage({ video_id: uuid, status: 'completed', progress_percent: 100, current_stage: 'completed' }));
+
+    expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('Late success'));
   });
 });

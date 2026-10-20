@@ -19,6 +19,11 @@ interface StatusMessage {
   stage?: string;
   error?: string;
   timestamp: string;
+  /**
+   * Issues #17/#19: false only on a retryable failure the worker nacked for redelivery.
+   * An absent field is true: a worker without the field treats every failure as final.
+   */
+  final: boolean;
 }
 
 /**
@@ -154,14 +159,16 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         progress: data.progress_percent || data.progress || 0,
         stage: data.current_stage || data.stage,
         error: data.error,
-        timestamp: data.timestamp || new Date().toISOString()
+        timestamp: data.timestamp || new Date().toISOString(),
+        final: data.final === undefined ? true : Boolean(data.final)
       };
 
       logger.info(`Received status update for video ${statusUpdate.videoId}:`, {
         jobId: statusUpdate.jobId,
         status: statusUpdate.status,
         progress: statusUpdate.progress,
-        stage: statusUpdate.stage
+        stage: statusUpdate.stage,
+        final: statusUpdate.final
       });
 
       if (!statusUpdate.videoId) {
@@ -348,7 +355,14 @@ export class VideoProcStatusSubscriber extends EventEmitter {
    */
   private async updateVideoStatus(statusUpdate: StatusMessage) {
     try {
-      const { videoId, status, progress, stage, error } = statusUpdate;
+      const { videoId, status, progress, error, final } = statusUpdate;
+
+      // Issues #17/#19: an interim failure (final: false) is a retry, not an outcome. The worker
+      // nacked the message and Pub/Sub redelivers it, so the video stays 'processing' at stage
+      // 'retrying', and neither terminal hook runs: no failure count, no refund. Only a final
+      // failure is terminal.
+      const interimFailure = status === 'failed' && !final;
+      const stage = interimFailure ? 'retrying' : statusUpdate.stage;
       
       let video;
       
@@ -417,10 +431,17 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           processingStatus = 'completed';
           break;
         case 'failed':
-          processingStatus = 'failed';
+          processingStatus = interimFailure ? 'processing' : 'failed';
           break;
         default:
           processingStatus = 'processing';
+      }
+
+      // R1 (issues #17/#19): a transcriptor success after a FINAL failure (a worker restart
+      // reset its attempt counter, or a manual republish). The success still goes through
+      // and the refund stays; the warning is there for the owner to reconcile by hand.
+      if (video.ingestJobId && status === 'completed' && video.processingStatus === 'failed') {
+        logger.warn(`Late success after a final failure: video ${video.id}, ingest job ${video.ingestJobId}. The video was already refunded and the refund stays.`);
       }
       
       // Update video
