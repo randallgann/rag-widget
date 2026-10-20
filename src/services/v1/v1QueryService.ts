@@ -200,6 +200,7 @@ class V1QueryService {
       streaming: params.streaming ?? false,
       onChunk: params.onChunk
     });
+    await this.clearStaleKernelFailure(channel);
 
     const inputTokens = result.usage?.promptTokens || 0;
     const outputTokens = result.usage?.completionTokens || 0;
@@ -261,6 +262,20 @@ class V1QueryService {
         cost_usd: tokensToUsd(tokensConsumed)
       }
     };
+  }
+
+  /**
+   * An answered query proves the channel works (issue #26): a stored kernel warm-up failure is
+   * cleared, guarded on it still being failed. Only when the loaded row says failed; never fails the answer.
+   */
+  private async clearStaleKernelFailure(channel: Channel): Promise<void> {
+    if (channel.kernelStatus !== 'failed') return;
+    try {
+      await Channel.update({ kernelStatus: 'created', kernelError: null }, { where: { id: channel.id, kernelStatus: 'failed' } });
+      logger.info(`v1 query answered on channel ${channel.id}: cleared its stale kernel failure`);
+    } catch (error: unknown) {
+      logger.warn(`v1 query: could not clear the kernel failure on channel ${channel.id}: ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   /**

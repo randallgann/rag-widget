@@ -17,7 +17,8 @@ jest.mock('../../../../src/config/logger', () => ({
   logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
 }));
 jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: { findOne: () => Promise.resolve(null) } }));
-jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: {} }));
+const mockChannelUpdate = jest.fn<(...args: unknown[]) => Promise<unknown>>();
+jest.mock('../../../../src/db/models/Channel', () => ({ __esModule: true, default: { update: (...a: unknown[]) => mockChannelUpdate(...a) } }));
 jest.mock('../../../../src/services/widget/widgetService', () => ({
   __esModule: true,
   widgetService: {
@@ -121,5 +122,30 @@ describe('F13: an x402 payer principal (T3-P3)', () => {
     const args = mockConsume.mock.calls[0] as unknown[];
     expect(args[5]).toBeUndefined();
     expect(mockRecordSpend).not.toHaveBeenCalled();
+  });
+});
+
+describe('issue #26: an answered query clears a stale kernel failure', () => {
+  const failed = { id: 'col-1', userId: 'user-1', kernelStatus: 'failed' } as unknown as Channel;
+
+  it('kernelStatus failed: one guarded update to created / null', async () => {
+    mockChannelUpdate.mockResolvedValue([1]);
+    const result = await v1QueryService.query({ principal, channel: failed, question: 'how?' });
+    expect(result.answer).toBe('Store at half charge.');
+    expect(mockChannelUpdate).toHaveBeenCalledTimes(1);
+    expect(mockChannelUpdate).toHaveBeenCalledWith({ kernelStatus: 'created', kernelError: null }, { where: { id: 'col-1', kernelStatus: 'failed' } });
+  });
+
+  it.each(['created', undefined])('kernelStatus %p: no update, no DB round-trip', async (kernelStatus) => {
+    await v1QueryService.query({ principal, channel: { ...failed, kernelStatus } as unknown as Channel, question: 'how?', billing: 'flat' });
+    expect(mockChannelUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['tokens', 'flat'] as const)('%s: the answer is unchanged when the update throws', async (billing) => {
+    const plain = await v1QueryService.query({ principal, channel, question: 'how?', billing });
+    mockChannelUpdate.mockRejectedValue(new Error('db down'));
+    const cleared = await v1QueryService.query({ principal, channel: failed, question: 'how?', billing });
+    expect(mockChannelUpdate).toHaveBeenCalledTimes(1);
+    expect(cleared).toEqual(plain);
   });
 });

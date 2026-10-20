@@ -791,6 +791,7 @@ export class TranscriptMemoryService extends EventEmitter {
             await this.updateWidgetQdrantStatus(videoWidget.id, importResponse.collectionName);
           }
         }
+        await this.clearStaleKernelFailure(channel);
 
         // Emit success event
         this.emit('transcriptImported', {
@@ -1173,6 +1174,20 @@ export class TranscriptMemoryService extends EventEmitter {
     }
   }
   
+  /**
+   * A completed import into the channel's collection proves the channel works (issue #26): a stored
+   * kernel warm-up failure is cleared, guarded on it still being failed. Never fails the import.
+   */
+  private async clearStaleKernelFailure(channel: Channel): Promise<void> {
+    if (channel.kernelStatus !== 'failed') return;
+    try {
+      await Channel.update({ kernelStatus: 'created', kernelError: null }, { where: { id: channel.id, kernelStatus: 'failed' } });
+      logger.info(`Import completed on channel ${channel.id}: cleared its stale kernel failure`);
+    } catch (error: unknown) {
+      logger.warn(`Could not clear the kernel failure on channel ${channel.id}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
   /**
    * Update widget's Qdrant collection status after successful import.
    * Best-effort: logs errors but does not throw (import already succeeded).

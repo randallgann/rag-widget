@@ -71,6 +71,7 @@ jest.mock('../../../../src/db/models/Channel', () => ({
     findByPk: jest.fn(),
     findOne: jest.fn(),
     findAll: jest.fn(),
+    update: jest.fn(),
   },
 }));
 
@@ -711,6 +712,41 @@ describe('TranscriptMemoryService - every emit carries its owner (issue #6)', ()
       expect(update.ownerUserId).toBe('user-A');
     }
     expect(Channel.findByPk).toHaveBeenCalledWith('channel-1', { attributes: ['userId'] });
+  });
+
+  describe('issue #26: a completed import clears a stale kernel failure on its channel', () => {
+    const failedChannel = { id: 'channel-1', userId: 'user-A', name: 'Ch', kernelStatus: 'failed' };
+
+    it('kernelStatus failed: one guarded update to created / null', async () => {
+      (Channel.findByPk as MockFn).mockImplementation(() => Promise.resolve(failedChannel));
+      (Channel.update as MockFn).mockImplementation(() => Promise.resolve([1]));
+      await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+      expect(Channel.update).toHaveBeenCalledTimes(1);
+      expect(Channel.update).toHaveBeenCalledWith({ kernelStatus: 'created', kernelError: null }, { where: { id: 'channel-1', kernelStatus: 'failed' } });
+      expect(ofType('transcriptImported')).toHaveLength(1);
+    });
+
+    it.each(['created', 'pending', undefined])('kernelStatus %p: no update', async (kernelStatus) => {
+      (Channel.findByPk as MockFn).mockImplementation(() => Promise.resolve({ ...failedChannel, kernelStatus }));
+      await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+      expect(Channel.update).not.toHaveBeenCalled();
+      expect(ofType('transcriptImported')).toHaveLength(1);
+    });
+
+    it('a failed import does not clear it', async () => {
+      (Channel.findByPk as MockFn).mockImplementation(() => Promise.resolve(failedChannel));
+      importSpy.mockImplementation(() => Promise.reject(new Error('copilot down')));
+      await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+      expect(Channel.update).not.toHaveBeenCalled();
+    });
+
+    it('an update error does not fail the import', async () => {
+      (Channel.findByPk as MockFn).mockImplementation(() => Promise.resolve(failedChannel));
+      (Channel.update as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+      await service.importTranscriptForVideo(asVideo(video), asTranscript(transcript), { messageId: 'msg-1' });
+      expect(ofType('transcriptImported')).toHaveLength(1);
+      expect(ofType('transcriptImportError')).toHaveLength(0);
+    });
   });
 
   it('transcriptImportError (import path) carries channel.userId once loaded, else null', async () => {

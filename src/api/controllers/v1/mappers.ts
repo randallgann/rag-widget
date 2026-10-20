@@ -15,8 +15,13 @@ export type V1SourceStatus = 'queued' | 'ingesting' | 'indexing' | 'ready' | 'er
 export const SOURCE_TYPES = ['video', 'document', 'website'] as const;
 export const SOURCE_STATUSES: V1SourceStatus[] = ['queued', 'ingesting', 'indexing', 'ready', 'error'];
 
+/**
+ * Channel status from the Qdrant collection first (issue #26). chat-copilot builds the kernel on
+ * demand in every chat call, so a failed kernel warm-up says nothing about queries once the
+ * collection exists; it reports error only for a channel that has no collection yet.
+ */
 export function mapChannelStatus(channel: Channel): V1ChannelStatus {
-  if (channel.kernelStatus === 'failed' || channel.qdrantCollectionStatus === 'failed') {
+  if (channel.qdrantCollectionStatus === 'failed') {
     return 'error';
   }
   if (channel.qdrantCollectionStatus === 'created') {
@@ -24,6 +29,9 @@ export function mapChannelStatus(channel: Channel): V1ChannelStatus {
   }
   if (channel.qdrantCollectionStatus === 'creating' || channel.kernelStatus === 'creating') {
     return 'indexing';
+  }
+  if (channel.kernelStatus === 'failed') {
+    return 'error';
   }
   return 'pending';
 }
