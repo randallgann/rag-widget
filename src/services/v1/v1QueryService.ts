@@ -98,6 +98,17 @@ function withoutLeadingBom(text: string | undefined): string | undefined {
 /** Import source types whose passages are timed segments of a video; the others (upload, url) are not (R7). */
 const VIDEO_SOURCE_TYPES = new Set(['youtube', 'video_transcript']);
 
+/**
+ * Citation filter (issue #28). A passage is cited only when its header-stripped snippet has at least
+ * CITATION_MIN_SNIPPET_CHARS characters and CITATION_MIN_SNIPPET_WORDS words, it is its source's best such
+ * passage, its score is at least CITATION_RELATIVE_FLOOR of the top score, and it is among the first
+ * CITATION_MAX by score.
+ */
+export const CITATION_MIN_SNIPPET_CHARS = 40;
+export const CITATION_MIN_SNIPPET_WORDS = 5;
+export const CITATION_RELATIVE_FLOOR = 0.8;
+export const CITATION_MAX = 5;
+
 /** The watch URL with t=<whole seconds> when the start is known (R3); unchanged if it does not parse. */
 function withStart(url: string, start: number | undefined): string {
   if (start === undefined) {
@@ -304,7 +315,11 @@ class V1QueryService {
    * the transcript cache (start_seconds, R6). Only an http(s) URL is emitted (an upload's
    * content:// never is, R4); it gets t=<whole seconds> when the start is known (R3). A passage
    * whose header Type is not a video source (an upload, a url) carries no start, end or t= (R7).
-   * Citations are deduped by source_id keeping the highest score. Never fails the answer.
+   * Filter (issue #28), before any lookup: passages with a short or empty snippet are dropped,
+   * each source keeps its best-scored remaining passage, passages below CITATION_RELATIVE_FLOOR of
+   * the top score are dropped (skipped when no score is positive), and the rest are ordered by
+   * score and capped at CITATION_MAX. When every passage is short, the top-scoring one is cited
+   * alone. Never fails the answer.
    */
   private async mapCitations(sources: RetrievedSource[] | undefined, channel: Channel): Promise<V1Citation[]> {
     if (!sources || !Array.isArray(sources) || sources.length === 0) {
@@ -325,7 +340,7 @@ class V1QueryService {
       sourceId: string; fromVideoDoc: boolean; segment?: number; title?: string; snippet?: string; score?: number;
       url?: string; start?: number; end?: number; sourceType?: string; fallbackTitle?: string; timed: boolean;
     };
-    const bySource = new Map<string, Parsed>();
+    const passages: Parsed[] = [];
     for (const source of sources) {
       if (!source || typeof source.documentId !== 'string') continue;
       const candidates = [
@@ -352,12 +367,39 @@ class V1QueryService {
         sourceType: header?.sourceType,
         timed,
       };
-      const existing = bySource.get(parsed.sourceId);
-      if (!existing || (parsed.score ?? -Infinity) > (existing.score ?? -Infinity)) {
-        bySource.set(parsed.sourceId, parsed);
-      }
+      passages.push(parsed);
     }
-    const parsedList = [...bySource.values()];
+
+    const scoreOf = (p: Parsed) => p.score ?? -Infinity;
+    const substantive = passages.filter(p => {
+      const text = p.snippet?.trim() ?? '';
+      return text.length >= CITATION_MIN_SNIPPET_CHARS && text.split(/\s+/).length >= CITATION_MIN_SNIPPET_WORDS;
+    });
+    let parsedList: Parsed[];
+    let belowFloor = 0;
+    let overCap = 0;
+    if (substantive.length === 0) {
+      // Every passage is a fragment: cite the top-scoring one alone, so the answer still points at something.
+      const top = passages.reduce<Parsed | undefined>((best, p) => (!best || scoreOf(p) > scoreOf(best) ? p : best), undefined);
+      parsedList = top ? [top] : [];
+    } else {
+      const bySource = new Map<string, Parsed>();
+      for (const p of substantive) {
+        const existing = bySource.get(p.sourceId);
+        if (!existing || scoreOf(p) > scoreOf(existing)) {
+          bySource.set(p.sourceId, p);
+        }
+      }
+      const deduped = [...bySource.values()];
+      const top = Math.max(0, ...deduped.map(p => (finite(p.score) ? p.score : 0)));
+      const aboveFloor = top > 0 ? deduped.filter(p => finite(p.score) && p.score >= top * CITATION_RELATIVE_FLOOR) : deduped;
+      belowFloor = deduped.length - aboveFloor.length;
+      const ordered = [...aboveFloor].sort((a, b) => (scoreOf(a) === scoreOf(b) ? 0 : scoreOf(b) > scoreOf(a) ? 1 : -1));
+      parsedList = ordered.slice(0, CITATION_MAX);
+      overCap = ordered.length - parsedList.length;
+    }
+    logger.debug(`v1 citations: ${passages.length} retrieved, ${parsedList.length} kept (${passages.length - substantive.length} short, `
+      + `${belowFloor} below floor, ${overCap} over cap)`);
 
     const videoIds = parsedList.filter(p => p.fromVideoDoc).map(p => p.sourceId);
     const uuids = videoIds.filter(id => UUID.test(id));
