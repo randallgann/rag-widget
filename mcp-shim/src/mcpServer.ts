@@ -16,7 +16,7 @@ import { V1Client, V1Credential } from './v1Client';
 import { toToolResult, transportErrorResult, errorResult, ToolResult, AuthState } from './result';
 
 export const SERVER_NAME = 'llmexpert-mcp-shim';
-export const SERVER_VERSION = '0.2.0';
+export const SERVER_VERSION = '0.2.1';
 
 export interface BuildServerOptions {
   v1Client: V1Client;
