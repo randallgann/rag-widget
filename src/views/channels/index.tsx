@@ -33,11 +33,13 @@ interface VideoStatsProps {
 
 const VideoStats: React.FC<VideoStatsProps> = ({ total, processed, processing, pending, failed }) => {
   return (
-    <div className="flex flex-wrap gap-2">
+    <div className="flex max-w-64 flex-wrap gap-2 whitespace-normal">
       <Badge color="zinc">Total: {total}</Badge>
       {processed > 0 && <Badge color="green">Processed: {processed}</Badge>}
       {processing > 0 && <Badge color="blue">Processing: {processing}</Badge>}
-      {pending > 0 && <Badge color="yellow">Pending: {pending}</Badge>}
+      {/* Same label as video-processing-status.tsx's badge for a stored 'pending' (Issue #30/#33 R4). The count also
+          includes a transient 'waiting_cache' video, which its own badge shows as "Queued". */}
+      {pending > 0 && <Badge color="zinc">Not processed: {pending}</Badge>}
       {failed > 0 && <Badge color="red">Failed: {failed}</Badge>}
     </div>
   );
@@ -339,7 +341,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                           className="h-10 w-10 rounded-full"
                         />
                       )}
-                      <div>
+                      <div className="min-w-0 max-w-xs whitespace-normal">
                         <Text className="font-medium">{channel.name}</Text>
                         <Text className="text-sm">{channel.description?.substring(0, 50)}...</Text>
                       </div>

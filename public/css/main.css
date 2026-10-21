@@ -56,9 +56,12 @@
   /* Depth (D2-D4). Kept as properties so they are cheap to tune. */
   --backdrop-glow: oklch(0.55 0.18 250 / 0.3); /* owner checkpoint (§3): about double */
   --backdrop-dot: oklch(1 0 0 / 0.035);
-  --surface-sheen: linear-gradient(to bottom, transparent, oklch(0 0 0 / 0.08));
-  --surface-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
-  --surface-shadow: 0 1px 2px oklch(0 0 0 / 0.4), 0 12px 32px -16px oklch(0 0 0 / 0.7);
+  /* Owner round 2 (§5): cards pop more (lighter fill, brighter lit edge, deeper shadow). */
+  --surface-fill: oklch(0.185 0.02 255);
+  --surface-edge: oklch(0.4 0.026 255);
+  --surface-sheen: linear-gradient(to bottom, oklch(1 0 0 / 0.025), oklch(0 0 0 / 0.08));
+  --surface-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.1);
+  --surface-shadow: 0 1px 2px oklch(0 0 0 / 0.5), 0 2px 6px -1px oklch(0 0 0 / 0.35), 0 18px 40px -16px oklch(0 0 0 / 0.85);
   --sidebar-sheen: linear-gradient(to bottom, oklch(1 0 0 / 0.025), transparent 45%);
   --sidebar-edge: inset -1px 0 0 0 oklch(1 0 0 / 0.03);
 }
@@ -189,15 +192,17 @@
 /* D3: a layered surface (lit top edge, soft shadow, subtle vertical sheen). Its background
    colour is a separate declaration so a bg-* utility (e.g. a translucent panel) can override it. */
 @utility surface {
-  background-color: var(--card);
+  background-color: var(--surface-fill);
   background-image: var(--surface-sheen);
   border: 1px solid var(--border);
+  border-top-color: var(--surface-edge);
   box-shadow: var(--surface-highlight), var(--surface-shadow);
 }
 @utility surface-raised {
   background-color: var(--popover);
   background-image: var(--surface-sheen);
   border: 1px solid var(--border);
+  border-top-color: var(--surface-edge);
   box-shadow: var(--surface-highlight), var(--surface-shadow);
 }
 

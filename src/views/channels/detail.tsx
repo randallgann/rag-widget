@@ -1186,7 +1186,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
                 Subscribers: {formatViewCount(Number(channel.config.subscriberCount))}
               </Badge>
             )}
-            <Badge color="green">
+            <Badge color="zinc">
               Videos: {videoStats.total}
             </Badge>
           </div>
