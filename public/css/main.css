@@ -31,10 +31,11 @@
   --destructive-foreground: oklch(0.577 0.245 27.325);
   --border: oklch(0.3 0.022 255);
   --input: oklch(0.2 0.016 255);
-  /* Form-control borders meet WCAG 1.4.11 (3:1 against --input); card and divider
-     hairlines (--border) stay decorative (Issue #33 R1). */
-  --input-border: oklch(0.52 0.02 255);
-  --input-border-hover: oklch(0.6 0.02 255);
+  /* Form-control borders meet WCAG 1.4.11 (3:1) against the controls' real fill: white/5 over a
+     card, popover or the backdrop glow (+ a dot), worst case 3.05. Card and divider hairlines
+     (--border) stay decorative (Issue #33 R1, R7). */
+  --input-border: oklch(0.6 0.02 255);
+  --input-border-hover: oklch(0.68 0.02 255);
   --ring: oklch(0.55 0.18 250);
   --chart-1: oklch(0.65 0.18 250);
   --chart-2: oklch(0.55 0.16 250);
