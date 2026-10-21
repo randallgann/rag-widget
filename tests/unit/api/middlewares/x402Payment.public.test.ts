@@ -53,7 +53,7 @@ afterAll(() => { globalThis.fetch = realFetch; });
 
 const PUBLIC = { id: 'col-pub', userId: 'house', kind: 'collection', visibility: 'public' };
 const PRIVATE = { id: 'col-priv', userId: 'house', kind: 'collection', visibility: 'private' };
-const ANSWER = { answer: 'a', citations: [], session_id: 'sess-1', usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0, fee_usd: '0', free: true } };
+const ANSWER = { answer: 'a', citations: [], session_id: 'sess-1', usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0, fee_usd: '0.00', free: true } };
 
 interface Out { status: number; body?: unknown; headers: Record<string, string>; next: boolean; nextError?: unknown }
 

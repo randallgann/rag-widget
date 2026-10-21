@@ -270,8 +270,8 @@ class V1QueryService {
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           cost_usd: feeCharged / MICROS_PER_USD,
-          // D7: "0" on a free answer, plus free: true.
-          fee_usd: free ? '0' : microsToUsdString(feeCharged),
+          // D7 (R1): "0.00" on a free answer as on an uncharged one; usage.free alone marks free.
+          fee_usd: microsToUsdString(feeCharged),
           ...(free && { free: true as const })
         }
       };

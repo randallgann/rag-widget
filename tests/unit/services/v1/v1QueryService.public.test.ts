@@ -101,14 +101,14 @@ beforeEach(() => {
 });
 
 describe('keyed caller on a public collection', () => {
-  it('a free unit: nothing is debited, fee_usd "0", free: true, one free event with the key fields', async () => {
+  it('a free unit: nothing is debited, fee_usd "0.00", free: true, one free event with the key fields', async () => {
     mockConsumeFree.mockResolvedValue({ callerKey: 'v1:free:u:user-caller:20261021', globalKey: 'v1:free:all:20261021' });
     const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat', caller: { kind: 'key', ip: '203.0.113.7' } });
 
     expect(mockConsumeFree).toHaveBeenCalledWith({ kind: 'user', userId: 'user-caller' });
     expect(mockDebitUsd).not.toHaveBeenCalled();
     expect(mockRecordSpend).not.toHaveBeenCalled();
-    expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0, fee_usd: '0', free: true });
+    expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0, fee_usd: '0.00', free: true });
     expect(mockRecordEvent).toHaveBeenCalledTimes(1);
     expect(mockRecordEvent).toHaveBeenCalledWith({
       collectionId: 'col-pub', callerKind: 'key', userId: 'user-caller', apiKeyId: 'key-caller', payerAddress: null,
@@ -180,7 +180,7 @@ describe('x402 callers on a public collection', () => {
     });
     expect(mockConsumeFree).not.toHaveBeenCalled();
     expect(mockDebitUsd).not.toHaveBeenCalled();
-    expect(result.usage).toMatchObject({ fee_usd: '0', free: true, cost_usd: 0 });
+    expect(result.usage).toMatchObject({ fee_usd: '0.00', free: true, cost_usd: 0 });
     expect(mockRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ callerKind: 'anon', userId: null, apiKeyId: null, outcome: 'free', ip: '198.51.100.9' }));
     expect(mockRefundFree).not.toHaveBeenCalled();
   });
