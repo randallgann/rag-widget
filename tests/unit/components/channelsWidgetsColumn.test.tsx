@@ -35,7 +35,7 @@ jest.mock('@heroicons/react/16/solid', () => ({
   __esModule: true,
   PlusIcon: () => <span />,
   VideoCameraIcon: () => <span />,
-  DocumentTextIcon: () => <span />,
+  Cog6ToothIcon: () => <span />,
   TrashIcon: () => <span />,
   ArrowPathIcon: () => <span />,
 }));

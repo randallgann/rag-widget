@@ -11,7 +11,7 @@ import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '@
 import {
   PlusIcon,
   VideoCameraIcon,
-  DocumentTextIcon,
+  Cog6ToothIcon,
   TrashIcon,
   ArrowPathIcon
 } from '@heroicons/react/16/solid';
@@ -378,8 +378,8 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
                     <div className="flex space-x-2">
                       <Link to={`/channels/${channel.id}`}>
                         <Button>
-                          <DocumentTextIcon className="w-4 h-4 mr-1" />
-                          Details
+                          <Cog6ToothIcon className="w-4 h-4 mr-1" />
+                          Manage
                         </Button>
                       </Link>
                       <Button

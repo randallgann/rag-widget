@@ -102,18 +102,26 @@ export const VideoProcessingStatus: React.FC<VideoProcessingStatusProps> = ({
     processingError,
     estimatedTimeRemaining 
   } = videoStatus;
-  
+
+  // 'pending' is stored for two states (Issue #30 R1). Selected and waiting on a shared transcript
+  // another job is producing ('waiting_cache', WAITING_CACHE_STAGE in transcriptCacheService.ts,
+  // a server module, so not imported here) reads "Queued"; any other pending was never selected
+  // for processing and reads "Not processed". The stored value stays 'pending'.
+  const isQueued = processingStatus === 'pending' && processingStage === 'waiting_cache';
+  const label = processingStatus === 'pending' ? (isQueued ? 'Queued' : 'Not processed') : processingStatus;
+
   return (
     <div className={`flex flex-col ${className}`}>
       <Badge 
         color={
           processingStatus === 'completed' ? 'green' : 
           processingStatus === 'processing' ? 'blue' : 
-          processingStatus === 'failed' ? 'red' : 'yellow'
+          processingStatus === 'failed' ? 'red' :
+          isQueued ? 'yellow' : 'zinc'
         }
         className={isFinalState ? 'transition-all animate-pulse duration-500' : ''}
       >
-        {processingStatus}
+        {label}
         {/* Always show the indicators for completed/failed statuses, but only animate when finalState is true */}
         {(processingStatus === 'completed' ? ' ✓' : processingStatus === 'failed' ? ' ✗' : '')}
       </Badge>
