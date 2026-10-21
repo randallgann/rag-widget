@@ -10,24 +10,31 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
-  --background: oklch(0.08 0 0);
-  --foreground: oklch(0.95 0 0);
-  --card: oklch(0.11 0 0);
-  --card-foreground: oklch(0.95 0 0);
-  --popover: oklch(0.11 0 0);
-  --popover-foreground: oklch(0.95 0 0);
+  /* Issue #33 D1: a tinted surface ladder (hue 255, low chroma) instead of chroma-0 neutrals:
+     background -> sidebar -> card -> popover -> secondary/input -> muted -> border.
+     These are the first knobs to tune by eye; token names are unchanged. */
+  --background: oklch(0.12 0.014 255);
+  --foreground: oklch(0.95 0.006 255);
+  --card: oklch(0.165 0.018 255);
+  --card-foreground: oklch(0.95 0.006 255);
+  --popover: oklch(0.19 0.018 255);
+  --popover-foreground: oklch(0.95 0.006 255);
   --primary: oklch(0.55 0.18 250);
   --primary-foreground: oklch(0.98 0 0);
-  --secondary: oklch(0.14 0 0);
-  --secondary-foreground: oklch(0.85 0 0);
-  --muted: oklch(0.18 0 0);
-  --muted-foreground: oklch(0.6 0 0);
+  --secondary: oklch(0.2 0.016 255);
+  --secondary-foreground: oklch(0.86 0.01 255);
+  --muted: oklch(0.23 0.016 255);
+  --muted-foreground: oklch(0.7 0.018 255);
   --accent: oklch(0.55 0.18 250);
   --accent-foreground: oklch(0.98 0 0);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.577 0.245 27.325);
-  --border: oklch(0.2 0 0);
-  --input: oklch(0.14 0 0);
+  --border: oklch(0.3 0.022 255);
+  --input: oklch(0.2 0.016 255);
+  /* Form-control borders meet WCAG 1.4.11 (3:1 against --input); card and divider
+     hairlines (--border) stay decorative (Issue #33 R1). */
+  --input-border: oklch(0.52 0.02 255);
+  --input-border-hover: oklch(0.6 0.02 255);
   --ring: oklch(0.55 0.18 250);
   --chart-1: oklch(0.65 0.18 250);
   --chart-2: oklch(0.55 0.16 250);
@@ -35,14 +42,25 @@
   --chart-4: oklch(0.35 0.1 250);
   --chart-5: oklch(0.25 0.06 250);
   --radius: 0.5rem;
-  --sidebar: oklch(0.1 0 0);
-  --sidebar-foreground: oklch(0.95 0 0);
+  --sidebar: oklch(0.145 0.016 255);
+  --sidebar-foreground: oklch(0.95 0.006 255);
   --sidebar-primary: oklch(0.55 0.18 250);
   --sidebar-primary-foreground: oklch(0.98 0 0);
-  --sidebar-accent: oklch(0.14 0 0);
-  --sidebar-accent-foreground: oklch(0.95 0 0);
-  --sidebar-border: oklch(0.2 0 0);
+  --sidebar-accent: oklch(0.23 0.016 255);
+  --sidebar-accent-foreground: oklch(0.95 0.006 255);
+  /* D5: the current nav item, a faint blue over the accent surface. */
+  --sidebar-accent-active: color-mix(in oklch, var(--sidebar-accent) 88%, var(--primary));
+  --sidebar-border: oklch(0.3 0.022 255);
   --sidebar-ring: oklch(0.55 0.18 250);
+
+  /* Depth (D2-D4). Kept as properties so they are cheap to tune. */
+  --backdrop-glow: oklch(0.55 0.18 250 / 0.15);
+  --backdrop-dot: oklch(1 0 0 / 0.035);
+  --surface-sheen: linear-gradient(to bottom, transparent, oklch(0 0 0 / 0.08));
+  --surface-highlight: inset 0 1px 0 0 oklch(1 0 0 / 0.06);
+  --surface-shadow: 0 1px 2px oklch(0 0 0 / 0.4), 0 12px 32px -16px oklch(0 0 0 / 0.7);
+  --sidebar-sheen: linear-gradient(to bottom, oklch(1 0 0 / 0.025), transparent 45%);
+  --sidebar-edge: inset -1px 0 0 0 oklch(1 0 0 / 0.03);
 }
 
 @theme inline {
@@ -68,6 +86,8 @@
   --color-destructive-foreground: var(--destructive-foreground);
   --color-border: var(--border);
   --color-input: var(--input);
+  --color-input-border: var(--input-border);
+  --color-input-border-hover: var(--input-border-hover);
   --color-ring: var(--ring);
   --color-chart-1: var(--chart-1);
   --color-chart-2: var(--chart-2);
@@ -80,6 +100,7 @@
   --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-accent-active: var(--sidebar-accent-active);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-ring: var(--sidebar-ring);
 }
@@ -87,24 +108,24 @@
 /* ------------------------------------------------------------
    Catalyst retint. Catalyst's dark: variants are written in
    zinc-* and blue-*; re-pointing those scales at the site's
-   neutrals (chroma 0) and blue moves every component and view
-   onto the brand in one place. Anchor steps match the site:
-   950 = background, 900 = card, 800 = muted, 400 = muted text,
-   100 = foreground. The steps between are interpolated and are
-   the first thing to tune by eye.
+   tinted neutrals (Issue #33 D1, hue 255) and blue moves every
+   component and view onto the brand in one place. Anchor steps
+   follow the token ladder: 950 = background, 900 = card,
+   800 = muted, 700 = border, 400 = muted text, 100 = foreground.
+   500 is 0.6 because views use it as text (AA on card).
    ------------------------------------------------------------ */
 @theme {
-  --color-zinc-50: oklch(0.985 0 0);
-  --color-zinc-100: oklch(0.95 0 0);
-  --color-zinc-200: oklch(0.85 0 0);
-  --color-zinc-300: oklch(0.75 0 0);
-  --color-zinc-400: oklch(0.6 0 0);
-  --color-zinc-500: oklch(0.5 0 0);
-  --color-zinc-600: oklch(0.3 0 0);
-  --color-zinc-700: oklch(0.22 0 0);
-  --color-zinc-800: oklch(0.18 0 0);
-  --color-zinc-900: oklch(0.11 0 0);
-  --color-zinc-950: oklch(0.08 0 0);
+  --color-zinc-50: oklch(0.985 0.004 255);
+  --color-zinc-100: oklch(0.95 0.004 255);
+  --color-zinc-200: oklch(0.88 0.004 255);
+  --color-zinc-300: oklch(0.8 0.008 255);
+  --color-zinc-400: oklch(0.7 0.018 255);
+  --color-zinc-500: oklch(0.6 0.008 255);
+  --color-zinc-600: oklch(0.4 0.016 255);
+  --color-zinc-700: oklch(0.3 0.022 255);
+  --color-zinc-800: oklch(0.23 0.016 255);
+  --color-zinc-900: oklch(0.165 0.018 255);
+  --color-zinc-950: oklch(0.12 0.014 255);
 
   /* Views also use Tailwind's (blue-tinted) gray scale in their dark:
      variants; it follows the same neutral steps as zinc. */
@@ -143,6 +164,48 @@
     oklch(0.45 0.14 250 / 0.1) 40%,
     transparent 70%
   );
+}
+
+/* Issue #33 D2: the app backdrop, a fixed layer under the authenticated shell. A top-weighted
+   blue radial (<= 0.15 alpha at its peak, so body text over it keeps AA) and a faint dot
+   texture that fades out downward. Pure CSS, no image, no animation, nothing repaints on scroll. */
+.app-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: -10;
+  pointer-events: none;
+  background: radial-gradient(ellipse 80% 60% at 60% 0%, var(--backdrop-glow) 0%, transparent 70%);
+}
+.app-backdrop::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--backdrop-dot) 1px, transparent 1px);
+  background-size: 24px 24px;
+  mask-image: linear-gradient(to bottom, black, transparent 60%);
+}
+
+/* D3: a layered surface (lit top edge, soft shadow, subtle vertical sheen). Its background
+   colour is a separate declaration so a bg-* utility (e.g. a translucent panel) can override it. */
+@utility surface {
+  background-color: var(--card);
+  background-image: var(--surface-sheen);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-highlight), var(--surface-shadow);
+}
+@utility surface-raised {
+  background-color: var(--popover);
+  background-image: var(--surface-sheen);
+  border: 1px solid var(--border);
+  box-shadow: var(--surface-highlight), var(--surface-shadow);
+}
+
+/* D4: the sidebar as its own plane (a light sheen at the top and a right edge). */
+@utility sidebar-plane {
+  background-color: var(--sidebar);
+  background-image: var(--sidebar-sheen);
+  box-shadow: var(--sidebar-edge);
+  border-right: 1px solid var(--sidebar-border);
 }
 
 /* Ensure full-height scrollable document on all devices */

@@ -31,7 +31,7 @@ function MobileSidebar({ open, close, children }: React.PropsWithChildren<{ open
         transition
         className="fixed inset-y-0 w-full max-w-80 p-2 transition duration-300 ease-in-out data-closed:-translate-x-full"
       >
-        <div className="flex h-full flex-col rounded-lg bg-white ring-1 shadow-xs ring-zinc-950/5 dark:bg-zinc-900 dark:ring-white/10">
+        <div className="flex h-full flex-col rounded-lg bg-white dark:sidebar-plane dark:border dark:border-sidebar-border">
           <div className="-mb-3 px-4 pt-3">
             <Headless.CloseButton as={NavbarItem} aria-label="Close navigation">
               <CloseMenuIcon />
@@ -58,9 +58,12 @@ export function SidebarLayout({
   const [showSidebar, setShowSidebar] = useState(false)
 
   return (
-    <div className="relative isolate flex min-h-svh w-full max-lg:overflow-y-auto bg-white max-lg:flex-col lg:bg-zinc-100 dark:bg-zinc-900 dark:lg:bg-zinc-950">
+    <div className="relative isolate flex min-h-svh w-full max-lg:overflow-y-auto bg-white max-lg:flex-col lg:bg-zinc-100 dark:bg-background">
+      {/* Backdrop: fixed glow and texture under everything (Issue #33 D2) */}
+      <div aria-hidden="true" className="app-backdrop" />
+
       {/* Sidebar on desktop */}
-      <div className="fixed inset-y-0 left-0 w-64 max-lg:hidden dark:bg-sidebar">{sidebar}</div>
+      <div className="fixed inset-y-0 left-0 w-64 max-lg:hidden dark:sidebar-plane">{sidebar}</div>
 
       {/* Sidebar on mobile */}
       <MobileSidebar open={showSidebar} close={() => setShowSidebar(false)}>
@@ -79,7 +82,8 @@ export function SidebarLayout({
 
       {/* Content */}
       <main className="flex flex-1 flex-col pb-2 lg:min-w-0 lg:pt-2 lg:pr-2 lg:pl-64 lg:overflow-y-auto">
-        <div className="grow p-6 lg:rounded-lg lg:bg-white lg:p-10 lg:ring-1 lg:shadow-xs lg:ring-zinc-950/5 dark:lg:bg-card dark:lg:shadow-none dark:lg:ring-border">
+        {/* Desktop panel: a layered surface, translucent so the backdrop glow reads through (D2/D3) */}
+        <div className="grow p-6 lg:rounded-lg lg:bg-white lg:p-10 dark:lg:surface dark:lg:bg-card/70">
           <div className={`mx-auto ${fullWidth ? 'max-w-none' : 'max-w-6xl'}`}>{children}</div>
         </div>
       </main>

@@ -55,7 +55,7 @@ export function Listbox<T>({
             // Typography
             'text-left text-base/6 text-zinc-950 placeholder:text-zinc-500 sm:text-sm/6 dark:text-white forced-colors:text-[CanvasText]',
             // Border
-            'border border-zinc-950/10 group-data-active:border-zinc-950/20 group-data-hover:border-zinc-950/20 dark:border-white/10 dark:group-data-active:border-white/20 dark:group-data-hover:border-white/20',
+            'border border-zinc-950/10 group-data-active:border-zinc-950/20 group-data-hover:border-zinc-950/20 dark:border-input-border dark:group-data-active:border-input-border-hover dark:group-data-hover:border-input-border-hover',
             // Background color
             'bg-transparent dark:bg-white/5',
             // Invalid state

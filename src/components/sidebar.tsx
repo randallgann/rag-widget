@@ -102,7 +102,7 @@ export const SidebarItem = forwardRef(function SidebarItem(
     'dark:text-sidebar-foreground dark:*:data-[slot=icon]:fill-muted-foreground',
     'dark:data-hover:bg-sidebar-accent dark:data-hover:*:data-[slot=icon]:fill-foreground',
     'dark:data-active:bg-sidebar-accent dark:data-active:*:data-[slot=icon]:fill-foreground',
-    'dark:data-current:bg-sidebar-accent dark:data-current:*:data-[slot=icon]:fill-primary'
+    'dark:data-current:bg-sidebar-accent-active dark:data-current:*:data-[slot=icon]:fill-primary'
   )
 
   return (
