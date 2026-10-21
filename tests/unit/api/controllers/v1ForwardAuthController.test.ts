@@ -23,6 +23,13 @@ jest.mock('../../../../src/services/programmaticApiKey/rateLimit', () => ({
   consumeRateLimit: (...args: unknown[]) => mockConsumeRateLimit(...args),
   rateLimitExceededDetail: () => 'over rate',
 }));
+// TC1: the public-collection free-allowance peek (its own suite covers it; here only the decision).
+const mockFreeAvailable = jest.fn((..._a: unknown[]) => Promise.resolve(false));
+jest.mock('../../../../src/services/v1/publicAllowance', () => ({
+  __esModule: true,
+  COLLECTION_QUERY_PATH: /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/,
+  freePublicQueryAvailable: (...args: unknown[]) => mockFreeAvailable(...args),
+}));
 jest.mock('../../../../src/api/middlewares/v1GatewayTrust', () => ({
   __esModule: true,
   verifyGatewaySecret: () => true,
@@ -123,5 +130,50 @@ describe('authenticateGatewayRequest pre-gate on the new routes', () => {
     const { next, res } = await run('POST', '/v1/collections/col-1/query/');
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
     expect(res.status).not.toHaveBeenCalled();
+  });
+});
+
+describe('TC1: a public collection with free allowance left skips the wallet check at the edge', () => {
+  const principal = {
+    keyId: 'k', publicKeyId: 'p', ownerUserId: 'u', scopes: ['write', 'read', 'query'], allChannels: true,
+    allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  };
+  const run = async (method: string, uri: string) => {
+    const headers: Record<string, string> = { 'X-API-Key': 'llm_live_x_y', 'X-Forwarded-Method': method, 'X-Forwarded-Uri': uri };
+    const req = { header: (name: string) => headers[name] } as unknown as Request;
+    const res = { setHeader: jest.fn(), set: jest.fn(), status: jest.fn(), end: jest.fn() };
+    res.status.mockReturnValue(res);
+    const next = jest.fn();
+    await authenticateGatewayRequest(req, res as unknown as Response, next);
+    return { res, next };
+  };
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockVerifyKey.mockImplementation(() => Promise.resolve({ principal }));
+    mockConsumeRateLimit.mockImplementation(() => Promise.resolve({ allowed: true, remaining: 59 }));
+    mockCheckQueryBudget.mockImplementation(() => Promise.resolve({ allowed: false, reason: 'wallet_exhausted', detail: 'empty' }));
+  });
+
+  it('an empty wallet passes (204) when the target is public and allowance remains', async () => {
+    mockFreeAvailable.mockImplementation(() => Promise.resolve(true));
+    const { res, next } = await run('POST', '/v1/collections/col-pub/query');
+    expect(mockFreeAvailable).toHaveBeenCalledWith('col-pub', 'u');
+    expect(mockCheckQueryBudget).not.toHaveBeenCalled();
+    expect(res.status).toHaveBeenCalledWith(204);
+    expect(next).not.toHaveBeenCalled();
+  });
+
+  it('a private target or an exhausted allowance: today\'s 402', async () => {
+    mockFreeAvailable.mockImplementation(() => Promise.resolve(false));
+    const { next } = await run('POST', '/v1/collections/col-priv/query');
+    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal);
+    expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
+  });
+
+  it('only the collection query route peeks', async () => {
+    await run('POST', '/v1/collections/col-pub/sources');
+    await run('POST', '/v1/query');
+    expect(mockFreeAvailable).not.toHaveBeenCalled();
+    expect(mockCheckQueryBudget).toHaveBeenCalledTimes(2);
   });
 });

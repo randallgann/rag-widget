@@ -60,6 +60,34 @@ export async function authorizeCollectionAccess(
 }
 
 /**
+ * The collection-query gate (TC1 D2), used ONLY by POST /v1/collections/{id}/query (the keyed
+ * controller and the x402 halves). The `query` scope is still required, so a ct_ token (read
+ * only) stays refused. A PUBLIC collection then skips the owner and allowlist checks: the
+ * allowlist scopes the caller's own channels, and a public collection is not one of them.
+ * Anything else (private, missing, malformed, kind 'channel') is exactly
+ * authorizeCollectionAccess. authorizeChannelAccess is unchanged, so /v1/query and every read
+ * stay owner-only.
+ */
+export async function authorizeCollectionQuery(
+  principal: ProgrammaticPrincipal,
+  collectionId: string
+): Promise<Channel> {
+  if (!principal.scopes.includes('query')) {
+    throw problems.forbidden(`This key does not have the 'query' scope.`);
+  }
+  let channel: Channel | null = null;
+  try {
+    channel = await Channel.findOne({ where: { id: collectionId } });
+  } catch (_error) {
+    channel = null; // a malformed uuid: authorizeCollectionAccess answers 404 below
+  }
+  if (channel && channel.kind === 'collection' && channel.visibility === 'public') {
+    return channel;
+  }
+  return authorizeCollectionAccess(principal, collectionId, 'query');
+}
+
+/**
  * Scope-only check for endpoints without a channel in the path
  * (e.g. GET /v1/channels, GET /v1/usage).
  */

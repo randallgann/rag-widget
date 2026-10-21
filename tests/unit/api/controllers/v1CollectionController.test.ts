@@ -424,6 +424,47 @@ describe('queryCollection', () => {
   });
 });
 
+describe('queryCollection on a PUBLIC collection (TC1)', () => {
+  const outsider = (o: Partial<ProgrammaticPrincipal> = {}) => principal({ ownerUserId: 'user-9', keyId: 'key-9', allChannels: false, allowedChannelIds: ['chan-9'], ...o });
+  beforeEach(() => {
+    channels.set('col-pub', makeChannel({ id: 'col-pub', userId: 'house', visibility: 'public' }));
+    channels.set('col-house', makeChannel({ id: 'col-house', userId: 'house', visibility: 'private' }));
+    mockQuery.mockImplementation(() => Promise.resolve({ answer: 'a' }));
+  });
+
+  it("a non-owner whose allowlist does not name it may query it; the caller is the key and its IP", async () => {
+    const out = await call(queryCollection, { params: { collectionId: 'col-pub' }, body: { query: 'q' }, principal: outsider() });
+    expect(out.error).toBeUndefined();
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
+      billing: 'flat', channel: expect.objectContaining({ id: 'col-pub' }), caller: { kind: 'key', ip: '1.2.3.4' },
+    }));
+  });
+
+  it("a non-owner on the owner's PRIVATE collection: still 404", async () => {
+    expect((await call(queryCollection, { params: { collectionId: 'col-house' }, body: { query: 'q' }, principal: outsider() })).error)
+      .toMatchObject({ status: 404 });
+  });
+
+  it('session_id on a public collection: 400 before the query', async () => {
+    const out = await call(queryCollection, { params: { collectionId: 'col-pub' }, body: { query: 'q', session_id: 's' }, principal: outsider() });
+    expect(out.error).toMatchObject({ status: 400, detail: 'session_id is not supported on public collections.' });
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it('without the query scope: 403 even on a public collection', async () => {
+    expect((await call(queryCollection, { params: { collectionId: 'col-pub' }, body: { query: 'q' }, principal: outsider({ scopes: ['read'] }) })).error)
+      .toMatchObject({ status: 403 });
+  });
+
+  it('every other collection route stays owner-only for a non-owner (404)', async () => {
+    expect((await call(getCollection, { params: { collectionId: 'col-pub' }, principal: outsider() })).error).toMatchObject({ status: 404 });
+    expect((await call(addSources, { params: { collectionId: 'col-pub' }, body: { url: 'https://youtu.be/aaaaaaaaaaa' }, principal: outsider() })).error)
+      .toMatchObject({ status: 404 });
+    await expect(authorizeChannelAccess(outsider(), 'col-pub', 'query')).rejects.toMatchObject({ status: 404 });
+    await expect(authorizeChannelAccess(outsider(), 'col-pub', 'read')).rejects.toMatchObject({ status: 404 });
+  });
+});
+
 describe('issue #25: credits on job bodies', () => {
   const CREDITED = { ...JOB, status: 'partial', creditedUsdMicros: '200000' };
   const CREDITS = [{ source_id: 'vid-1', youtube_id: 'aaaaaaaaaaa', reason: 'timed_out', detail: 'Timed out after 30 minutes', usd: '0.20', usd_micros: 200_000 }];

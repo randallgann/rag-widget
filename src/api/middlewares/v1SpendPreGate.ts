@@ -1,5 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { checkQueryBudget } from '../../services/programmaticApiKey/costGovernance';
+import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../services/v1/publicAllowance';
 import { problems } from './problemDetails';
 
 /**
@@ -17,12 +18,21 @@ import { problems } from './problemDetails';
  * Must run after v1ApiKeyAuth (needs req.principal). A budget-check failure
  * (e.g. Postgres also down) propagates as a 5xx: fail closed, per the
  * documented policy.
+ *
+ * TC1: a query on a PUBLIC collection while the caller's free allowance lasts (peek only)
+ * skips the budget check, so an empty wallet still gets its free answers. Everything else
+ * is unchanged.
  */
 export const v1SpendPreGate = async (req: Request, _res: Response, next: NextFunction) => {
   try {
     const principal = req.principal;
     if (!principal) {
       throw problems.unauthorized('Missing X-API-Key header.');
+    }
+
+    const target = req.method === 'POST' ? COLLECTION_QUERY_PATH.exec(req.path) : null;
+    if (target && await freePublicQueryAvailable(target[1], principal.ownerUserId)) {
+      return next();
     }
 
     const budget = await checkQueryBudget(principal);

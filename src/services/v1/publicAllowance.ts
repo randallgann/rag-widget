@@ -1,0 +1,171 @@
+import crypto from 'crypto';
+import { getRedisClient } from '../../config/redis';
+import { logger } from '../../config/logger';
+
+/**
+ * Daily free allowance on PUBLIC collections (TC1 D4). Redis counters per UTC day:
+ *
+ *   v1:free:u:{userId}:{yyyymmdd}   per keyed account, all its keys together (and x402 never)
+ *   v1:free:ip:{ipHash}:{yyyymmdd}  per keyless client IP
+ *   v1:free:all:{yyyymmdd}          global backstop over both
+ *
+ * A unit is consumed atomically (one Lua script increments the caller's counter and the
+ * global one; if either is over its limit both are rolled back). Pre-gates only peek. A
+ * failed query refunds its unit, best effort.
+ *
+ * FAIL CLOSED TO PAID: Redis absent or any counter error means "no free allowance", never
+ * free. A limit of 0 disables that tier (nothing is free through it).
+ */
+
+export type FreeCaller = { kind: 'user'; userId: string } | { kind: 'ip'; ip: string | undefined };
+
+/** A consumed unit: the exact keys it incremented, so a refund after midnight still hits them. */
+export interface FreeUnit {
+  callerKey: string;
+  globalKey: string;
+}
+
+export interface AllowanceLimits {
+  perUser: number;
+  perIp: number;
+  global: number;
+}
+
+export const DEFAULT_ALLOWANCE: Readonly<AllowanceLimits> = Object.freeze({ perUser: 20, perIp: 3, global: 500 });
+
+/** Counters outlive their day by a day, then expire. */
+export const FREE_COUNTER_TTL_SECONDS = 48 * 60 * 60;
+
+export const FREE_CONSUME_LUA = `
+local c = redis.call('INCR', KEYS[1])
+if c == 1 then redis.call('EXPIRE', KEYS[1], ARGV[3]) end
+local g = redis.call('INCR', KEYS[2])
+if g == 1 then redis.call('EXPIRE', KEYS[2], ARGV[3]) end
+if c > tonumber(ARGV[1]) or g > tonumber(ARGV[2]) then
+  redis.call('DECR', KEYS[1])
+  redis.call('DECR', KEYS[2])
+  return 0
+end
+return 1
+`;
+
+export const FREE_REFUND_LUA = `
+for i = 1, 2 do
+  local v = tonumber(redis.call('GET', KEYS[i]) or '0')
+  if v > 0 then redis.call('DECR', KEYS[i]) end
+end
+return 1
+`;
+
+function readLimit(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
+  const raw = env[name];
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const value = Number(raw.trim());
+  if (!Number.isSafeInteger(value) || value < 0) {
+    // A malformed allowance must not hand out free queries: treat it as 0.
+    logger.warn(`v1 public allowance: ${name}="${raw}" is not a non-negative integer; that tier is off`);
+    return 0;
+  }
+  return value;
+}
+
+/** Read at call time, so an overlay change needs no rebuild. */
+export function allowanceLimits(env: NodeJS.ProcessEnv = process.env): AllowanceLimits {
+  return {
+    perUser: readLimit(env, 'PUBLIC_FREE_QUERIES_PER_USER_DAY', DEFAULT_ALLOWANCE.perUser),
+    perIp: readLimit(env, 'PUBLIC_FREE_QUERIES_PER_IP_DAY', DEFAULT_ALLOWANCE.perIp),
+    global: readLimit(env, 'PUBLIC_FREE_QUERIES_GLOBAL_DAY', DEFAULT_ALLOWANCE.global),
+  };
+}
+
+/** yyyymmdd in UTC: the allowance rolls at UTC midnight. */
+export function utcDay(now: Date = new Date()): string {
+  return `${now.getUTCFullYear()}${String(now.getUTCMonth() + 1).padStart(2, '0')}${String(now.getUTCDate()).padStart(2, '0')}`;
+}
+
+/** sha256 hex of the client IP. Pseudonymous, not anonymous: the IPv4 space is small enough to reverse. */
+export function ipHash(ip: string): string {
+  return crypto.createHash('sha256').update(ip).digest('hex');
+}
+
+/** The caller's counter key and its limit, or null when the caller has no usable identity. */
+function callerCounter(caller: FreeCaller, day: string, limits: AllowanceLimits): { key: string; limit: number } | null {
+  if (caller.kind === 'user') {
+    return caller.userId ? { key: `v1:free:u:${caller.userId}:${day}`, limit: limits.perUser } : null;
+  }
+  return caller.ip ? { key: `v1:free:ip:${ipHash(caller.ip)}:${day}`, limit: limits.perIp } : null;
+}
+
+function globalKey(day: string): string {
+  return `v1:free:all:${day}`;
+}
+
+/** Whether a free unit would be available now. Never consumes; false on any doubt. */
+export async function peekFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  const limits = allowanceLimits(env);
+  const day = utcDay(now);
+  const counter = callerCounter(caller, day, limits);
+  if (!counter || counter.limit <= 0 || limits.global <= 0) return false;
+  const redis = getRedisClient();
+  if (!redis) return false;
+  try {
+    const [mine, all] = await redis.mget(counter.key, globalKey(day));
+    return Number(mine ?? 0) < counter.limit && Number(all ?? 0) < limits.global;
+  } catch (error: unknown) {
+    logger.warn(`v1 public allowance: peek failed, treating as paid: ${error instanceof Error ? error.message : error}`);
+    return false;
+  }
+}
+
+/** Consume one free unit atomically. The unit, or null when none is left or Redis cannot tell. */
+export async function consumeFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeUnit | null> {
+  const limits = allowanceLimits(env);
+  const day = utcDay(now);
+  const counter = callerCounter(caller, day, limits);
+  if (!counter || counter.limit <= 0 || limits.global <= 0) return null;
+  const redis = getRedisClient();
+  if (!redis) return null;
+  const unit: FreeUnit = { callerKey: counter.key, globalKey: globalKey(day) };
+  try {
+    const granted = await redis.eval(FREE_CONSUME_LUA, 2, unit.callerKey, unit.globalKey,
+      String(counter.limit), String(limits.global), String(FREE_COUNTER_TTL_SECONDS));
+    return Number(granted) === 1 ? unit : null;
+  } catch (error: unknown) {
+    logger.warn(`v1 public allowance: consume failed, treating as paid: ${error instanceof Error ? error.message : error}`);
+    return null;
+  }
+}
+
+/** Give a consumed unit back (the query failed). Best effort: never throws. */
+export async function refundFree(unit: FreeUnit): Promise<void> {
+  const redis = getRedisClient();
+  if (!redis) return;
+  try {
+    await redis.eval(FREE_REFUND_LUA, 2, unit.callerKey, unit.globalKey);
+  } catch (error: unknown) {
+    logger.warn(`v1 public allowance: refund failed: ${error instanceof Error ? error.message : error}`);
+  }
+}
+
+/** POST /v1/collections/{id}/query, as the pre-gates see the path (with or without the /v1 prefix). */
+export const COLLECTION_QUERY_PATH = /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/;
+
+/**
+ * For the keyed spend pre-gates (forward-auth, v1SpendPreGate): true only when the target is a
+ * PUBLIC collection AND the caller's account has free allowance left (peek, nothing consumed).
+ * Then the wallet check is skipped so an empty wallet still gets its free answers. Any doubt
+ * (missing or private collection, a DB or Redis error) is false: today's budget check runs.
+ */
+export async function freePublicQueryAvailable(collectionId: string, userId: string): Promise<boolean> {
+  try {
+    // Lazy: the pre-gates' suites mock config/db and must not load the model graph.
+    const { default: Channel } = await import('../../db/models/Channel');
+    const collection = await Channel.findOne({ where: { id: collectionId }, attributes: ['id', 'kind', 'visibility'] });
+    if (!collection || collection.kind !== 'collection' || collection.visibility !== 'public') {
+      return false;
+    }
+  } catch {
+    return false; // includes a malformed id (the uuid cast throws)
+  }
+  return peekFree({ kind: 'user', userId });
+}

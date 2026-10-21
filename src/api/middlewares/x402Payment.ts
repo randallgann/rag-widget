@@ -23,7 +23,9 @@ import { logPaymentFailure } from '../../services/x402/x402Outcomes';
  *   4. Price: transcribe = ingestJobService.quote for the body (the same quote a keyed caller
  *      is charged; cached under the x402 sentinel, R10); query = the flat fee.
  *   5. No PAYMENT-SIGNATURE -> 402 with PAYMENT-REQUIRED and the identical JSON body (R6). Not
- *      logged: it is price discovery.
+ *      logged: it is price discovery. Except (TC1 §8.4): a query on a PUBLIC collection with a
+ *      completed video is answered free (200, no PAYMENT-REQUIRED, no PAYMENT-RESPONSE) while
+ *      the client IP's daily allowance lasts; then the 402 at the public price.
  *   6. PAYMENT-SIGNATURE: the paid half, in x402PaidRequest.ts (P3): replay guard, binding,
  *      verify, payer, pre-validation, settle, ledger + credit, then the job or the query.
  *
@@ -236,21 +238,22 @@ async function priceTranscribe(req: Request): Promise<Priced> {
 }
 
 export async function priceQuery(collectionId: string): Promise<Priced> {
-  const [{ default: Channel }, { loadPricingConfig, queryFee }] = await Promise.all([
+  const [{ default: Channel }, { loadPricingConfig, queryFeeFor }] = await Promise.all([
     import('../../db/models/Channel'),
     import('../../services/pricing/pricingService'),
   ]);
-  let collection: { kind: string } | null = null;
+  let collection: { kind: string; visibility: string } | null = null;
   try {
-    collection = await Channel.findOne({ where: { id: collectionId }, attributes: ['id', 'kind'] });
+    collection = await Channel.findOne({ where: { id: collectionId }, attributes: ['id', 'kind', 'visibility'] });
   } catch {
     collection = null; // a malformed id makes Postgres throw on the uuid cast
   }
   if (!collection || collection.kind !== 'collection') {
     throw problems.notFound(`Collection '${collectionId}' does not exist.`);
   }
-  // Ownership is checked in P3, once the payer is known.
-  const fee = queryFee(loadPricingConfig());
+  // Ownership is checked in P3, once the payer is known (a public collection has none to check).
+  // The fee follows the visibility (TC1 D1): the public fee, or the private one.
+  const fee = queryFeeFor(collection, loadPricingConfig());
   if (!Number.isSafeInteger(fee) || fee <= 0) {
     throw unavailable('x402 is not configured: the collection query fee is not set');
   }
@@ -298,6 +301,9 @@ export const x402Payment = async (req: Request, res: Response, next: NextFunctio
       const { handleSignedPayment } = await import('./x402PaidRequest');
       return await handleSignedPayment(req, res, next, { config, eligible, signature });
     }
+    if (eligible.kind === 'query' && await answerFreePublicQuery(req, res, eligible.collectionId)) {
+      return;
+    }
     await sendPaymentRequired(req, res, config, eligible);
   } catch (error: unknown) {
     if (error instanceof Error && error.name === 'X402UnavailableError') {
@@ -307,6 +313,64 @@ export const x402Payment = async (req: Request, res: Response, next: NextFunctio
     return next(error);
   }
 };
+
+/** The keyless caller of a free public answer: no account, nothing billed, the x402 key sentinel. */
+const ANONYMOUS_QUERY_PRINCIPAL: Readonly<ProgrammaticPrincipal> = Object.freeze<ProgrammaticPrincipal>({
+  ...X402_QUOTE_PRINCIPAL,
+  scopes: ['query'],
+});
+
+/**
+ * TC1 §8.4, an unsigned keyless query. On a PUBLIC collection with a completed video: the body
+ * is validated (400), session_id refused (400), then one unit of the client IP's free allowance
+ * is consumed and the query answered free (200, no payment headers; the unit is refunded if
+ * the query fails). A missing collection or plain channel is the 404 priceQuery gives. Returns
+ * false, having sent nothing, for a private or not-ready collection or when no unit is left
+ * (Redis down included): the caller sends today's 402, at the public fee for a public one.
+ */
+async function answerFreePublicQuery(req: Request, res: Response, collectionId: string): Promise<boolean> {
+  const [{ default: Channel }, { default: Video }] = await Promise.all([
+    import('../../db/models/Channel'),
+    import('../../db/models/Video'),
+  ]);
+  let collection: InstanceType<typeof Channel> | null = null;
+  try {
+    collection = await Channel.findOne({ where: { id: collectionId } });
+  } catch {
+    collection = null; // a malformed id makes Postgres throw on the uuid cast
+  }
+  if (!collection || collection.kind !== 'collection') {
+    // The same 404 priceQuery would give, without a second lookup.
+    throw problems.notFound(`Collection '${collectionId}' does not exist.`);
+  }
+  if (collection.visibility !== 'public') {
+    return false;
+  }
+  const [{ validateCollectionQueryBody }, { v1QueryService }, { refusePublicSession }, { consumeFree }] = await Promise.all([
+    import('../controllers/v1/v1CollectionController'),
+    import('../../services/v1/v1QueryService'),
+    import('../../services/v1/publicCollection'),
+    import('../../services/v1/publicAllowance'),
+  ]);
+  const body = validateCollectionQueryBody(req.body);
+  refusePublicSession(collection, body.session_id);
+  if (await Video.count({ where: { channelId: collection.id, processingStatus: 'completed' } }) === 0) {
+    return false;
+  }
+  const unit = await consumeFree({ kind: 'ip', ip: req.ip });
+  if (!unit) {
+    return false;
+  }
+  const result = await v1QueryService.query({
+    principal: { ...ANONYMOUS_QUERY_PRINCIPAL, allowedChannelIds: [] },
+    channel: collection,
+    question: body.query,
+    billing: 'flat',
+    caller: { kind: 'anon', ip: req.ip, freeUnit: unit },
+  });
+  res.status(200).json(result);
+  return true;
+}
 
 /**
  * A fresh 402 for this request: re-priced now (a new quote for transcribe), with

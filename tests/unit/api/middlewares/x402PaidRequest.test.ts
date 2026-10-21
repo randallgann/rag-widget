@@ -94,7 +94,7 @@ jest.mock('../../../../src/api/controllers/v1/v1CollectionController', () => ({
       const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
       throw problems.badRequest('Request body failed validation.');
     }
-    return { query: body.query as string };
+    return { query: body.query as string, ...(body.session_id !== undefined && { session_id: body.session_id as string }) };
   },
   createCollectionRow: (...a: unknown[]) => mockCreateCollectionRow(...a),
   cleanupQuietly: (...a: unknown[]) => mockCleanup(...a),
@@ -105,6 +105,8 @@ const mockCreditUsd = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({ __esModule: true, tokenTrackingService: { creditUsd: (...a: unknown[]) => mockCreditUsd(...a) } }));
 const mockQuery = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 jest.mock('../../../../src/services/v1/v1QueryService', () => ({ __esModule: true, v1QueryService: { query: (...a: unknown[]) => mockQuery(...a) } }));
+// TC1: the keyless free branch has no allowance in this suite, so an unsigned query always gets its 402.
+jest.mock('../../../../src/services/v1/publicAllowance', () => ({ __esModule: true, consumeFree: async () => null }));
 const mockTouch = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 jest.mock('../../../../src/services/x402/collectionAccess', () => ({ __esModule: true, touchAccess: (...a: unknown[]) => mockTouch(...a) }));
 const TX = { id: 'tx' };
@@ -671,6 +673,56 @@ describe('settled collection query', () => {
     expect(out.status).toBe(500);
     expect(out.body).toMatchObject({ credited_usd: '0.05' });
     expect(payments[0].status).toBe('credited');
+  });
+});
+
+describe('settled query on a PUBLIC collection (TC1)', () => {
+  const QUERY = { query: 'what is said?' };
+  const PUBLIC = { id: 'col-1', userId: 'house', kind: 'collection', visibility: 'public' };
+  beforeEach(() => {
+    mockChannelFindOne.mockImplementation(async () => ({ ...PUBLIC }));
+  });
+
+  it('a non-owner pays the public fee: 402 at 20_000, settle, credit and debit 20_000 to the payer, no ownership 403', async () => {
+    const unpaid = await run('POST', '/collections/col-1/query', x402Headers(), QUERY);
+    expect((unpaid.body as { accepts: Row[] }).accepts[0].amount).toBe('20000');
+    const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
+    const out = await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY);
+    expect(out.status).toBe(200);
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+    expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 20_000, 'x402:pay-1', 'pay-1', TX);
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
+      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), billing: 'flat',
+      channel: expect.objectContaining({ id: 'col-1', userId: 'house' }),
+      caller: { kind: 'payer', ip: undefined, payerAddress: payer, x402PaymentId: 'pay-1' },
+    }));
+    expect(out.body).toMatchObject({ payment: { amount_atomic: '20000' } });
+    expect(out.headers['PAYMENT-RESPONSE']).toBeDefined();
+  });
+
+  it('the paid-half re-price follows the visibility: a payment signed at the private price no longer matches', async () => {
+    mockChannelFindOne.mockImplementation(async () => ({ ...PUBLIC, visibility: 'private', userId: 'payer-1' }));
+    const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
+    mockChannelFindOne.mockImplementation(async () => ({ ...PUBLIC }));
+    const out = await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY);
+    expect(out.status).toBe(402);
+    expect((out.body as { error: string }).error).toContain('amount does not match');
+    expect(mockSettle).not.toHaveBeenCalled();
+  });
+
+  it('session_id on a public collection -> 400 before settle', async () => {
+    const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
+    const out = await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), { ...QUERY, session_id: 'sess-x' });
+    expect(out.status).toBe(400);
+    expect(out.body).toMatchObject({ detail: 'session_id is not supported on public collections.' });
+    expect(mockSettle).not.toHaveBeenCalled();
+  });
+
+  it('a public collection with no completed video is still a 409 before settle', async () => {
+    const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
+    mockVideoCount.mockImplementation(async () => 0);
+    expect((await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY)).status).toBe(409);
+    expect(mockSettle).not.toHaveBeenCalled();
   });
 });
 

@@ -37,6 +37,11 @@ export interface ChannelAttributes {
   kind: 'channel' | 'collection';
   /** Migration 018 (T3): last read by collection token or paid query; null = never. */
   lastAccessedAt: Date | null;
+  /**
+   * Migration 019 (TC1): 'public' lets any caller QUERY the collection (POST
+   * /v1/collections/{id}/query only; every read stays owner-only). Not channelType.
+   */
+  visibility: 'private' | 'public';
   channelType: 'public' | 'owned';
   config: object;
   status: 'active' | 'inactive' | 'pending';
@@ -58,7 +63,7 @@ export interface ChannelAttributes {
 // These are all the attributes that can be null/undefined when creating a new instance
 interface ChannelCreationAttributes extends Optional<ChannelAttributes,
   'id' | 'createdAt' | 'updatedAt' | 'description' | 'config' | 'folderId' | 'channelType' |
-  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' | 'kind' | 'lastAccessedAt' |
+  'contextId' | 'qdrantCollectionName' | 'knowledgeContextId' | 'kind' | 'lastAccessedAt' | 'visibility' |
   'kernelStatus' | 'kernelError' | 'kernelCreatedAt' | 'kernelLastUpdated' |
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' |
   'retryCount' | 'lastVideoRefresh' | 'isRefreshing'
@@ -75,6 +80,7 @@ class Channel extends Model<ChannelAttributes, ChannelCreationAttributes> implem
   public knowledgeContextId!: string | null;
   public kind!: 'channel' | 'collection';
   public lastAccessedAt!: Date | null;
+  public visibility!: 'private' | 'public';
   public channelType!: 'public' | 'owned';
   public config!: object;
   public status!: 'active' | 'inactive' | 'pending';
@@ -188,6 +194,13 @@ Channel.init(
       type: DataTypes.DATE,
       allowNull: true,
       field: 'last_accessed_at'
+    },
+    // Migration 019. TEXT + CHECK, not a Postgres enum.
+    visibility: {
+      type: DataTypes.TEXT,
+      allowNull: false,
+      defaultValue: 'private',
+      field: 'visibility'
     },
     channelType: {
       type: DataTypes.ENUM('public', 'owned'),

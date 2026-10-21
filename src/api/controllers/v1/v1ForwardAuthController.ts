@@ -4,6 +4,7 @@ import { requireScope } from '../../../services/programmaticApiKey/authorization
 import { checkQueryBudget } from '../../../services/programmaticApiKey/costGovernance';
 import { consumeRateLimit, rateLimitExceededDetail } from '../../../services/programmaticApiKey/rateLimit';
 import { problems } from '../../middlewares/problemDetails';
+import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../../services/v1/publicAllowance';
 import {
   verifyGatewaySecret,
   PRINCIPAL_HEADERS,
@@ -112,7 +113,10 @@ export const authenticateGatewayRequest = async (req: Request, res: Response, ne
       res.setHeader('X-RateLimit-Remaining', String(rate.remaining));
     }
 
-    if (isSpendingRoute(method, path)) {
+    // TC1: a public collection's query while the account's free allowance lasts (peek) skips the wallet check.
+    const publicTarget = method === 'POST' ? COLLECTION_QUERY_PATH.exec(path) : null;
+    const freeAhead = publicTarget !== null && await freePublicQueryAvailable(publicTarget[1], principal.ownerUserId);
+    if (isSpendingRoute(method, path) && !freeAhead) {
       const budget = await checkQueryBudget(principal);
       if (!budget.allowed) {
         throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.');

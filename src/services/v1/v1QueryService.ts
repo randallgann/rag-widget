@@ -6,10 +6,13 @@ import { widgetService } from '../widget/widgetService';
 import sequelize from '../../config/db';
 import { tokenTrackingService, InsufficientTokensError } from '../billing/tokenTrackingService';
 import { tokensToUsd, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
-import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, queryFee } from '../pricing/pricingService';
+import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, publicQueryFee, queryFee } from '../pricing/pricingService';
 import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
+import { isPublicCollection, refusePublicSession } from './publicCollection';
 import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
+import type { FreeUnit } from './publicAllowance';
+import type { CollectionQueryOutcome } from '../../db/models/CollectionQueryEvent';
 
 export interface V1Citation {
   type: 'video';
@@ -109,6 +112,19 @@ export const CITATION_MIN_SNIPPET_WORDS = 5;
 export const CITATION_RELATIVE_FLOOR = 0.8;
 export const CITATION_MAX = 5;
 
+/** Citation snippets on a PUBLIC collection are excerpts, like search results (TC1 D6): at most this many characters. */
+export const PUBLIC_SNIPPET_MAX_CHARS = 400;
+
+/** Cut to at most `max` characters, at a word boundary, ending in "…" when cut. */
+export function capSnippet(text: string, max: number = PUBLIC_SNIPPET_MAX_CHARS): string {
+  if (text.length <= max) {
+    return text;
+  }
+  const head = text.slice(0, max - 1);
+  const boundary = head.search(/\s\S*$/);
+  return `${(boundary > 0 ? head.slice(0, boundary) : head).trimEnd()}…`;
+}
+
 /** The watch URL with t=<whole seconds> when the start is known (R3); unchanged if it does not parse. */
 function withStart(url: string, start: number | undefined): string {
   if (start === undefined) {
@@ -133,7 +149,24 @@ export interface V1QueryResult {
     cost_usd: number;
     /** Flat-fee mode only (collection query): the fee charged, as an exact decimal string. */
     fee_usd?: string;
+    /** A public collection's free-allowance answer (TC1 D7); absent otherwise. */
+    free?: true;
   };
+}
+
+/**
+ * Who asked a PUBLIC collection (TC1), for the allowance, the bill-to and the event row.
+ * Ignored on private collections. Absent: derived from the principal (a key, or an x402 payer).
+ */
+export interface PublicQueryCaller {
+  /** 'key': an API key's account; 'payer': a signed x402 payment (always paid); 'anon': keyless, unsigned. */
+  kind: 'key' | 'payer' | 'anon';
+  /** The client IP; only its hash is recorded. */
+  ip?: string;
+  payerAddress?: string;
+  x402PaymentId?: string;
+  /** A free unit consumed before the query (the keyless x402 branch): refunded if the query fails. */
+  freeUnit?: FreeUnit;
 }
 
 export interface V1QueryParams {
@@ -155,8 +188,11 @@ export interface V1QueryParams {
    * 'flat' (POST /v1/collections/{id}/query, T1): one flat queryFee() per call and NO
    * token multiplier (lead decision). Either way the answer is produced first and charged
    * after; an overshoot completes and the pre-gate blocks the next call.
+   * On a PUBLIC collection (TC1) 'flat' bills the CALLER the public fee, or uses its free
+   * allowance, and records a collection_query_events row.
    */
   billing?: 'tokens' | 'flat';
+  caller?: PublicQueryCaller;
 }
 
 /**
@@ -177,29 +213,45 @@ class V1QueryService {
 
   async query(params: V1QueryParams): Promise<V1QueryResult> {
     const { principal, channel, question } = params;
-
-    // Reuse the caller's session for multi-turn continuity when it is still
-    // alive AND belongs to this channel; otherwise create a fresh one.
-    let session = params.sessionId ? await widgetService.getCachedSession(params.sessionId) : undefined;
-    if (session && session.widgetId !== `v1:${channel.id}`) {
-      session = undefined;
-    }
-    if (!session) {
-      session = await widgetService.createChannelSession(channel, principal.keyId);
+    const publicCaller = params.billing === 'flat' && isPublicCollection(channel)
+      ? params.caller ?? { kind: principal.authMode === 'x402' ? 'payer' as const : 'key' as const }
+      : undefined;
+    if (publicCaller) {
+      refusePublicSession(channel, params.sessionId);
     }
 
-    // If the channel has a widget, borrow its persona (system prompt) so
-    // programmatic answers match what the widget would say.
-    const widget = await Widget.findOne({ where: { channelId: channel.id } });
+    let sessionId: string;
+    let result: Awaited<ReturnType<typeof widgetService.executeQuery>>;
+    try {
+      // Reuse the caller's session for multi-turn continuity when it is still
+      // alive AND belongs to this channel; otherwise create a fresh one.
+      let session = params.sessionId ? await widgetService.getCachedSession(params.sessionId) : undefined;
+      if (session && session.widgetId !== `v1:${channel.id}`) {
+        session = undefined;
+      }
+      if (!session) {
+        session = await widgetService.createChannelSession(channel, principal.keyId);
+      }
+      sessionId = session.id;
 
-    const result = await widgetService.executeQuery({
-      widget: widget || undefined,
-      channel,
-      question,
-      sessionId: session.id,
-      streaming: params.streaming ?? false,
-      onChunk: params.onChunk
-    });
+      // If the channel has a widget, borrow its persona (system prompt) so
+      // programmatic answers match what the widget would say.
+      const widget = await Widget.findOne({ where: { channelId: channel.id } });
+
+      result = await widgetService.executeQuery({
+        widget: widget || undefined,
+        channel,
+        question,
+        sessionId,
+        streaming: params.streaming ?? false,
+        onChunk: params.onChunk
+      });
+    } catch (error: unknown) {
+      if (publicCaller) {
+        await this.publicQueryFailed(principal, channel, publicCaller);
+      }
+      throw error;
+    }
     await this.clearStaleKernelFailure(channel);
 
     const inputTokens = result.usage?.promptTokens || 0;
@@ -207,16 +259,20 @@ class V1QueryService {
     const actualTokens = inputTokens + outputTokens;
 
     if (params.billing === 'flat') {
-      const feeCharged = await this.chargeFlatFee(principal, channel);
+      const { feeCharged, free } = publicCaller
+        ? await this.chargePublic(principal, channel, publicCaller)
+        : { feeCharged: await this.chargeFlatFee(principal, channel.userId, queryFee(loadPricingConfig()), channel), free: false };
       return {
         answer: result.answer,
         citations: await this.mapCitations(result.sources, channel),
-        session_id: session.id,
+        session_id: sessionId,
         usage: {
           input_tokens: inputTokens,
           output_tokens: outputTokens,
           cost_usd: feeCharged / MICROS_PER_USD,
-          fee_usd: microsToUsdString(feeCharged)
+          // D7: "0" on a free answer, plus free: true.
+          fee_usd: free ? '0' : microsToUsdString(feeCharged),
+          ...(free && { free: true as const })
         }
       };
     }
@@ -231,7 +287,7 @@ class V1QueryService {
           channel.userId,
           actualTokens,
           this.modelId,
-          session.id,
+          sessionId,
           `v1 query on channel ${channel.id}`,
           attributedKeyId(principal) ?? undefined
         );
@@ -255,7 +311,7 @@ class V1QueryService {
     return {
       answer: result.answer,
       citations: await this.mapCitations(result.sources, channel),
-      session_id: session.id,
+      session_id: sessionId,
       usage: {
         input_tokens: inputTokens,
         output_tokens: outputTokens,
@@ -279,19 +335,82 @@ class V1QueryService {
   }
 
   /**
-   * Flat-fee capture for a collection query: debit queryFee() once, as a 'consumption'
-   * row (so it counts as a query and as key spend), on its own short transaction.
-   * Returns the USD micros actually charged; 0 when the wallet could not cover it
-   * (logged, answer still returned — same overshoot policy as token metering).
+   * A PUBLIC collection's answer (TC1): a keyless caller's unit was consumed up front; a keyed
+   * caller consumes one now (D4: at answer time), else pays; a signed x402 payer always pays.
+   * Bill-to is the caller (D3), never the owner, at the public fee (D1). One event row.
    */
-  private async chargeFlatFee(principal: ProgrammaticPrincipal, channel: Channel): Promise<number> {
-    const fee = queryFee(loadPricingConfig());
+  private async chargePublic(
+    principal: ProgrammaticPrincipal,
+    channel: Channel,
+    caller: PublicQueryCaller
+  ): Promise<{ feeCharged: number; free: boolean }> {
+    let outcome: CollectionQueryOutcome;
+    let feeCharged = 0;
+    if (caller.kind === 'anon') {
+      // Nothing to bill: answered only on a unit the x402 branch consumed.
+      outcome = caller.freeUnit ? 'free' : 'uncharged';
+    } else {
+      const { consumeFree } = await import('./publicAllowance');
+      const unit = caller.kind === 'key' ? await consumeFree({ kind: 'user', userId: principal.ownerUserId }) : null;
+      if (unit) {
+        outcome = 'free';
+      } else {
+        feeCharged = await this.chargeFlatFee(principal, principal.ownerUserId, publicQueryFee(loadPricingConfig()), channel);
+        outcome = feeCharged > 0 ? 'paid' : 'uncharged';
+      }
+    }
+    await this.recordEvent(principal, channel, caller, outcome, feeCharged);
+    return { feeCharged, free: outcome === 'free' };
+  }
+
+  /** The query failed on a public collection: give back a pre-consumed unit and record the failure. Never throws. */
+  private async publicQueryFailed(principal: ProgrammaticPrincipal, channel: Channel, caller: PublicQueryCaller): Promise<void> {
+    if (caller.freeUnit) {
+      const { refundFree } = await import('./publicAllowance');
+      await refundFree(caller.freeUnit);
+    }
+    await this.recordEvent(principal, channel, caller, 'failed', 0);
+  }
+
+  private async recordEvent(
+    principal: ProgrammaticPrincipal,
+    channel: Channel,
+    caller: PublicQueryCaller,
+    outcome: CollectionQueryOutcome,
+    feeUsdMicros: number
+  ): Promise<void> {
+    try {
+      const { recordPublicQueryEvent } = await import('./publicQueryEvents');
+      await recordPublicQueryEvent({
+        collectionId: channel.id,
+        callerKind: caller.kind,
+        userId: caller.kind === 'anon' ? null : principal.ownerUserId,
+        apiKeyId: caller.kind === 'key' ? attributedKeyId(principal) : null,
+        payerAddress: caller.payerAddress ?? null,
+        ip: caller.ip ?? null,
+        outcome,
+        feeUsdMicros,
+        x402PaymentId: caller.x402PaymentId ?? null,
+      });
+    } catch (error: unknown) {
+      logger.warn(`v1 public query event not recorded for collection ${channel.id}: ${error instanceof Error ? error.message : error}`);
+    }
+  }
+
+  /**
+   * Flat-fee capture for a collection query: debit `fee` once from `billToUserId` (the owner on
+   * a private collection, the caller on a public one), as a 'consumption' row (so it counts as
+   * a query and as key spend), on its own short transaction. Returns the USD micros actually
+   * charged; 0 when the wallet could not cover it (logged, answer still returned — same
+   * overshoot policy as token metering).
+   */
+  private async chargeFlatFee(principal: ProgrammaticPrincipal, billToUserId: string, fee: number, channel: Channel): Promise<number> {
     if (fee <= 0) {
       return 0;
     }
     try {
       const debit = await sequelize.transaction(t => tokenTrackingService.debitUsd(
-        channel.userId,
+        billToUserId,
         fee,
         `v1 collection query ${channel.id}`,
         attributedKeyId(principal),
@@ -302,7 +421,7 @@ class V1QueryService {
       if (principal.authMode !== 'x402') {
         recordSpendInRedis(principal.keyId, debit.tokens).catch(() => undefined);
       }
-      tokenTrackingService.broadcastBalanceUpdate(channel.userId).catch(() => undefined);
+      tokenTrackingService.broadcastBalanceUpdate(billToUserId).catch(() => undefined);
       return fee;
     } catch (error: unknown) {
       if (error instanceof InsufficientTokensError) {
@@ -438,6 +557,8 @@ class V1QueryService {
         logger.warn(`v1 citations: could not resolve sources for channel ${channel.id}: ${error instanceof Error ? error.message : error}`);
       }
     }
+    // TC1 D6: a public collection cites excerpts, never whole passages.
+    const excerpt = isPublicCollection(channel) ? (text: string) => capSnippet(text) : (text: string) => text;
     const resolve = (p: { sourceId: string; fromVideoDoc: boolean }) =>
       p.fromVideoDoc ? videos.find(v => v.id === p.sourceId || v.youtubeId === p.sourceId) : undefined;
 
@@ -467,7 +588,7 @@ class V1QueryService {
         type: 'video' as const,
         source_id: p.sourceId,
         ...(title && { title }),
-        ...(p.snippet && { snippet: p.snippet }),
+        ...(p.snippet && { snippet: excerpt(p.snippet) }),
         ...(p.score !== undefined && { score: p.score }),
         locator: {
           ...(url && { url: withStart(url, typeof start === 'number' ? start : undefined) }),

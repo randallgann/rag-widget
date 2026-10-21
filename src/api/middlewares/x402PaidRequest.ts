@@ -41,7 +41,8 @@ import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
  *      payer is the address the facilitator recovered, and must be authorization.from
  *   4. the payer's shadow user (P1 ensurePayerUser) and principal (R1)
  *   5. cheap pre-validation BEFORE settle: the body; for a query the payer must own the
- *      collection (403) and it must hold a completed video (409); the quote store must be up
+ *      collection (403) unless it is PUBLIC (TC1; then session_id is refused, 400), and it must
+ *      hold a completed video (409); the quote store must be up
  *   -- the nonce is CLAIMED: a `verified` ledger row (UNIQUE (network, nonce)). A concurrent
  *      copy of the same payment loses the insert and gets 409, so one nonce is never settled
  *      twice. Then the QUOTE is spent (atomic consumeQuote): a second payment for the same
@@ -277,7 +278,11 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       query = controller.validateCollectionQueryBody(req.body);
       collection = await Channel.findOne({ where: { id: eligible.collectionId } });
       if (!collection || collection.kind !== 'collection') throw problems.notFound(`Collection '${eligible.collectionId}' does not exist.`);
-      if (collection.userId !== payerUser.id) throw problems.forbidden('This collection is not owned by the paying address.');
+      if (collection.userId !== payerUser.id && collection.visibility !== 'public') {
+        throw problems.forbidden('This collection is not owned by the paying address.');
+      }
+      const { refusePublicSession } = await import('../../services/v1/publicCollection');
+      refusePublicSession(collection, query.session_id);
       const ready = await Video.count({ where: { channelId: collection.id, processingStatus: 'completed' } });
       if (ready === 0) throw problems.conflict('The collection is not ready: it has no completed video yet.');
     }
@@ -464,6 +469,8 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       question: query!.query,
       sessionId: query!.session_id,
       billing: 'flat',
+      // A public collection bills the payer the public fee the credit just covered (TC1 D3).
+      caller: { kind: 'payer', ip: req.ip, payerAddress: verified.payer, x402PaymentId: payment.id },
     });
   } catch (error: unknown) {
     await keepCredit(error);

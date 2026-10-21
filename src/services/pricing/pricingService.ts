@@ -7,8 +7,9 @@
  * and are parsed digit-by-digit, never through a float, so no float ever leaves this module.
  *
  * Defaults were decided by the owner on 2026-10-16 (docs/milestones/T1_BASELINE.md,
- * "Pricing — RESOLVED"): standard $0.10/min, whisper $0.25/min, query $0.05 flat. The env
- * vars override them per deployment.
+ * "Pricing — RESOLVED"): standard $0.10/min, whisper $0.25/min, query $0.05 flat. A query on a
+ * PUBLIC collection costs $0.02 (owner decision 2026-10-21, TALKS_COLLECTION_PLAN.md §6 Q4).
+ * The env vars override them per deployment.
  */
 
 export type IngestQuality = 'standard' | 'whisper';
@@ -17,6 +18,8 @@ export interface PricingConfig {
   standardUsdPerMinMicros: number;
   whisperUsdPerMinMicros: number;
   queryUsdMicros: number;
+  /** A query on a public collection (TC1), whoever asks; private collections keep queryUsdMicros. */
+  publicQueryUsdMicros: number;
 }
 
 export interface IngestPriceItem {
@@ -48,6 +51,7 @@ export const DEFAULT_PRICING: Readonly<PricingConfig> = Object.freeze({
   standardUsdPerMinMicros: 100_000, // $0.10 per minute
   whisperUsdPerMinMicros: 250_000, // $0.25 per minute
   queryUsdMicros: 50_000, // $0.05 per query
+  publicQueryUsdMicros: 20_000, // $0.02 per query on a public collection
 });
 
 const USD_PATTERN = /^(\d+)(?:\.(\d{1,6}))?$/;
@@ -82,6 +86,7 @@ export function loadPricingConfig(env: NodeJS.ProcessEnv = process.env): Pricing
     standardUsdPerMinMicros: readUsd(env, 'PRICE_INGEST_STANDARD_USD_PER_MIN', DEFAULT_PRICING.standardUsdPerMinMicros),
     whisperUsdPerMinMicros: readUsd(env, 'PRICE_INGEST_WHISPER_USD_PER_MIN', DEFAULT_PRICING.whisperUsdPerMinMicros),
     queryUsdMicros: readUsd(env, 'PRICE_QUERY_USD', DEFAULT_PRICING.queryUsdMicros),
+    publicQueryUsdMicros: readUsd(env, 'PRICE_PUBLIC_QUERY_USD', DEFAULT_PRICING.publicQueryUsdMicros),
   };
 }
 
@@ -140,4 +145,14 @@ export function microsToUsdString(micros: number): string {
 /** Flat per-query fee in USD micros. */
 export function queryFee(config: PricingConfig): number {
   return config.queryUsdMicros;
+}
+
+/** Flat fee of a query on a public collection in USD micros (TC1). */
+export function publicQueryFee(config: PricingConfig): number {
+  return config.publicQueryUsdMicros;
+}
+
+/** The flat query fee follows the collection's visibility, not the route (TC1 D1). */
+export function queryFeeFor(channel: { visibility?: string | null }, config: PricingConfig): number {
+  return channel.visibility === 'public' ? publicQueryFee(config) : queryFee(config);
 }

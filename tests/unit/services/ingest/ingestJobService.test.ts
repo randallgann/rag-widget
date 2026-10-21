@@ -308,7 +308,7 @@ describe('accept', () => {
   const cached = (o: Record<string, unknown> = {}) => JSON.stringify({
     keyId: 'key-1', userId: 'user-1', channelId: 'col-1', quality: 'standard', language: 'en',
     videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 1200)], rejected: [{ videoId: 'ppppppppppp', reason: 'private' }],
-    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 }, ...o,
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000, publicQueryUsdMicros: 20_000 }, ...o,
   });
 
   it('happy path from a cached quote: one transaction with job + debit + videos, then queue each', async () => {
@@ -704,7 +704,7 @@ describe('x402 quotes (T3-P2, ruling R10)', () => {
   const cachedX402 = (o: Record<string, unknown> = {}) => JSON.stringify({
     keyId: 'x402', userId: null, channelId: null, quality: 'standard', language: null,
     videos: [vid('aaaaaaaaaaa', 600)], rejected: [],
-    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 }, ...o,
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000, publicQueryUsdMicros: 20_000 }, ...o,
   });
 
   beforeEach(() => {
@@ -853,7 +853,7 @@ describe('F13: an x402 payer principal never persists the sentinel key id (T3-P3
   const cachedX402 = () => JSON.stringify({
     keyId: 'x402', userId: null, channelId: null, quality: 'standard', language: null,
     videos: [vid('aaaaaaaaaaa', 600)], rejected: [],
-    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000 },
+    pricing: { standardUsdPerMinMicros: 100_000, whisperUsdPerMinMicros: 250_000, queryUsdMicros: 50_000, publicQueryUsdMicros: 20_000 },
   });
 
   it('accept: api_key_id NULL on the job and the debit, no key spend counter; idempotency key = the nonce', async () => {

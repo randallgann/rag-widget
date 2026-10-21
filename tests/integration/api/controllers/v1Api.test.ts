@@ -17,7 +17,7 @@ const OWNER = 'user-1';
 const OTHER_OWNER = 'user-2';
 const BROKE_OWNER = 'user-3';
 
-const channels: Record<string, { id: string; userId: string; name: string; status: string; kind?: string;
+const channels: Record<string, { id: string; userId: string; name: string; status: string; kind?: string; visibility?: string;
   kernelStatus: string; qdrantCollectionStatus: string; createdAt: Date; lastVideoRefresh: Date | null }> = {
   // T1: a collection is a channels row with kind='collection'; every other fixture is kind='channel'
   'col-a': {
@@ -40,6 +40,12 @@ const channels: Record<string, { id: string; userId: string; name: string; statu
     kernelStatus: 'created', qdrantCollectionStatus: 'created',
     createdAt: new Date('2026-06-03T00:00:00Z'), lastVideoRefresh: null
   },
+  // TC1: another owner's PUBLIC collection. Only POST /v1/collections/{id}/query opens to non-owners.
+  'col-pub': {
+    id: 'col-pub', userId: OTHER_OWNER, name: 'Public talks', status: 'active', kind: 'collection', visibility: 'public',
+    kernelStatus: 'created', qdrantCollectionStatus: 'created',
+    createdAt: new Date('2026-06-05T00:00:00Z'), lastVideoRefresh: null
+  },
   'chan-broke': {
     id: 'chan-broke', userId: BROKE_OWNER, name: 'Broke channel', status: 'active',
     kernelStatus: 'created', qdrantCollectionStatus: 'created',
@@ -59,6 +65,12 @@ const videos = [
     processingStatus: 'pending', processingProgress: 0, processingError: null,
     processingLastUpdated: null, durationSeconds: null,
     createdAt: new Date('2026-06-06T00:00:00Z')
+  },
+  {
+    id: 'vid-pub', channelId: 'col-pub', youtubeId: 'yt444', title: 'Public talk',
+    processingStatus: 'completed', processingProgress: 100, processingError: null,
+    processingLastUpdated: new Date('2026-06-10T00:00:00Z'), durationSeconds: 1800,
+    createdAt: new Date('2026-06-08T00:00:00Z')
   },
   {
     id: 'vid-foreign', channelId: 'chan-foreign', youtubeId: 'yt333', title: 'Foreign video',
@@ -441,6 +453,25 @@ describe('/v1 programmatic API', () => {
     it('404s for a nonexistent source', async () => {
       const res = await request(app).get('/v1/sources/vid-missing').set(asKey('valid-key'));
       expect(res.status).toBe(404);
+    });
+  });
+
+  describe('TC1 regression: a public collection stays owner-only outside its query route', () => {
+    it.each([
+      ['POST /v1/query', () => request(app).post('/v1/query').set(asKey('developer-key')).send({ channel_id: 'col-pub', query: 'q' })],
+      ['GET /v1/channels/{id}', () => request(app).get('/v1/channels/col-pub').set(asKey('developer-key'))],
+      ['GET /v1/channels/{id}/sources', () => request(app).get('/v1/channels/col-pub/sources').set(asKey('developer-key'))],
+      ['GET /v1/sources/{id}', () => request(app).get('/v1/sources/vid-pub').set(asKey('developer-key'))],
+      ['GET /v1/collections/{id}', () => request(app).get('/v1/collections/col-pub').set(asKey('developer-key'))],
+    ])('%s by a non-owner → 404', async (_route, send) => {
+      const res = await send();
+      expect(res.status).toBe(404);
+    });
+
+    it('GET /v1/collections does not list it to a non-owner', async () => {
+      const res = await request(app).get('/v1/collections').set(asKey('developer-key'));
+      expect(res.status).toBe(200);
+      expect(res.body.data.map((c: { id: string }) => c.id)).not.toContain('col-pub');
     });
   });
 
