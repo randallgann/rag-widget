@@ -244,7 +244,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   // Show loading state if we're loading OR waiting for user info
   if (state.isLoading || (!userId || !userName)) {
     return (
-      <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+      <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
         <div className="animate-pulse">
           <div className="h-4 bg-zinc-200 dark:bg-zinc-700 rounded w-1/4 mb-4"></div>
           <div className="h-24 bg-zinc-200 dark:bg-zinc-700 rounded mb-4"></div>
@@ -270,7 +270,7 @@ export const ModelSelector: React.FC<ModelSelectorProps> = ({
   };
 
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+    <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center space-x-3">
           <CpuChipIcon className="w-5 h-5 text-blue-500" />

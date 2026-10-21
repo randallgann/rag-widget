@@ -83,7 +83,7 @@ export function SidebarLayout({
       {/* Content */}
       <main className="flex flex-1 flex-col pb-2 lg:min-w-0 lg:pt-2 lg:pr-2 lg:pl-64 lg:overflow-y-auto">
         {/* Desktop panel: a layered surface, translucent so the backdrop glow reads through (D2/D3) */}
-        <div className="grow p-6 lg:rounded-lg lg:bg-white lg:p-10 dark:lg:surface dark:lg:bg-card/70">
+        <div className="grow p-6 lg:rounded-lg lg:bg-white lg:p-10 dark:lg:surface dark:lg:bg-card/55">
           <div className={`mx-auto ${fullWidth ? 'max-w-none' : 'max-w-6xl'}`}>{children}</div>
         </div>
       </main>

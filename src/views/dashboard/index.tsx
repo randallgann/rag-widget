@@ -588,7 +588,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         <Heading level={3} className="mb-4">Dashboard Overview</Heading>
         <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-4">
           {/* Stats Cards */}
-          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:surface">
             <div className="flex items-center">
               <div className="mr-4 rounded-full bg-blue-100 p-3 dark:bg-blue-900/30">
                 <VideoCameraIcon className="h-6 w-6 text-blue-600 dark:text-blue-400" />
@@ -600,7 +600,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
             </div>
           </div>
           
-          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:surface">
             <div className="flex items-center">
               <div className="mr-4 rounded-full bg-indigo-100 p-3 dark:bg-indigo-900/30">
                 <CodeBracketIcon className="h-6 w-6 text-indigo-600 dark:text-indigo-400" />
@@ -612,7 +612,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
             </div>
           </div>
           
-          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:surface">
             <div className="flex items-center">
               <div className="mr-4 rounded-full bg-green-100 p-3 dark:bg-green-900/30">
                 <DocumentTextIcon className="h-6 w-6 text-green-600 dark:text-green-400" />
@@ -624,7 +624,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
             </div>
           </div>
           
-          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="rounded-lg border border-zinc-200 bg-white p-6 shadow-sm dark:surface">
             <div className="flex items-center">
               <div className="mr-4 rounded-full bg-purple-100 p-3 dark:bg-purple-900/30">
                 <svg className="h-6 w-6 text-purple-600 dark:text-purple-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -661,7 +661,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           </div>
           
           {channels.length > 0 ? (
-            <div className="rounded-lg border border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="rounded-lg border border-zinc-200 bg-white dark:surface">
               <ul className="divide-y divide-zinc-200 dark:divide-zinc-800">
                 {channels.map((channel) => (
                   <li key={channel.id} className="p-4 sm:p-6">
@@ -725,7 +725,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           {widgets.length > 0 ? (
             <div className="grid gap-4 sm:grid-cols-2">
               {widgets.map((widget) => (
-                <div key={widget.id} className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+                <div key={widget.id} className="rounded-lg border border-zinc-200 bg-white p-4 shadow-sm dark:surface">
                   <div className="mb-3 flex items-center justify-between">
                     <Heading level={4} className="font-medium">{widget.name}</Heading>
                     <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${
@@ -754,7 +754,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
               ))}
             </div>
           ) : (
-            <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center shadow-sm dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="rounded-lg border border-zinc-200 bg-white p-8 text-center shadow-sm dark:surface">
               <CodeBracketIcon className="mx-auto h-12 w-12 text-zinc-400" />
               <Heading level={4} className="mt-2 font-medium">No widgets yet</Heading>
               <Text color="subtle" className="mb-4">Create your first widget to embed on your website.</Text>
@@ -769,7 +769,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
 
       {/* Creator-only Studio features upsell card */}
       {isCreator && (
-        <div className="rounded-lg border border-zinc-200 bg-white p-8 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 mt-8">
+        <div className="rounded-lg border border-zinc-200 bg-white p-8 shadow-sm dark:surface mt-8">
           <Heading level={3} className="mb-2 font-medium">Studio features</Heading>
           <Text color="subtle" className="mb-4">
             Unlock advanced content ingestion and model options available on the Studio plan.

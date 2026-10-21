@@ -315,7 +315,7 @@ const ChannelsPage: React.FC<ChannelsPageProps> = ({ authenticatedFetch, user: i
       )}
 
       {channels.length > 0 ? (
-        <div className="bg-white rounded-lg shadow dark:bg-zinc-900">
+        <div className="bg-white rounded-lg shadow dark:surface">
           <Table>
             <TableHead>
               <TableRow>

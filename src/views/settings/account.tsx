@@ -301,7 +301,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
 
       <div className="space-y-8">
         {/* Profile Overview */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <div className="flex items-start space-x-6">
             <Avatar 
               src={user.picture} 
@@ -336,7 +336,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         </div>
 
         {/* Account Details */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <Heading level={3} className="text-lg font-medium mb-4">Account Details</Heading>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
             <div className="space-y-4">
@@ -394,7 +394,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         </div>
 
         {/* Token & Billing Status */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <Heading level={3} className="text-lg font-medium mb-4">Token & Billing Status</Heading>
           {billingLoading ? (
             <div className="flex items-center justify-center py-8">
@@ -470,7 +470,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
 
         {/* Developer API keys (T1): account-level /v1 keys. The section owns its own
             loading/error state, so a /api/keys failure cannot blank this page. */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <Heading level={3} className="text-lg font-medium mb-2">Developer API keys</Heading>
           <Text color="subtle" className="mb-4 text-sm">
             Keys for calling the Transcription API from your own code. See the API reference.
@@ -479,7 +479,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         </div>
 
         {/* Login History */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <Heading level={3} className="text-lg font-medium mb-4">Login History</Heading>
           <Text color="subtle" className="mb-4 text-sm">
             Recent login activity for your account. Review this periodically for any suspicious activity.
@@ -569,7 +569,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
         </div>
 
         {/* User Preferences */}
-        <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+        <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
           <Heading level={3} className="text-lg font-medium mb-4">User Preferences</Heading>
           <div className="bg-zinc-50 dark:bg-zinc-800 rounded-md p-4">
             <pre className="text-sm text-zinc-700 dark:text-zinc-300 overflow-x-auto">
@@ -580,7 +580,7 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
 
         {/* Raw API Response (Development Only) */}
         {process.env.NODE_ENV !== 'production' && rawUserData && (
-          <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+          <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
             <Heading level={3} className="text-lg font-medium mb-4">
               Raw API Response 
               <Badge color="yellow" className="ml-2">Development Only</Badge>

@@ -298,7 +298,7 @@ const DeveloperApiKeys: React.FC<DeveloperApiKeysProps> = ({ authenticatedFetch 
       {/* Create Key Modal */}
       {showCreateModal && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-md w-full mx-4 shadow-xl" role="dialog" aria-label="Create developer key">
+          <div className="bg-white rounded-lg p-6 max-w-md w-full mx-4 shadow-xl dark:surface-raised" role="dialog" aria-label="Create developer key">
             <div className="flex items-center justify-between mb-4">
               <Heading level={3}>Create Developer Key</Heading>
               <button onClick={closeCreateModal} className="p-1 hover:bg-gray-100 dark:hover:bg-zinc-800 rounded" title="Close">
@@ -371,7 +371,7 @@ const DeveloperApiKeys: React.FC<DeveloperApiKeysProps> = ({ authenticatedFetch 
       {/* Key Reveal Modal (show-once) */}
       {newKeyRevealed && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-lg w-full mx-4 shadow-xl">
+          <div className="bg-white rounded-lg p-6 max-w-lg w-full mx-4 shadow-xl dark:surface-raised">
             <div className="flex items-center gap-2 mb-4">
               <CheckIcon className="h-6 w-6 text-green-500" />
               <Heading level={3}>Developer Key Created</Heading>
@@ -407,7 +407,7 @@ const DeveloperApiKeys: React.FC<DeveloperApiKeysProps> = ({ authenticatedFetch 
       {/* Revoke Confirmation Dialog */}
       {confirmDeleteId && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white dark:bg-zinc-900 rounded-lg p-6 max-w-sm w-full mx-4 shadow-xl">
+          <div className="bg-white rounded-lg p-6 max-w-sm w-full mx-4 shadow-xl dark:surface-raised">
             <Heading level={3} className="mb-3">Revoke API Key</Heading>
             <Text className="text-gray-600 dark:text-gray-400 mb-6">
               Are you sure? This cannot be undone. Any integration using this key will stop working immediately.

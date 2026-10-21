@@ -253,7 +253,7 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
   // Show loading state if we're loading OR waiting for user info
   if (state.isLoading || (!userId || !userName)) {
     return (
-      <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+      <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
         <div className="animate-pulse">
           <div className="h-4 bg-zinc-200 dark:bg-zinc-700 rounded w-1/4 mb-4"></div>
           <div className="h-32 bg-zinc-200 dark:bg-zinc-700 rounded mb-4"></div>
@@ -268,7 +268,7 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
   const canSave = state.isDirty && !isOverLimit && state.currentDescription?.trim();
 
   return (
-    <div className="bg-white dark:bg-zinc-900 rounded-lg border border-zinc-200 dark:border-zinc-700 p-6">
+    <div className="bg-white rounded-lg border border-zinc-200 p-6 dark:surface">
       <div className="flex items-center justify-between mb-4">
         <div className="flex items-center space-x-3">
           <Heading level={3} className="text-lg font-medium">System Description</Heading>
@@ -302,7 +302,7 @@ export const SystemDescriptionSettings: React.FC<SystemDescriptionSettingsProps>
             <textarea
               value={state.currentDescription || ''}
               onChange={handleTextChange}
-              className="w-full h-32 p-3 border border-zinc-300 dark:border-zinc-600 rounded-md resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent dark:bg-zinc-800 dark:text-white"
+              className="w-full h-32 p-3 border border-zinc-300 dark:border-input-border rounded-md resize-none focus:ring-2 focus:ring-blue-500 focus:border-transparent dark:bg-input dark:text-white"
               placeholder="Enter system description..."
               disabled={state.isLoading}
             />
