@@ -30,7 +30,8 @@ jest.mock('@/views/channelOnboarding', () => ({
 
 import ChannelsPage from '../../../src/views/channels/index';
 
-const USER = { id: 'u1', email: 'a@example.com', name: 'Admin', role: 'admin' } as any;
+type PageProps = React.ComponentProps<typeof ChannelsPage>;
+const USER = { id: 'u1', email: 'a@example.com', name: 'Admin', role: 'admin' } as unknown as PageProps['user'];
 const base = { userId: 'u1', config: {}, status: 'active', createdAt: '2026-01-01T00:00:00Z', updatedAt: '2026-01-01T00:00:00Z' };
 const CHANNELS = [
   { ...base, id: 'ch1', name: 'With pending', description: 'a', videoStats: { total: 30, processed: 10, processing: 2, pending: 18, failed: 0 } },
@@ -38,7 +39,7 @@ const CHANNELS = [
 ];
 
 const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body });
-const fetchImpl = jest.fn(async (url: any) => {
+const fetchImpl = jest.fn(async (url: string) => {
   if (url === '/api/channels') return ok({ status: 'success', data: { channels: CHANNELS } });
   return ok({ status: 'success', data: { contexts: [] } });
 });
@@ -47,7 +48,7 @@ describe('channels list pending chip (Issue #33 R4)', () => {
   it('reads "Not processed: N" and never "Pending:"', async () => {
     render(
       <MemoryRouter initialEntries={['/channels']}>
-        <ChannelsPage authenticatedFetch={fetchImpl as any} user={USER} />
+        <ChannelsPage authenticatedFetch={fetchImpl as unknown as PageProps['authenticatedFetch']} user={USER} />
       </MemoryRouter>
     );
 
