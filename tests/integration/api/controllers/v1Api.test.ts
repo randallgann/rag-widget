@@ -289,11 +289,13 @@ jest.mock('../../../../src/services/widget/widgetService', () => ({
 
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
   __esModule: true,
+  InsufficientTokensError: class InsufficientTokensError extends Error {},
   tokenTrackingService: {
-    consumeTokensWithMultiplier: jest.fn().mockImplementation(() => Promise.resolve({
-      success: true, balance: 99250, trialTokens: 0,
-      tokensConsumed: 750, actualTokensUsed: 150, multiplier: 5
-    }))
+    // Kept only to prove nothing meters by tokens any more (Issue #16).
+    consumeTokensWithMultiplier: jest.fn(),
+    // The flat $0.02 query fee = usdMicrosToTokens(20_000) = 64 wallet tokens.
+    debitUsd: jest.fn().mockImplementation(() => Promise.resolve({ tokens: 64, alreadyDebited: false })),
+    broadcastBalanceUpdate: jest.fn().mockImplementation(() => Promise.resolve())
   }
 }));
 
@@ -302,6 +304,10 @@ import { setRedisClientForTests } from '../../../../src/config/redis';
 import { FakeRedis } from '../../../helpers/fakeRedis';
 import { widgetService } from '../../../../src/services/widget/widgetService';
 import { tokenTrackingService } from '../../../../src/services/billing/tokenTrackingService';
+import sequelize from '../../../../src/config/db';
+
+// The flat-fee debit runs in its own transaction; never reach a database from this suite.
+const tx = { id: 'tx' };
 
 const app = express();
 app.use(express.json());
@@ -318,6 +324,7 @@ describe('/v1 programmatic API', () => {
     // the idempotency store (all Redis-backed since M2)
     fakeRedis = new FakeRedis();
     setRedisClientForTests(fakeRedis as never);
+    jest.spyOn(sequelize, 'transaction').mockImplementation(((cb: (t: unknown) => unknown) => Promise.resolve(cb(tx))) as never);
   });
 
   // -------------------------------------------------------------------------
@@ -496,20 +503,22 @@ describe('/v1 programmatic API', () => {
           locator: {}
         })
       ]);
-      expect(res.body.usage).toMatchObject({ input_tokens: 100, output_tokens: 50 });
-      expect(res.body.usage.cost_usd).toBeGreaterThan(0);
+      expect(res.body.usage).toEqual({ input_tokens: 100, output_tokens: 50, cost_usd: 0.02, fee_usd: '0.02' });
     });
 
-    it('meters through the token engine with api_key_id attribution', async () => {
+    it('charges the flat $0.02 query fee to the channel owner with api_key_id attribution, never by tokens (Issue #16)', async () => {
       await request(app).post('/v1/query').set(asKey('valid-key')).send(goodBody);
-      expect(tokenTrackingService.consumeTokensWithMultiplier).toHaveBeenCalledWith(
+      expect(tokenTrackingService.debitUsd).toHaveBeenCalledTimes(1);
+      expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(
         OWNER,          // wallet owner
-        150,            // prompt + completion
-        expect.any(String),
-        'sess-1',
-        expect.any(String),
-        'key-a'         // per-key attribution (B5)
+        20_000,         // $0.02 in USD micros
+        'v1 channel query chan-a',
+        'key-a',        // per-key attribution (B5)
+        null,
+        tx,
+        'consumption'
       );
+      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('403s a read-only key (action scope enforcement)', async () => {
@@ -557,8 +566,8 @@ describe('/v1 programmatic API', () => {
       await new Promise(resolve => setImmediate(resolve));
 
       // The pre-gate cold-seeded 750 from Postgres, then the capture
-      // (tokensConsumed: 750) was INCRBY'd on top — next check needs no DB sum
-      expect(await fakeRedis.get('v1:spend:key-under-budget:202607')).toBe('1500');
+      // (the flat fee's 64 tokens) was INCRBY'd on top — next check needs no DB sum
+      expect(await fakeRedis.get('v1:spend:key-under-budget:202607')).toBe('814');
     });
 
     it('replays an identical Idempotency-Key without re-running the query', async () => {
@@ -622,11 +631,11 @@ describe('/v1 programmatic API', () => {
       expect((done!.usage as Record<string, unknown>).cost_usd).toBeUndefined();
     });
 
-    it('meters through the token engine on the streaming path', async () => {
+    it('charges the flat $0.02 query fee once on the streaming path, never by tokens (Issue #16 D3)', async () => {
       await request(app).post('/v1/chat').set(asKey('valid-key')).send(goodBody);
-      expect(tokenTrackingService.consumeTokensWithMultiplier).toHaveBeenCalledWith(
-        OWNER, 150, expect.any(String), 'sess-1', expect.any(String), 'key-a'
-      );
+      expect(tokenTrackingService.debitUsd).toHaveBeenCalledTimes(1);
+      expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(OWNER, 20_000, 'v1 channel query chan-a', 'key-a', null, tx, 'consumption');
+      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('403s a read-only key as problem+json BEFORE any stream byte', async () => {
@@ -812,6 +821,14 @@ describe('/v1 programmatic API', () => {
       const res = await request(app).get('/v1/jobs/job-unknown').set(asKey('developer-key'));
       expect(res.status).toBe(404);
       expect(res.headers['content-type']).toContain('application/problem+json');
+    });
+
+    it('POST /v1/collections/{id}/query by the owner\'s key: 200, the flat $0.02 to the owner (Issue #16)', async () => {
+      const res = await request(app).post('/v1/collections/col-a/query').set(asKey('developer-key')).send({ query: 'q' });
+      expect(res.status).toBe(200);
+      expect(res.body.usage).toEqual({ input_tokens: 100, output_tokens: 50, cost_usd: 0.02, fee_usd: '0.02' });
+      expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(OWNER, 20_000, 'v1 collection query col-a', 'key-dev', null, tx, 'consumption');
+      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('POST /v1/collections/{id}/query 404s a plain channel and 403s a key without query scope', async () => {

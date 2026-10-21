@@ -140,7 +140,7 @@ export async function recordSpendInRedis(keyId: string, tokensConsumed: number):
 /**
  * Pre-flight check before any LLM/pipeline spend (authorize half of
  * authorize->capture). A denial maps to HTTP 402. The actual capture happens
- * post-query via tokenTrackingService.consumeTokensWithMultiplier (which
+ * post-query as the flat query fee via tokenTrackingService.debitUsd (which
  * holds the SELECT ... FOR UPDATE row lock); an in-flight overshoot
  * completes and blocks the NEXT call here.
  */

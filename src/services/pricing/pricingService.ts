@@ -6,10 +6,10 @@
  * ALL MONEY IS INTEGER USD MICROS (1 USD = 1_000_000). Env values are decimal USD strings
  * and are parsed digit-by-digit, never through a float, so no float ever leaves this module.
  *
- * Defaults were decided by the owner on 2026-10-16 (docs/milestones/T1_BASELINE.md,
- * "Pricing — RESOLVED"): standard $0.10/min, whisper $0.25/min, query $0.05 flat. A query on a
- * PUBLIC collection costs $0.02 (owner decision 2026-10-21, TALKS_COLLECTION_PLAN.md §6 Q4).
- * The env vars override them per deployment.
+ * Defaults are the owner's rate card of 2026-10-21 (Issue #16, docs/milestones/ISSUE_16_REPRICING.md):
+ * standard $0.01/min, whisper $0.03/min, every query $0.02 flat. The public-collection query fee
+ * (TC1) keeps its own knob, now equal to the private one. They replace the 2026-10-16 card
+ * ($0.10 / $0.25 / $0.05). The env vars override them per deployment.
  */
 
 export type IngestQuality = 'standard' | 'whisper';
@@ -48,9 +48,9 @@ export interface IngestQuote {
 export const MICROS_PER_USD = 1_000_000;
 
 export const DEFAULT_PRICING: Readonly<PricingConfig> = Object.freeze({
-  standardUsdPerMinMicros: 100_000, // $0.10 per minute
-  whisperUsdPerMinMicros: 250_000, // $0.25 per minute
-  queryUsdMicros: 50_000, // $0.05 per query
+  standardUsdPerMinMicros: 10_000, // $0.01 per minute
+  whisperUsdPerMinMicros: 30_000, // $0.03 per minute
+  queryUsdMicros: 20_000, // $0.02 per query (channel or collection)
   publicQueryUsdMicros: 20_000, // $0.02 per query on a public collection
 });
 

@@ -52,8 +52,9 @@ function validateQueryBody(body: unknown): QueryBody {
  * POST /v1/query (scope: query) — retrieval-augmented query against a
  * channel's indexed knowledge with two-phase cost governance (B5). The
  * authorize half (402 on exhaustion) runs in the v1SpendPreGate middleware
- * BEFORE this controller; the capture half is the token engine post-consume
- * inside v1QueryService, which then reconciles the Redis counter.
+ * BEFORE this controller; the capture half is the flat query fee (Issue #16),
+ * debited from the channel owner inside v1QueryService, which then reconciles
+ * the Redis counter.
  */
 export const postQuery = async (req: Request, res: Response, next: NextFunction) => {
   try {

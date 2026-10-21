@@ -64,7 +64,7 @@ const createSourceRequest = z.discriminatedUnion('type', [
 export const PRICE_NOTE = 'Prices are the service defaults; `quote` returns the exact price.';
 /** The ingest price line (pricingService DEFAULT_PRICING; billed minutes = max(1, ceil(s/60))). */
 export const INGEST_PRICES =
-  '$0.10/min standard, $0.25/min whisper by default, 1-minute minimum per video.';
+  '$0.01/min standard, $0.03/min whisper by default, 1-minute minimum per video.';
 /** Polling guidance for the ingest tools and get_status. */
 /** The keyless (x402) sentence for the two payable tools (T4 R2). */
 export const X402_PAYABLE =
@@ -112,7 +112,7 @@ export const TOOLS: ToolDefinition[] = [
     description:
       'Run a retrieval-augmented query against a channel\'s indexed knowledge base and ' +
       'return a generated answer with citations. Maps to POST /v1/query. Requires the ' +
-      "key's `query` scope and access to the channel.",
+      "key's `query` scope and access to the channel. Charged: $0.02 flat per call by default. " + PRICE_NOTE,
     scope: 'query',
     readOnly: true,
     payable: false,
@@ -383,7 +383,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'query_collection',
     title: 'Query a collection',
     description:
-      'Charged: $0.05 flat per call by default, no token multiplier. Ask a question of a ' +
+      'Charged: $0.02 flat per call by default, no token multiplier. Ask a question of a ' +
       'collection and get a generated answer with citations. Maps to POST /v1/collections/{collectionId}/query. ' +
       'Query a collection once `get_status` says completed. ' +
       "With an API key it needs the key's `query` scope. " + X402_PAYABLE + ' ' +

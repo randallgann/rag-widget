@@ -238,7 +238,7 @@ describe('transcribe: committed work is never deleted', () => {
     expect(out.error).toBeInstanceOf(ProblemError);
     expect(out.error).toMatchObject({
       status: 402, detail: 'short by 9 tokens',
-      extensions: { quote_id: null, price_usd: '0.10', price_usd_micros: 100_000, billed_minutes: 1 },
+      extensions: { quote_id: null, price_usd: '0.01', price_usd_micros: 10_000, billed_minutes: 1 },
     });
     expect(store.channels.size).toBe(0);
     expect(store.kcs.size).toBe(0);

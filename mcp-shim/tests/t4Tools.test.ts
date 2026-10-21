@@ -80,7 +80,7 @@ const CASES: Case[] = [
     args: { collection_id: 'col_1', query: 'why?', session_id: 's1', idempotency_key: 'idem-q' },
     expected: { method: 'POST', path: '/collections/col_1/query', body: { query: 'why?', session_id: 's1' }, idempotencyKey: 'idem-q' },
     status: 200,
-    response: { answer: '42', citations: [], usage: { fee_usd: '0.05' } },
+    response: { answer: '42', citations: [], usage: { fee_usd: '0.02' } },
   },
 ];
 
@@ -222,10 +222,12 @@ describe('T4 tool descriptions and annotations', () => {
       expect(d).toContain(PRICE_NOTE);
     }
     for (const name of ['quote', 'transcribe', 'add_sources']) expect(byName(name).description).toContain(INGEST_PRICES);
-    expect(INGEST_PRICES).toContain('$0.10/min standard');
-    expect(INGEST_PRICES).toContain('$0.25/min whisper');
+    expect(INGEST_PRICES).toContain('$0.01/min standard');
+    expect(INGEST_PRICES).toContain('$0.03/min whisper');
     expect(INGEST_PRICES).toContain('1-minute minimum');
-    expect(byName('query_collection').description).toContain('$0.05 flat per call');
+    expect(byName('query_collection').description).toContain('$0.02 flat per call');
+    expect(byName('query_channel').description).toContain('$0.02 flat per call');
+    expect(byName('query_channel').description).toContain(PRICE_NOTE);
     for (const name of ['create_collection', 'get_status', 'get_transcript']) expect(byName(name).description).toMatch(/^Free\./);
     expect(byName('quote').description).toMatch(/^Free\./);
     expect(byName('quote').description).toContain('15 minutes');

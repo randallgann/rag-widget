@@ -631,15 +631,15 @@ describe('after settle, never a 402', () => {
 describe('settled collection query', () => {
   const QUERY = { query: 'what is said?' };
 
-  it('owner pays the flat fee: credit, query with billing flat under the payer principal, 200 + payment', async () => {
+  it('owner pays the flat fee: credit, query on the collection route under the payer principal, 200 + payment', async () => {
     const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
     const out = await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY);
     expect(out.status).toBe(200);
-    expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 50_000, 'x402:pay-1', 'pay-1', TX);
+    expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 20_000, 'x402:pay-1', 'pay-1', TX);
     expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
-      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), question: 'what is said?', billing: 'flat',
+      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), question: 'what is said?', route: 'collection',
     }));
-    expect(out.body).toMatchObject({ answer: 'yes', payment: { id: 'pay-1', tx_hash: HASH, amount_atomic: '50000' } });
+    expect(out.body).toMatchObject({ answer: 'yes', payment: { id: 'pay-1', tx_hash: HASH, amount_atomic: '20000' } });
     expect(mockTouch).toHaveBeenCalledWith('col-1');
     expect(payments[0].status).toBe('settled');
   });
@@ -671,7 +671,7 @@ describe('settled collection query', () => {
     mockQuery.mockImplementation(async () => { throw new Error('chat-copilot down'); });
     const out = await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY);
     expect(out.status).toBe(500);
-    expect(out.body).toMatchObject({ credited_usd: '0.05' });
+    expect(out.body).toMatchObject({ credited_usd: '0.02' });
     expect(payments[0].status).toBe('credited');
   });
 });
@@ -692,7 +692,7 @@ describe('settled query on a PUBLIC collection (TC1)', () => {
     expect(mockSettle).toHaveBeenCalledTimes(1);
     expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 20_000, 'x402:pay-1', 'pay-1', TX);
     expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
-      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), billing: 'flat',
+      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), route: 'collection',
       channel: expect.objectContaining({ id: 'col-1', userId: 'house' }),
       caller: { kind: 'payer', ip: undefined, payerAddress: payer, x402PaymentId: 'pay-1' },
     }));
@@ -701,6 +701,7 @@ describe('settled query on a PUBLIC collection (TC1)', () => {
   });
 
   it('the paid-half re-price follows the visibility: a payment signed at the private price no longer matches', async () => {
+    process.env.PRICE_QUERY_USD = '0.05'; // the two defaults are equal since Issue #16; keep the prices apart
     mockChannelFindOne.mockImplementation(async () => ({ ...PUBLIC, visibility: 'private', userId: 'payer-1' }));
     const s = await signFor('/collections/col-1/query', QUERY); payer = s.payer; valid(); settled();
     mockChannelFindOne.mockImplementation(async () => ({ ...PUBLIC }));

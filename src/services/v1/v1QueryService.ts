@@ -5,9 +5,8 @@ import Widget from '../../db/models/Widget';
 import { widgetService } from '../widget/widgetService';
 import sequelize from '../../config/db';
 import { tokenTrackingService, InsufficientTokensError } from '../billing/tokenTrackingService';
-import { tokensToUsd, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
+import { recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, publicQueryFee, queryFee } from '../pricing/pricingService';
-import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
 import { isPublicCollection, refusePublicSession } from './publicCollection';
 import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
@@ -147,8 +146,8 @@ export interface V1QueryResult {
     input_tokens: number;
     output_tokens: number;
     cost_usd: number;
-    /** Flat-fee mode only (collection query): the fee charged, as an exact decimal string. */
-    fee_usd?: string;
+    /** The flat fee charged, as an exact decimal string ("0.00" when free or uncharged). */
+    fee_usd: string;
     /** A public collection's free-allowance answer (TC1 D7); absent otherwise. */
     free?: true;
   };
@@ -184,14 +183,15 @@ export interface V1QueryParams {
   streaming?: boolean;
   onChunk?: (chunk: string) => void;
   /**
-   * 'tokens' (default, /v1/query and /v1/chat): token metering with the model multiplier.
-   * 'flat' (POST /v1/collections/{id}/query, T1): one flat queryFee() per call and NO
-   * token multiplier (lead decision). Either way the answer is produced first and charged
-   * after; an overshoot completes and the pre-gate blocks the next call.
-   * On a PUBLIC collection (TC1) 'flat' bills the CALLER the public fee, or uses its free
-   * allowance, and records a collection_query_events row.
+   * Every query costs one flat queryFee() (Issue #16: no token metering on any route). The
+   * answer is produced first and charged after; an overshoot completes and the pre-gate
+   * blocks the next call.
+   * 'channel' (default, /v1/query and /v1/chat): the private fee to the channel owner, whatever
+   * the visibility (Issue #16 D4: no public rules, even on the owner's own public collection).
+   * 'collection' (POST /v1/collections/{id}/query): on a PUBLIC collection (TC1) it bills the
+   * CALLER the public fee, or uses its free allowance, and records a collection_query_events row.
    */
-  billing?: 'tokens' | 'flat';
+  route?: 'channel' | 'collection';
   caller?: PublicQueryCaller;
 }
 
@@ -202,18 +202,9 @@ export interface V1QueryParams {
  * the vector store or the LLM directly.
  */
 class V1QueryService {
-  /**
-   * Model id used for token-multiplier pricing of /v1 queries. The underlying
-   * model is whatever chat-copilot runs; this must reference a model_pricing
-   * row for correct multipliers.
-   */
-  private get modelId(): string {
-    return process.env.V1_QUERY_MODEL_ID || config.kernelApi?.defaultModel || 'gpt-4';
-  }
-
   async query(params: V1QueryParams): Promise<V1QueryResult> {
     const { principal, channel, question } = params;
-    const publicCaller = params.billing === 'flat' && isPublicCollection(channel)
+    const publicCaller = params.route === 'collection' && isPublicCollection(channel)
       ? params.caller ?? { kind: principal.authMode === 'x402' ? 'payer' as const : 'key' as const }
       : undefined;
     if (publicCaller) {
@@ -254,68 +245,21 @@ class V1QueryService {
     }
     await this.clearStaleKernelFailure(channel);
 
-    const inputTokens = result.usage?.promptTokens || 0;
-    const outputTokens = result.usage?.completionTokens || 0;
-    const actualTokens = inputTokens + outputTokens;
-
-    if (params.billing === 'flat') {
-      const { feeCharged, free } = publicCaller
-        ? await this.chargePublic(principal, channel, publicCaller)
-        : { feeCharged: await this.chargeFlatFee(principal, channel.userId, queryFee(loadPricingConfig()), channel), free: false };
-      return {
-        answer: result.answer,
-        citations: await this.mapCitations(result.sources, channel),
-        session_id: sessionId,
-        usage: {
-          input_tokens: inputTokens,
-          output_tokens: outputTokens,
-          cost_usd: feeCharged / MICROS_PER_USD,
-          // D7 (R1): "0.00" on a free answer as on an uncharged one; usage.free alone marks free.
-          fee_usd: microsToUsdString(feeCharged),
-          ...(free && { free: true as const })
-        }
-      };
-    }
-
-    // Post-consume (capture half of authorize->capture, B5) through the
-    // existing token engine with per-key attribution. An overshoot here is
-    // allowed to complete — the pre-check blocks the NEXT call.
-    let tokensConsumed = 0;
-    if (actualTokens > 0) {
-      try {
-        const consumption = await tokenTrackingService.consumeTokensWithMultiplier(
-          channel.userId,
-          actualTokens,
-          this.modelId,
-          sessionId,
-          `v1 query on channel ${channel.id}`,
-          attributedKeyId(principal) ?? undefined
-        );
-        if (consumption.success) {
-          tokensConsumed = consumption.tokensConsumed;
-          // Reconcile the Redis pre-gate counter with the Postgres capture
-          // (B5 two-phase); best-effort, the counter TTL re-seeds on a miss. Keys only (F13).
-          if (principal.authMode !== 'x402') {
-            recordSpendInRedis(principal.keyId, tokensConsumed).catch(() => undefined);
-          }
-        } else {
-          logger.warn(
-            `v1 query completed but token capture failed for key ${principal.keyId}: ${consumption.error}`
-          );
-        }
-      } catch (error: any) {
-        logger.error(`v1 query token capture error for key ${principal.keyId}: ${error.message}`);
-      }
-    }
-
+    const { feeCharged, free } = publicCaller
+      ? await this.chargePublic(principal, channel, publicCaller)
+      : { feeCharged: await this.chargeFlatFee(principal, channel.userId, queryFee(loadPricingConfig()), channel), free: false };
     return {
       answer: result.answer,
       citations: await this.mapCitations(result.sources, channel),
       session_id: sessionId,
       usage: {
-        input_tokens: inputTokens,
-        output_tokens: outputTokens,
-        cost_usd: tokensToUsd(tokensConsumed)
+        // Informational (from chat-copilot); the charge is the flat fee, not their sum.
+        input_tokens: result.usage?.promptTokens || 0,
+        output_tokens: result.usage?.completionTokens || 0,
+        cost_usd: feeCharged / MICROS_PER_USD,
+        // D7 (R1): "0.00" on a free answer as on an uncharged one; usage.free alone marks free.
+        fee_usd: microsToUsdString(feeCharged),
+        ...(free && { free: true as const })
       }
     };
   }
@@ -398,11 +342,11 @@ class V1QueryService {
   }
 
   /**
-   * Flat-fee capture for a collection query: debit `fee` once from `billToUserId` (the owner on
-   * a private collection, the caller on a public one), as a 'consumption' row (so it counts as
-   * a query and as key spend), on its own short transaction. Returns the USD micros actually
-   * charged; 0 when the wallet could not cover it (logged, answer still returned — same
-   * overshoot policy as token metering).
+   * Flat-fee capture for a query: debit `fee` once from `billToUserId` (the channel or private
+   * collection's owner, or the caller on a public collection), as a 'consumption' row (so it
+   * counts as a query and as key spend), on its own short transaction. Returns the USD micros
+   * actually charged; 0 when the wallet could not cover it (logged, answer still returned: an
+   * overshoot completes and the pre-gate blocks the next call).
    */
   private async chargeFlatFee(principal: ProgrammaticPrincipal, billToUserId: string, fee: number, channel: Channel): Promise<number> {
     if (fee <= 0) {
@@ -412,7 +356,8 @@ class V1QueryService {
       const debit = await sequelize.transaction(t => tokenTrackingService.debitUsd(
         billToUserId,
         fee,
-        `v1 collection query ${channel.id}`,
+        // A collection keeps 'v1 collection query <id>': the dashboard counts its queries by that prefix.
+        `v1 ${channel.kind === 'collection' ? 'collection' : 'channel'} query ${channel.id}`,
         attributedKeyId(principal),
         null,
         t,
@@ -425,9 +370,9 @@ class V1QueryService {
       return fee;
     } catch (error: unknown) {
       if (error instanceof InsufficientTokensError) {
-        logger.warn(`v1 collection query answered but the flat fee could not be charged for key ${principal.keyId}: ${error.message}`);
+        logger.warn(`v1 query answered but the flat fee could not be charged for key ${principal.keyId}: ${error.message}`);
       } else {
-        logger.error(`v1 collection query fee capture error for key ${principal.keyId}: ${error instanceof Error ? error.message : error}`);
+        logger.error(`v1 query fee capture error for key ${principal.keyId}: ${error instanceof Error ? error.message : error}`);
       }
       return 0;
     }

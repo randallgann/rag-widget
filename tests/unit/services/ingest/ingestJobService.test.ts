@@ -276,7 +276,7 @@ describe('quote', () => {
 
     expect(q).toMatchObject({
       videos_accepted: 1, videos_already_in_collection: 1, videos_rejected: 0,
-      billed_minutes: 10, price_usd_micros: 1_000_000, price_usd: '1.00',
+      billed_minutes: 10, price_usd_micros: 100_000, price_usd: '0.10',
     });
     expect(q.quote_id).toMatch(/^qt_[A-Za-z0-9]{24}$/);
     expect(q.expires_at).not.toBeNull();
@@ -295,12 +295,20 @@ describe('quote', () => {
     mockRedis = { get: jest.fn(), set: jest.fn(() => Promise.reject(new Error('ECONNREFUSED'))) };
     const failing = await ingestJobService.quote(principal, collection, { url: V('aaaaaaaaaaa') });
     expect(failing.quote_id).toBeNull();
-    expect(failing.price_usd_micros).toBe(1_200_000);
+    expect(failing.price_usd_micros).toBe(120_000);
   });
 
   it('prices whisper at the whisper rate', async () => {
     const q = await ingestJobService.quote(principal, collection, { url: V('aaaaaaaaaaa'), quality: 'whisper' });
-    expect(q.price_usd_micros).toBe(12 * 250_000);
+    expect(q.price_usd_micros).toBe(12 * 30_000);
+  });
+
+  it('Issue #16 rate card: a 40-minute talk quotes $0.40 standard, $1.20 whisper (the transcript cache is not a pricing input)', async () => {
+    mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 2400)], rejected: [] }));
+    const standard = await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa') });
+    expect(standard).toMatchObject({ billed_minutes: 40, price_usd_micros: 400_000, price_usd: '0.40' });
+    const whisper = await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa'), quality: 'whisper' });
+    expect(whisper).toMatchObject({ billed_minutes: 40, price_usd_micros: 1_200_000, price_usd: '1.20' });
   });
 });
 
@@ -364,7 +372,7 @@ describe('accept', () => {
         set: jest.fn((k: unknown, v: unknown) => { store.set(k as string, v as string); return Promise.resolve('OK'); }),
       };
       mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 60), vid('bbbbbbbbbbb', 120)], rejected: [] }));
-      delete process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
+      process.env.PRICE_INGEST_STANDARD_USD_PER_MIN = '0.10';
 
       const q = await ingestJobService.quote(principal, collection, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
       expect(q.price_usd_micros).toBe(300_000); // 3 min x $0.10
@@ -460,7 +468,7 @@ describe('accept', () => {
     await ingestJobService.accept(principal, collection, { quote_id: 'qt_abc', url: V('aaaaaaaaaaa') });
 
     expect(mockResolveVideos).toHaveBeenCalled();
-    expect(mockCheckIngestBudget).toHaveBeenCalledWith(principal, 1_000_000);
+    expect(mockCheckIngestBudget).toHaveBeenCalledWith(principal, 100_000);
   });
 
   it('400 for an unknown quote_id with no sources to fall back on', async () => {
@@ -538,7 +546,7 @@ describe('quotes before a collection exists (T1-P3 ruling 3)', () => {
     const q = await ingestJobService.quote(principal, null, { urls: [V('aaaaaaaaaaa'), V('bbbbbbbbbbb')] });
 
     expect(VideoMock.findAll).not.toHaveBeenCalled();
-    expect(q).toMatchObject({ videos_accepted: 2, videos_already_in_collection: 0, price_usd_micros: 3_000_000 });
+    expect(q).toMatchObject({ videos_accepted: 2, videos_already_in_collection: 0, price_usd_micros: 300_000 });
     expect(JSON.parse(store.get(`v1:quote:key-1:${q.quote_id}`) as string)).toMatchObject({ channelId: null, userId: 'user-1' });
   });
 
@@ -548,7 +556,7 @@ describe('quotes before a collection exists (T1-P3 ruling 3)', () => {
     await ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string });
 
     expect(mockResolveVideos).toHaveBeenCalledTimes(1); // only the quote expanded
-    expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 3_000_000, expect.any(String), 'key-1', 'job-1', tx);
+    expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 300_000, expect.any(String), 'key-1', 'job-1', tx);
     expect(IngestJobMock.create).toHaveBeenCalledWith(expect.objectContaining({ channelId: 'col-1', quoteId: q.quote_id }), { transaction: tx });
   });
 
@@ -566,7 +574,7 @@ describe('quotes before a collection exists (T1-P3 ruling 3)', () => {
     await ingestJobService.accept(principal, collection, { quote_id: q.quote_id as string });
 
     const charged = (mockDebitUsd.mock.calls[0] as unknown[])[1] as number;
-    expect(charged).toBe(1_000_000); // only a's 10 minutes; b is already there
+    expect(charged).toBe(100_000); // only a's 10 minutes; b is already there
     expect(charged).toBeLessThanOrEqual(q.price_usd_micros);
     expect((VideoMock.bulkCreate.mock.calls[0][0] as Row[]).map(r => r.youtubeId)).toEqual(['aaaaaaaaaaa']);
   });
@@ -1009,9 +1017,9 @@ describe('issue #25: quote and job responses an agent can act on', () => {
       channelOf({ somechannel: { videos: [vid('aaaaaaaaaaa', 600), vid('bbbbbbbbbbb', 61)] } });
       const q = await ingestJobService.quote(principal, null, { urls: [sent, CH] });
       expect(q.lines).toEqual([
-        { youtubeId: 'aaaaaaaaaaa', minutes: 10, usdMicros: 1_000_000, free: false,
+        { youtubeId: 'aaaaaaaaaaa', minutes: 10, usdMicros: 100_000, free: false,
           title: 'T aaaaaaaaaaa', duration_seconds: 600, source: sent, source_channel_title: 'Src' },
-        { youtubeId: 'bbbbbbbbbbb', minutes: 2, usdMicros: 200_000, free: false,
+        { youtubeId: 'bbbbbbbbbbb', minutes: 2, usdMicros: 20_000, free: false,
           title: 'T bbbbbbbbbbb', duration_seconds: 61, source: CH, source_channel_title: 'Src' },
       ]);
     });
@@ -1019,7 +1027,12 @@ describe('issue #25: quote and job responses an agent can act on', () => {
 
   describe('D5 wallet (keyed only)', () => {
     beforeEach(() => {
+      // The funds boundary below is drawn at a $1.00 quote: 10 minutes at $0.10/min (pinned, not the default).
+      process.env.PRICE_INGEST_STANDARD_USD_PER_MIN = '0.10';
       mockResolveVideos.mockImplementation(() => Promise.resolve({ videos: [vid('aaaaaaaaaaa', 600)], rejected: [] }));
+    });
+    afterEach(() => {
+      delete process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
     });
     // $1.00 = 3165 tokens (ceil of 1_000_000 / 316)
     it.each([

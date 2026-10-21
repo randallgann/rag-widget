@@ -171,7 +171,7 @@ describe('the unpaid 402 (price discovery)', () => {
     const out = await run('POST', '/collections/col-1/query', x402Headers(), { query: 'q' });
     expect(out.status).toBe(402);
     const accept = (out.body as { accepts: Record<string, unknown>[] }).accepts[0];
-    expect(accept.amount).toBe('50000'); // pricingService default query fee: $0.05
+    expect(accept.amount).toBe('20000'); // pricingService default query fee: $0.02 (Issue #16)
     expect(accept.extra).toEqual({ name: 'USDC', version: '2' });
     expect(mockQuote).not.toHaveBeenCalled();
   });

@@ -3,7 +3,7 @@
   "name": "io.llmexpert/transcription",
   "title": "LLMExpert: cited Q&A over YouTube videos",
   "description": "Ask cited questions across sets of YouTube videos, and get their transcripts. API key or x402 USDC.",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "websiteUrl": "https://llmexpert.io",
   "remotes": [
     {

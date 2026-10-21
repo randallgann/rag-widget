@@ -365,7 +365,7 @@ async function answerFreePublicQuery(req: Request, res: Response, collectionId: 
     principal: { ...ANONYMOUS_QUERY_PRINCIPAL, allowedChannelIds: [] },
     channel: collection,
     question: body.query,
-    billing: 'flat',
+    route: 'collection',
     caller: { kind: 'anon', ip: req.ip, freeUnit: unit },
   });
   res.status(200).json(result);

@@ -102,7 +102,7 @@ describe('an unsigned query on a public collection', () => {
     expect(calls).toEqual([]);
     expect(mockConsumeFree).toHaveBeenCalledWith({ kind: 'ip', ip: '203.0.113.7' });
     expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
-      channel: PUBLIC, question: 'q', billing: 'flat', caller: { kind: 'anon', ip: '203.0.113.7', freeUnit: UNIT },
+      channel: PUBLIC, question: 'q', route: 'collection', caller: { kind: 'anon', ip: '203.0.113.7', freeUnit: UNIT },
       principal: expect.objectContaining({ authMode: 'x402', keyId: 'x402', scopes: ['query'] }),
     }));
     expect(mockQuery.mock.calls[0][0]).not.toHaveProperty('sessionId');
@@ -148,10 +148,10 @@ describe('an unsigned query on a public collection', () => {
 });
 
 describe('private collections are unchanged', () => {
-  it('the 402 at $0.05, no allowance consulted, no body validation', async () => {
+  it('the 402 at the private fee ($0.02 since Issue #16), no allowance consulted, no body validation', async () => {
     const out = await run('/collections/col-priv/query', {});
     expect(out.status).toBe(402);
-    expect((out.body as { accepts: Record<string, unknown>[] }).accepts[0].amount).toBe('50000');
+    expect((out.body as { accepts: Record<string, unknown>[] }).accepts[0].amount).toBe('20000');
     expect(mockConsumeFree).not.toHaveBeenCalled();
     expect(mockVideoCount).not.toHaveBeenCalled();
   });

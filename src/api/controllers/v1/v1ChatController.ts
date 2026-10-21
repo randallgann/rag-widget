@@ -64,6 +64,9 @@ function sseWrite(res: Response, payload: unknown): void {
  * what lets the client map 400/401/402/403/404/429 to distinct states. Once the
  * 200 + text/event-stream headers are out, a mid-stream failure can only close
  * the stream cleanly; the client treats a closed stream as end-of-turn.
+ *
+ * A turn costs the flat query fee, like POST /v1/query (Issue #16 D3); the done
+ * event reports tokens only, never a cost.
  */
 export const postChat = async (req: Request, res: Response, next: NextFunction) => {
   let streamStarted = false;

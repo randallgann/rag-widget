@@ -358,8 +358,8 @@ export const getJob = async (req: Request, res: Response, next: NextFunction) =>
 };
 
 /**
- * POST /v1/collections/{collectionId}/query (scope: query) — same request and response
- * as /v1/query, charged one flat fee and no token multiplier; usage gains fee_usd.
+ * POST /v1/collections/{collectionId}/query (scope: query) — same request, response and
+ * flat fee as /v1/query (Issue #16), with no token multiplier.
  * A PUBLIC collection (TC1) answers any caller with the query scope: the caller pays the
  * public fee or uses its daily free allowance, and session_id is refused (single-turn).
  */
@@ -375,7 +375,7 @@ export const queryCollection = async (req: Request, res: Response, next: NextFun
       channel: collection,
       question: body.query,
       sessionId: body.session_id,
-      billing: 'flat',
+      route: 'collection',
       caller: { kind: principal.authMode === 'x402' ? 'payer' : 'key', ip: req.ip }
     });
 

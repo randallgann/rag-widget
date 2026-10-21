@@ -468,7 +468,7 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
       channel: collection!,
       question: query!.query,
       sessionId: query!.session_id,
-      billing: 'flat',
+      route: 'collection',
       // A public collection bills the payer the public fee the credit just covered (TC1 D3).
       caller: { kind: 'payer', ip: req.ip, payerAddress: verified.payer, x402PaymentId: payment.id },
     });

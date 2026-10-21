@@ -34,7 +34,6 @@ jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
     __esModule: true,
     InsufficientTokensError,
     tokenTrackingService: {
-      consumeTokensWithMultiplier: () => Promise.resolve({ success: true, tokensConsumed: 10 }),
       debitUsd: () => Promise.resolve({ tokens: 159, alreadyDebited: false }),
       broadcastBalanceUpdate: () => Promise.resolve(),
     },
@@ -42,7 +41,6 @@ jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
 });
 jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
-  tokensToUsd: () => 0,
   recordSpendInRedis: () => Promise.resolve(),
 }));
 const mockVideoFindAll = jest.fn<(...args: unknown[]) => Promise<unknown[]>>();
@@ -86,7 +84,7 @@ beforeEach(() => {
   mockRead.mockResolvedValue(segments(20));
 });
 
-const run = (billing: 'tokens' | 'flat' = 'tokens') => v1QueryService.query({ principal, channel, question: 'q', billing });
+const run = (route: 'channel' | 'collection' = 'channel') => v1QueryService.query({ principal, channel, question: 'q', route });
 
 describe('mapCitations', () => {
   it('maps video_<uuid>_NNN and video_<ytid>_NNN to source ids, resolves urls, and leaves unknown ids raw', async () => {
@@ -142,9 +140,9 @@ describe('mapCitations', () => {
     expect(citations[0]).toMatchObject({ source_id: UUID, locator: {} });
   });
 
-  it.each(['tokens', 'flat'] as const)('%s billing returns the same non-empty citations', async (billing) => {
+  it.each(['channel', 'collection'] as const)('the %s route returns the same non-empty citations', async (route) => {
     mockSources = [source(`video_${UUID}_003`, 0.9)];
-    const { citations } = await run(billing);
+    const { citations } = await run(route);
     expect(citations).toEqual([expect.objectContaining({ source_id: UUID, locator: { url: 'https://www.youtube.com/watch?v=aaaaaaaaaaa&t=181', start_seconds: 3 * 60.5 } })]);
   });
 });

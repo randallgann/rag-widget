@@ -406,14 +406,14 @@ describe('getJob', () => {
 });
 
 describe('queryCollection', () => {
-  it("queries with billing 'flat' and returns the service result", async () => {
+  it("queries on the collection route and returns the service result", async () => {
     const result = { answer: 'a', citations: [], session_id: 's', usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0.05, fee_usd: '0.05' } };
     mockQuery.mockImplementation(() => Promise.resolve(result));
 
     const out = await call(queryCollection, { params: { collectionId: 'col-1' }, body: { query: 'what?', session_id: 's' } });
 
     expect(out.body).toBe(result);
-    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ question: 'what?', sessionId: 's', billing: 'flat', channel: expect.objectContaining({ id: 'col-1' }) }));
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({ question: 'what?', sessionId: 's', route: 'collection', channel: expect.objectContaining({ id: 'col-1' }) }));
   });
 
   it('404s a plain channel; 403 without query scope; 400 without a query', async () => {
@@ -436,7 +436,7 @@ describe('queryCollection on a PUBLIC collection (TC1)', () => {
     const out = await call(queryCollection, { params: { collectionId: 'col-pub' }, body: { query: 'q' }, principal: outsider() });
     expect(out.error).toBeUndefined();
     expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
-      billing: 'flat', channel: expect.objectContaining({ id: 'col-pub' }), caller: { kind: 'key', ip: '1.2.3.4' },
+      route: 'collection', channel: expect.objectContaining({ id: 'col-pub' }), caller: { kind: 'key', ip: '1.2.3.4' },
     }));
   });
 

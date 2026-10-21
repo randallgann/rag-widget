@@ -11,7 +11,6 @@ jest.mock('../../../../src/config/db', () => ({
   __esModule: true,
   default: { transaction: (cb: (t: unknown) => unknown) => Promise.resolve(cb(tx)) },
 }));
-jest.mock('../../../../src/config/environment', () => ({ __esModule: true, config: { kernelApi: { defaultModel: 'gpt-4' } } }));
 jest.mock('../../../../src/config/logger', () => ({
   __esModule: true,
   logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() },
@@ -38,7 +37,6 @@ jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
     __esModule: true,
     InsufficientTokensError,
     tokenTrackingService: {
-      consumeTokensWithMultiplier: () => Promise.resolve({ success: true, tokensConsumed: 0 }),
       debitUsd: (...a: unknown[]) => mockDebitUsd(...a),
       broadcastBalanceUpdate: () => Promise.resolve(),
     },
@@ -47,7 +45,6 @@ jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
 const mockRecordSpend = jest.fn(() => Promise.resolve());
 jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
-  tokensToUsd: (t: number) => Math.round(t * 0.316) / 1000,
   recordSpendInRedis: (...a: unknown[]) => mockRecordSpend(...(a as [])),
 }));
 
@@ -103,7 +100,7 @@ beforeEach(() => {
 describe('keyed caller on a public collection', () => {
   it('a free unit: nothing is debited, fee_usd "0.00", free: true, one free event with the key fields', async () => {
     mockConsumeFree.mockResolvedValue({ callerKey: 'v1:free:u:user-caller:20261021', globalKey: 'v1:free:all:20261021' });
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat', caller: { kind: 'key', ip: '203.0.113.7' } });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection', caller: { kind: 'key', ip: '203.0.113.7' } });
 
     expect(mockConsumeFree).toHaveBeenCalledWith({ kind: 'user', userId: 'user-caller' });
     expect(mockDebitUsd).not.toHaveBeenCalled();
@@ -117,7 +114,7 @@ describe('keyed caller on a public collection', () => {
   });
 
   it('no allowance left: the CALLER is debited $0.02, the owner never; a paid event', async () => {
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat', caller: { kind: 'key' } });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection', caller: { kind: 'key' } });
 
     expect(mockDebitUsd).toHaveBeenCalledTimes(1);
     expect(mockDebitUsd).toHaveBeenCalledWith('user-caller', 20_000, 'v1 collection query col-pub', 'key-caller', null, tx, 'consumption');
@@ -131,28 +128,28 @@ describe('keyed caller on a public collection', () => {
   it('follows PRICE_PUBLIC_QUERY_USD, and PRICE_QUERY_USD does not move it', async () => {
     process.env.PRICE_PUBLIC_QUERY_USD = '0.03';
     process.env.PRICE_QUERY_USD = '0.09';
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(mockDebitUsd).toHaveBeenCalledWith('user-caller', 30_000, expect.any(String), 'key-caller', null, tx, 'consumption');
     expect(result.usage.fee_usd).toBe('0.03');
   });
 
   it('a wallet that cannot cover it: answered, charged 0, an uncharged event', async () => {
     mockDebitUsd.mockRejectedValue(new InsufficientTokensError('short', { required: 64, available: 0, trialTokens: 0, paidTokens: 0 }));
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(result.answer).toBe('Use streaming.');
     expect(result.usage).toMatchObject({ cost_usd: 0, fee_usd: '0.00' });
     expect(mockRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'uncharged', feeUsdMicros: 0 }));
   });
 
   it('without a caller the principal decides: a key consumes from its account', async () => {
-    await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(mockConsumeFree).toHaveBeenCalledWith({ kind: 'user', userId: 'user-caller' });
     expect(mockRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ callerKind: 'key' }));
   });
 
   it('the owner querying its own public collection follows the public rules (D3)', async () => {
     const owner = { ...keyed, ownerUserId: 'house-owner', keyId: 'key-house' };
-    await v1QueryService.query({ principal: owner, channel: pub, question: 'q', billing: 'flat' });
+    await v1QueryService.query({ principal: owner, channel: pub, question: 'q', route: 'collection' });
     expect(mockConsumeFree).toHaveBeenCalledWith({ kind: 'user', userId: 'house-owner' });
     expect(mockDebitUsd).toHaveBeenCalledWith('house-owner', 20_000, expect.any(String), 'key-house', null, tx, 'consumption');
   });
@@ -161,7 +158,7 @@ describe('keyed caller on a public collection', () => {
 describe('x402 callers on a public collection', () => {
   it('a signed payer always pays: no allowance, debits the payer 20_000, a paid event with the payment', async () => {
     const result = await v1QueryService.query({
-      principal: payer, channel: pub, question: 'q', billing: 'flat',
+      principal: payer, channel: pub, question: 'q', route: 'collection',
       caller: { kind: 'payer', ip: '198.51.100.2', payerAddress: '0xabc', x402PaymentId: 'pay-1' },
     });
     expect(mockConsumeFree).not.toHaveBeenCalled();
@@ -176,7 +173,7 @@ describe('x402 callers on a public collection', () => {
 
   it('an anonymous caller with its pre-consumed unit: nothing billed, free, an anon event', async () => {
     const result = await v1QueryService.query({
-      principal: anon, channel: pub, question: 'q', billing: 'flat', caller: { kind: 'anon', ip: '198.51.100.9', freeUnit: UNIT },
+      principal: anon, channel: pub, question: 'q', route: 'collection', caller: { kind: 'anon', ip: '198.51.100.9', freeUnit: UNIT },
     });
     expect(mockConsumeFree).not.toHaveBeenCalled();
     expect(mockDebitUsd).not.toHaveBeenCalled();
@@ -190,7 +187,7 @@ describe('a failed query on a public collection', () => {
   it('refunds the pre-consumed unit, writes a failed event, and rethrows', async () => {
     mockExecute.mockRejectedValue(new Error('kernel down'));
     await expect(v1QueryService.query({
-      principal: anon, channel: pub, question: 'q', billing: 'flat', caller: { kind: 'anon', ip: '198.51.100.9', freeUnit: UNIT },
+      principal: anon, channel: pub, question: 'q', route: 'collection', caller: { kind: 'anon', ip: '198.51.100.9', freeUnit: UNIT },
     })).rejects.toThrow('kernel down');
     expect(mockRefundFree).toHaveBeenCalledWith(UNIT);
     expect(mockRecordEvent).toHaveBeenCalledTimes(1);
@@ -200,7 +197,7 @@ describe('a failed query on a public collection', () => {
 
   it('a keyed failure consumed nothing and refunds nothing, but is recorded', async () => {
     mockExecute.mockRejectedValue(new Error('kernel down'));
-    await expect(v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' })).rejects.toThrow('kernel down');
+    await expect(v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' })).rejects.toThrow('kernel down');
     expect(mockConsumeFree).not.toHaveBeenCalled();
     expect(mockRefundFree).not.toHaveBeenCalled();
     expect(mockRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'failed', callerKind: 'key' }));
@@ -208,14 +205,14 @@ describe('a failed query on a public collection', () => {
 
   it('an event write failure never fails the answer', async () => {
     mockRecordEvent.mockRejectedValue(new Error('insert failed'));
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(result.answer).toBe('Use streaming.');
   });
 });
 
 describe('sessions (D5)', () => {
   it('a supplied session_id on a public collection is a 400 before anything runs', async () => {
-    const error = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', sessionId: 'sess-of-someone', billing: 'flat' })
+    const error = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', sessionId: 'sess-of-someone', route: 'collection' })
       .catch((e: unknown) => e);
     expect(error).toBeInstanceOf(ProblemError);
     expect((error as ProblemError).status).toBe(400);
@@ -226,43 +223,67 @@ describe('sessions (D5)', () => {
   });
 
   it('a public answer still returns its new session_id', async () => {
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(result.session_id).toBe('sess-new');
   });
 
   it('a private collection still reuses its session', async () => {
     mockGetCachedSession.mockResolvedValue({ id: 'sess-mine', widgetId: 'v1:col-priv' });
-    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', sessionId: 'sess-mine', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', sessionId: 'sess-mine', route: 'collection' });
     expect(result.session_id).toBe('sess-mine');
   });
 });
 
 describe('private collections are unchanged', () => {
-  it('the owner is debited $0.05, no allowance, no event', async () => {
-    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', billing: 'flat', caller: { kind: 'key', ip: '203.0.113.7' } });
-    expect(mockDebitUsd).toHaveBeenCalledWith('house-owner', 50_000, 'v1 collection query col-priv', 'key-caller', null, tx, 'consumption');
+  it('the owner is debited the private fee ($0.02, Issue #16), no allowance, no event', async () => {
+    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', route: 'collection', caller: { kind: 'key', ip: '203.0.113.7' } });
+    expect(mockDebitUsd).toHaveBeenCalledWith('house-owner', 20_000, 'v1 collection query col-priv', 'key-caller', null, tx, 'consumption');
     expect(mockConsumeFree).not.toHaveBeenCalled();
     expect(mockRecordEvent).not.toHaveBeenCalled();
-    expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0.05, fee_usd: '0.05' });
+    expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0.02, fee_usd: '0.02' });
   });
 
-  it('/v1/query (token billing) on a public collection is not a public query: no allowance, no event', async () => {
-    await v1QueryService.query({ principal: keyed, channel: pub, question: 'q' });
-    expect(mockConsumeFree).not.toHaveBeenCalled();
-    expect(mockRecordEvent).not.toHaveBeenCalled();
+  it('follows PRICE_QUERY_USD, and PRICE_PUBLIC_QUERY_USD does not move it', async () => {
+    process.env.PRICE_QUERY_USD = '0.05';
+    process.env.PRICE_PUBLIC_QUERY_USD = '0.03';
+    await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', route: 'collection' });
+    expect(mockDebitUsd).toHaveBeenCalledWith('house-owner', 50_000, expect.any(String), 'key-caller', null, tx, 'consumption');
   });
 
   it('a private collection cites whole passages', async () => {
     mockExecute.mockResolvedValue(answer(LONG));
-    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: priv, question: 'q', route: 'collection' });
     expect(result.citations[0].snippet).toBe(LONG);
+  });
+});
+
+describe('Issue #16 D4: the channel route (/v1/query, /v1/chat) on the owner\'s own public collection', () => {
+  const owner: ProgrammaticPrincipal = { ...keyed, ownerUserId: 'house-owner', keyId: 'key-house' };
+
+  it('the private fee to the owner, session_id accepted, no allowance, no event', async () => {
+    mockGetCachedSession.mockResolvedValue({ id: 'sess-mine', widgetId: 'v1:col-pub' });
+    process.env.PRICE_PUBLIC_QUERY_USD = '0.03'; // the public knob does not apply here
+    const result = await v1QueryService.query({ principal: owner, channel: pub, question: 'q', sessionId: 'sess-mine' });
+    expect(result.session_id).toBe('sess-mine');
+    expect(mockDebitUsd).toHaveBeenCalledTimes(1);
+    expect(mockDebitUsd).toHaveBeenCalledWith('house-owner', 20_000, 'v1 collection query col-pub', 'key-house', null, tx, 'consumption');
+    expect(mockConsumeFree).not.toHaveBeenCalled();
+    expect(mockRecordEvent).not.toHaveBeenCalled();
+    expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0.02, fee_usd: '0.02' });
+  });
+
+  it('a failure there refunds nothing and records nothing', async () => {
+    mockExecute.mockRejectedValue(new Error('kernel down'));
+    await expect(v1QueryService.query({ principal: owner, channel: pub, question: 'q' })).rejects.toThrow('kernel down');
+    expect(mockRefundFree).not.toHaveBeenCalled();
+    expect(mockRecordEvent).not.toHaveBeenCalled();
   });
 });
 
 describe('excerpts (D6)', () => {
   it('a public collection cuts each snippet to at most 400 characters at a word boundary, with "…"', async () => {
     mockExecute.mockResolvedValue(answer(LONG));
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     const snippet = result.citations[0].snippet!;
     expect(snippet.length).toBeLessThanOrEqual(PUBLIC_SNIPPET_MAX_CHARS);
     expect(snippet.endsWith('word…')).toBe(true);
@@ -270,7 +291,7 @@ describe('excerpts (D6)', () => {
   });
 
   it('a short public snippet is untouched', async () => {
-    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', billing: 'flat' });
+    const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(result.citations[0].snippet).toBe('A passage long enough to be cited as a substantive snippet here.');
   });
 

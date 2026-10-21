@@ -44,11 +44,11 @@ describe('registry server.json', () => {
 
   it('its version is the shim version, and initialize reports it', async () => {
     expect(server.version).toBe(SERVER_VERSION);
-    expect(SERVER_VERSION).toBe('0.2.1');
+    expect(SERVER_VERSION).toBe('0.2.2');
     expect(JSON.parse(fs.readFileSync(path.join(__dirname, '../package.json'), 'utf8')).version).toBe(SERVER_VERSION);
     const harness = await startHarness(() => jsonResponse(200, {}));
     const client = await connectClient(harness.url);
-    expect(client.getServerVersion()?.version).toBe('0.2.1');
+    expect(client.getServerVersion()?.version).toBe('0.2.2');
     await client.close();
     await harness.close();
   });

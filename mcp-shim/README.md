@@ -28,6 +28,8 @@ per-session state.
 | `add_source`     | `POST /v1/channels/{id}/sources`      | `write` |
 | `get_usage`      | `GET /v1/usage`                       | `read`  |
 
+`query_channel` is charged $0.02 flat per call by default, like `query_collection`.
+
 Collection tools (T4). `transcribe` and `query_collection` are also payable by
 x402 without a key (see Paid MCP below). Prices are the service **defaults**; `quote` returns the
 exact price for a given request, and its `quote_id` (valid 15 minutes) charges
@@ -36,12 +38,12 @@ exactly that price on `transcribe` / `add_sources`.
 | MCP tool            | `/v1` request                                | Scope   | Price (default)                                   |
 |---------------------|----------------------------------------------|---------|---------------------------------------------------|
 | `quote`             | `POST /v1/quote`                             | `read`  | free                                              |
-| `transcribe`        | `POST /v1/transcribe`                        | `write` | $0.10/min standard, $0.25/min whisper, 1-min min. per video |
+| `transcribe`        | `POST /v1/transcribe`                        | `write` | $0.01/min standard, $0.03/min whisper, 1-min min. per video |
 | `create_collection` | `POST /v1/collections`                       | `write` | free                                              |
 | `add_sources`       | `POST /v1/collections/{id}/sources`          | `write` | as `transcribe`; videos already in it are free    |
 | `get_status`        | `GET /v1/jobs/{id}`                          | `read`  | free                                              |
 | `get_transcript`    | `GET /v1/videos/{youtubeId}/transcript`      | `read`  | free                                              |
-| `query_collection`  | `POST /v1/collections/{id}/query`            | `query` | $0.05 flat per call                               |
+| `query_collection`  | `POST /v1/collections/{id}/query`            | `query` | $0.02 flat per call                               |
 
 After `transcribe` or `add_sources`, poll `get_status` every 10–30 s until
 `status` is `completed`, `partial` or `failed`; `completed` means every accepted

@@ -3,6 +3,7 @@ import {
   billableMinutes,
   DEFAULT_PRICING,
   loadPricingConfig,
+  microsToUsdString,
   priceIngest,
   PricingConfig,
   publicQueryFee,
@@ -125,19 +126,61 @@ describe('publicQueryFee and queryFeeFor (TC1 D1)', () => {
   });
 });
 
+describe('the default rate card (Issue #16)', () => {
+  const defaults = loadPricingConfig({});
+
+  it('a 40-minute talk quotes $0.40 standard and $1.20 whisper', () => {
+    const standard = priceIngest([{ youtubeId: 'talk', durationSeconds: 2400, alreadyInCollection: false }], 'standard', defaults);
+    expect(standard).toEqual({ billedMinutes: 40, priceUsdMicros: 400_000, lines: [{ youtubeId: 'talk', minutes: 40, usdMicros: 400_000, free: false }] });
+    expect(microsToUsdString(standard.priceUsdMicros)).toBe('0.40');
+    const whisper = priceIngest([{ youtubeId: 'talk', durationSeconds: 2400, alreadyInCollection: false }], 'whisper', defaults);
+    expect(whisper.priceUsdMicros).toBe(1_200_000);
+    expect(microsToUsdString(whisper.priceUsdMicros)).toBe('1.20');
+  });
+
+  it.each([0, null, undefined])('a %p-second video bills the 1-minute minimum ($0.01)', (durationSeconds) => {
+    expect(priceIngest([{ youtubeId: 'v', durationSeconds, alreadyInCollection: false }], 'standard', defaults).priceUsdMicros).toBe(10_000);
+  });
+
+  it('a duplicate is priced once and an already-in-collection line is free', () => {
+    const quote = priceIngest([
+      { youtubeId: 'a', durationSeconds: 61, alreadyInCollection: false },
+      { youtubeId: 'a', durationSeconds: 61, alreadyInCollection: false },
+      { youtubeId: 'b', durationSeconds: 600, alreadyInCollection: true },
+    ], 'standard', defaults);
+    expect(quote.lines).toEqual([
+      { youtubeId: 'a', minutes: 2, usdMicros: 20_000, free: false },
+      { youtubeId: 'b', minutes: 10, usdMicros: 0, free: true },
+    ]);
+    expect(quote.priceUsdMicros).toBe(20_000);
+  });
+
+  it('every query costs $0.02', () => {
+    expect(queryFee(defaults)).toBe(20_000);
+    expect(queryFeeFor({ visibility: 'private' }, defaults)).toBe(20_000);
+    expect(queryFeeFor({ visibility: 'public' }, defaults)).toBe(20_000);
+  });
+
+  it('env overrides still win', () => {
+    const env = loadPricingConfig({ PRICE_INGEST_STANDARD_USD_PER_MIN: '0.10', PRICE_QUERY_USD: '0.05' });
+    expect(priceIngest([{ youtubeId: 'talk', durationSeconds: 2400, alreadyInCollection: false }], 'standard', env).priceUsdMicros).toBe(4_000_000);
+    expect(queryFee(env)).toBe(50_000);
+  });
+});
+
 describe('loadPricingConfig', () => {
-  it('defaults to the owner-decided prices: $0.10/min standard, $0.25/min whisper, $0.05 per query, $0.02 per public query', () => {
+  it('defaults to the owner rate card of 2026-10-21 (Issue #16): $0.01/min standard, $0.03/min whisper, $0.02 per query, public or not', () => {
     expect(loadPricingConfig({})).toEqual({
-      standardUsdPerMinMicros: 100_000,
-      whisperUsdPerMinMicros: 250_000,
-      queryUsdMicros: 50_000,
+      standardUsdPerMinMicros: 10_000,
+      whisperUsdPerMinMicros: 30_000,
+      queryUsdMicros: 20_000,
       publicQueryUsdMicros: 20_000,
     });
     expect(DEFAULT_PRICING).toEqual(loadPricingConfig({}));
   });
 
   it('treats blank env values as unset', () => {
-    expect(loadPricingConfig({ PRICE_QUERY_USD: '  ' }).queryUsdMicros).toBe(50_000);
+    expect(loadPricingConfig({ PRICE_QUERY_USD: '  ' }).queryUsdMicros).toBe(20_000);
     expect(loadPricingConfig({ PRICE_PUBLIC_QUERY_USD: '  ' }).publicQueryUsdMicros).toBe(20_000);
   });
 
