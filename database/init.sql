@@ -1518,8 +1518,12 @@ plan AS (
 ),
 conversion_rows AS (
     INSERT INTO token_transactions (user_id, transaction_type, tokens, amount_usd_micros, description)
-    SELECT id, 'balance_conversion', tokens, converted,
-           'Balance converted to dollars at $0.316 per 1,000 tokens (Issue #34)'
+    -- R6: the row records the conversion, not money. The converted rows are already in the
+    -- ledger at tokens * 316, so the amount is 0; tokens keeps the count and the description
+    -- the value (floored to the cent, as balances are shown).
+    SELECT id, 'balance_conversion', tokens, 0,
+           'Balance of ' || tokens || ' tokens converted to $'
+             || to_char((converted / 10000) / 100.0, 'FM999999999990.00') || ' (Issue #34)'
       FROM plan
     RETURNING user_id
 ),

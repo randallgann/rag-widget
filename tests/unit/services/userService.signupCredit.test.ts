@@ -1,9 +1,10 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 /**
- * Issue #34 D4: a new account starts with $5, granted once at creation. A returning user gets
- * nothing (existing users were topped up by migration 020's R1), and a failed credit never fails
- * the sign-in.
+ * Issue #34 D4: an account starts with $5, once. Every sign-in asks grantSignupCredit, which
+ * refuses accounts already credited, converted by migration 020, x402 payers and the demo account
+ * (tested in tokenTrackingService.test.ts), so a grant that failed at creation is retried on the
+ * next sign-in. A failed credit never fails the sign-in.
  */
 
 const mockFindOrCreate = jest.fn<(...a: unknown[]) => Promise<unknown>>();
@@ -27,7 +28,7 @@ function userRow(id: string) {
 
 beforeEach(() => {
   jest.clearAllMocks();
-  mockGrant.mockResolvedValue({ usdMicros: 5_000_000, alreadyCredited: false });
+  mockGrant.mockResolvedValue({ outcome: 'granted', usdMicros: 5_000_000, balanceUsdMicros: 5_000_000 });
 });
 
 describe('findOrCreateUser: the $5 signup credit (D4)', () => {
@@ -42,12 +43,16 @@ describe('findOrCreateUser: the $5 signup credit (D4)', () => {
     expect(row.reload).toHaveBeenCalled();
   });
 
-  it('a returning user is NOT granted again', async () => {
-    mockFindOrCreate.mockResolvedValue([userRow('u-old'), false]);
+  it('a returning user is asked again; one that already has a marker is not reloaded', async () => {
+    const row = userRow('u-old');
+    mockFindOrCreate.mockResolvedValue([row, false]);
+    mockGrant.mockResolvedValue({ outcome: 'has_marker', usdMicros: 0, balanceUsdMicros: 1_000 });
 
     await userService.findOrCreateUser('auth0|old', 'o@example.com', 'Old');
 
-    expect(mockGrant).not.toHaveBeenCalled();
+    expect(mockGrant).toHaveBeenCalledWith('u-old');
+    expect(row.save).toHaveBeenCalled();
+    expect(row.reload).not.toHaveBeenCalled();
   });
 
   it('a failed credit is logged and the sign-in still succeeds', async () => {
@@ -56,6 +61,17 @@ describe('findOrCreateUser: the $5 signup credit (D4)', () => {
     mockGrant.mockRejectedValue(new Error('db busy'));
 
     await expect(userService.findOrCreateUser('auth0|new', 'n@example.com', 'New')).resolves.toBe(row);
-    expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('Signup credit failed for new user u-new'));
+    expect(mockLogger.error).toHaveBeenCalledWith(expect.stringContaining('Signup credit failed for user u-new'));
+  });
+
+  // The reviewer's repro (docs/review/issue-34-p1/01-reviewer-signup-repro.test.ts.txt), as written.
+  it('retries a failed signup grant on a later sign-in without double granting', async () => {
+    const row = userRow('u-retry');
+    mockFindOrCreate.mockResolvedValueOnce([row, true]).mockResolvedValueOnce([row, false]);
+    mockGrant.mockRejectedValueOnce(new Error('temporary db failure')).mockResolvedValueOnce({ outcome: 'granted', usdMicros: 5_000_000, balanceUsdMicros: 5_000_000 });
+    await userService.findOrCreateUser('auth0|retry', 'r@example.com', 'Retry');
+    await userService.findOrCreateUser('auth0|retry', 'r@example.com', 'Retry');
+    expect(mockGrant).toHaveBeenCalledTimes(2);
+    expect(row.reload).toHaveBeenCalledTimes(1);
   });
 });

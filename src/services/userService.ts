@@ -37,14 +37,6 @@ class UserService {
       
       if (created) {
         logger.info(`New user created with ID: ${user.id}, email: ${email}`);
-        // Issue #34 D4: new accounts start with $5 (once; keyed on the user id). A failure is
-        // logged, not thrown: the sign-in must not fail on it.
-        try {
-          await tokenTrackingService.grantSignupCredit(user.id);
-          await user.reload();
-        } catch (creditError: unknown) {
-          logger.error(`Signup credit failed for new user ${user.id}: ${creditError instanceof Error ? creditError.message : String(creditError)}`);
-        }
       } else {
         // Update the last login timestamp and other fields
         user.lastLogin = new Date();
@@ -57,7 +49,22 @@ class UserService {
         await user.save();
         logger.info(`Existing user updated: ${user.id}, email: ${email}`);
       }
-      
+
+      // Issue #34 D4: an account starts with $5, once. Asked on every sign-in, not just at
+      // creation, so a grant that failed when the account was created is retried on the next one;
+      // grantSignupCredit itself refuses accounts that already have a signup_credit or
+      // balance_conversion row (migrated, granted or spent), x402 payers and the demo account.
+      // A failure is logged, not thrown: the sign-in must not fail on it.
+      try {
+        const grant = await tokenTrackingService.grantSignupCredit(user.id);
+        if (grant.outcome === 'granted') {
+          if (!created) logger.info(`Signup credit granted on a later sign-in for user ${user.id}`);
+          await user.reload();
+        }
+      } catch (creditError: unknown) {
+        logger.error(`Signup credit failed for user ${user.id}: ${creditError instanceof Error ? creditError.message : String(creditError)}`);
+      }
+
       return user;
     } catch (error: unknown) {
       // If there was an error due to duplicate email, log more info

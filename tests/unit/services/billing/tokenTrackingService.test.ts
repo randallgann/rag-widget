@@ -318,25 +318,58 @@ describe('TokenTrackingService credits (Issue #34: signup, top-ups, subscription
     const result = await service.grantSignupCredit('u1');
 
     expect(SIGNUP_CREDIT_USD_MICROS).toBe(5_000_000);
-    expect(ttFindOne).toHaveBeenCalledWith({ where: { transactionType: 'signup_credit', idempotencyKey: 'signup:u1' }, transaction: tx });
-    expect(result).toMatchObject({ usdMicros: 5_000_000, alreadyCredited: false, balanceUsdMicros: 5_000_000 });
+    expect(findByPk).toHaveBeenCalledWith('u1', { transaction: tx, lock: 'UPDATE' });
+    expect(ttFindOne).toHaveBeenCalledWith({ where: { userId: 'u1', transactionType: ['signup_credit', 'balance_conversion'] }, transaction: tx });
+    expect(result).toEqual({ outcome: 'granted', usdMicros: 5_000_000, balanceUsdMicros: 5_000_000 });
     expect(user.balanceUsdMicros).toBe(5_000_000);
     expect(ttCreate).toHaveBeenCalledWith(
       expect.objectContaining({ transactionType: 'signup_credit', amountUsdMicros: 5_000_000, idempotencyKey: 'signup:u1', tokens: null }),
       { transaction: tx }
     );
-    expect(tx.commit).toHaveBeenCalled();
+    expect(tx.commit).toHaveBeenCalledTimes(1);
   });
 
-  it('D4: a second grant adds nothing', async () => {
-    const user = wallet(5_000_000, 'none');
-    ttFindOne.mockResolvedValue({ id: 'tt-signup', amountUsdMicros: 5_000_000 });
+  it.each([
+    ['granted before (and maybe spent)', 'signup_credit'],
+    ['converted or topped up by migration 020', 'balance_conversion'],
+  ])('D4: an account %s gets nothing', async (_label, transactionType) => {
+    const user = wallet(0, 'none');
+    ttFindOne.mockResolvedValue({ id: 'tt-marker', transactionType });
 
     const result = await service.grantSignupCredit('u1');
 
-    expect(result).toMatchObject({ alreadyCredited: true, balanceUsdMicros: 5_000_000 });
+    expect(result).toEqual({ outcome: 'has_marker', usdMicros: 0, balanceUsdMicros: 0 });
     expect(user.update).not.toHaveBeenCalled();
     expect(ttCreate).not.toHaveBeenCalled();
+    expect(tx.commit).toHaveBeenCalled();
+  });
+
+  it('D4: an x402 payer is never granted', async () => {
+    const user = wallet(0, 'none', 'payer-1');
+    user.userKind = 'x402_payer';
+    ttFindOne.mockResolvedValue(null);
+
+    expect(await service.grantSignupCredit('payer-1')).toMatchObject({ outcome: 'not_eligible' });
+    expect(ttFindOne).not.toHaveBeenCalled();
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it('D4: the demo account is never granted', async () => {
+    wallet(3_160_000, 'none', '00000000-0000-0000-0000-000000000001');
+    ttFindOne.mockResolvedValue(null);
+
+    expect(await service.grantSignupCredit('00000000-0000-0000-0000-000000000001')).toMatchObject({ outcome: 'not_eligible' });
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it('D4: a failure inside the grant rolls back and throws (the sign-in logs it and retries next time)', async () => {
+    wallet(0, 'none');
+    ttFindOne.mockResolvedValue(null);
+    ttCreate.mockRejectedValue(new Error('db busy'));
+
+    await expect(service.grantSignupCredit('u1')).rejects.toThrow('db busy');
+    expect(tx.rollback).toHaveBeenCalled();
+    expect(tx.commit).not.toHaveBeenCalled();
   });
 
   it('a credit is ADDED to the balance, never set (a subscription grant keeps the leftover)', async () => {

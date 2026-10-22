@@ -313,8 +313,18 @@ expect_eq seeded "R1: one balance_conversion row per user (8: 6 fixtures + the 2
 expect_eq seeded "R1: signup_credit rows only for the zero, trial and debt users, for the difference" \
   "SELECT string_agg(u.email || '=' || t.amount_usd_micros, ',' ORDER BY u.email) FROM token_transactions t JOIN users u ON u.id=t.user_id WHERE t.transaction_type='signup_credit' AND u.id IN ('${UZ}','${UT}','${UR}','${UX}','${UP}','${UQ}','${DEMO}');" \
   "p@example.com=5000000,t@example.com=1840000,z@example.com=5000000"
-expect_eq seeded "ledger: every balance equals the sum of its 020 rows (conversion + top-up)" \
-  "SELECT count(*) FROM users u WHERE u.balance_usd_micros <> COALESCE((SELECT sum(amount_usd_micros) FROM token_transactions t WHERE t.user_id=u.id AND t.transaction_type IN ('balance_conversion','signup_credit')),0);" "0"
+expect_eq seeded "R6: every balance_conversion row has amount 0 (the converted rows already carry the money)" \
+  "SELECT count(*) FROM token_transactions WHERE transaction_type='balance_conversion' AND amount_usd_micros IS DISTINCT FROM 0;" "0"
+expect_eq seeded "R6: the conversion row keeps the token count and states the value" \
+  "SELECT tokens || '|' || description FROM token_transactions WHERE user_id='${UT}' AND transaction_type='balance_conversion';" \
+  "10000|Balance of 10000 tokens converted to \$3.16 (Issue #34)"
+expect_eq seeded "R6: a sub-cent value is floored in the description (317 tokens = \$0.100172)" \
+  "SELECT description FROM token_transactions WHERE user_id='${UX}' AND transaction_type='balance_conversion';" \
+  "Balance of 317 tokens converted to \$0.10 (Issue #34)"
+expect_eq seeded "ledger: every balance equals its converted tokens x 316 plus its 020 top-up" \
+  "SELECT count(*) FROM users u WHERE u.balance_usd_micros <> (SELECT c.tokens::bigint * 316 FROM token_transactions c WHERE c.user_id=u.id AND c.transaction_type='balance_conversion') + COALESCE((SELECT sum(amount_usd_micros) FROM token_transactions t WHERE t.user_id=u.id AND t.transaction_type='signup_credit'),0);" "0"
+expect_eq seeded "R6: summing the ledger never double-counts: UR's rows (grant 6,340,224, query -20,224, conversion 0) sum to its balance" \
+  "SELECT (SELECT sum(amount_usd_micros) FROM token_transactions WHERE user_id='${UR}') || '|' || balance_usd_micros FROM users WHERE id='${UR}';" "6320000|6320000"
 expect_eq seeded "ledger: old rows converted at 316 micros per token (20,064 -> 6,340,224; -64 -> -20,224)" \
   "SELECT string_agg(amount_usd_micros::text, ',' ORDER BY amount_usd_micros) FROM token_transactions WHERE user_id='${UR}' AND transaction_type IN ('subscription_grant','consumption');" \
   "-20224,6340224"

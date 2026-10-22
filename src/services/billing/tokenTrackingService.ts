@@ -18,6 +18,20 @@ import { microsToUsdString } from '../pricing/pricingService';
 /** New accounts start with $5 (owner D4). */
 export const SIGNUP_CREDIT_USD_MICROS = 5_000_000;
 
+/** The demo account owns the public demo widget; it never gets a starting balance (R1). */
+const DEMO_ACCOUNT_ID = process.env.DEMO_ACCOUNT_ID || '00000000-0000-0000-0000-000000000001';
+
+/**
+ * A signup grant's outcome. 'has_marker': the account already has a signup_credit (granted, or
+ * topped up by migration 020) or a balance_conversion row (it existed before 020), so it is owed
+ * nothing. 'not_eligible': an x402 payer's shadow account or the demo account.
+ */
+export interface SignupCreditResult {
+  outcome: 'granted' | 'has_marker' | 'not_eligible' | 'user_not_found';
+  usdMicros: number;
+  balanceUsdMicros: number;
+}
+
 export interface WalletBalance {
   balanceUsdMicros: number;
   subscriptionStatus: string;
@@ -346,15 +360,44 @@ export class TokenTrackingService {
   }
 
   /**
-   * The $5 starting balance (D4), once per account (keyed signup:<userId>, so a second call adds
-   * nothing). Only the user-create path calls it, for a new user; existing users were topped up
-   * by migration 020 (R1).
+   * The $5 starting balance (D4), once per account. Safe to call on EVERY sign-in: it grants only
+   * to an account with no signup_credit and no balance_conversion row, so a grant that failed at
+   * creation is retried on the next sign-in, while accounts migration 020 converted or topped up
+   * (and accounts that were granted and then spent it) never get a second $5. x402 payers and the
+   * demo account never qualify. Checked and credited in one transaction with the user row locked,
+   * so two concurrent sign-ins grant once (the signup:<userId> key backs that up).
    */
-  async grantSignupCredit(userId: string, transaction?: Transaction): Promise<CreditResult> {
-    return this.creditBalance(userId, SIGNUP_CREDIT_USD_MICROS, 'signup_credit', 'Starting balance: $5.00', {
-      idempotencyKey: `signup:${userId}`,
-      transaction
-    });
+  async grantSignupCredit(userId: string): Promise<SignupCreditResult> {
+    const transaction = await sequelize.transaction();
+    try {
+      const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
+      if (!user) {
+        await transaction.rollback();
+        return { outcome: 'user_not_found', usdMicros: 0, balanceUsdMicros: 0 };
+      }
+      if (user.userKind === 'x402_payer' || user.id === DEMO_ACCOUNT_ID) {
+        await transaction.commit();
+        return { outcome: 'not_eligible', usdMicros: 0, balanceUsdMicros: user.balanceUsdMicros };
+      }
+      const marker = await TokenTransaction.findOne({
+        where: { userId, transactionType: ['signup_credit', 'balance_conversion'] },
+        transaction
+      });
+      if (marker) {
+        await transaction.commit();
+        return { outcome: 'has_marker', usdMicros: 0, balanceUsdMicros: user.balanceUsdMicros };
+      }
+      const credit = await this.creditBalance(userId, SIGNUP_CREDIT_USD_MICROS, 'signup_credit', 'Starting balance: $5.00', {
+        idempotencyKey: `signup:${userId}`,
+        transaction
+      });
+      await transaction.commit();
+      await this.broadcastBalanceUpdate(userId);
+      return { outcome: 'granted', usdMicros: credit.usdMicros, balanceUsdMicros: credit.balanceUsdMicros };
+    } catch (error: unknown) {
+      await transaction.rollback();
+      throw error;
+    }
   }
 
   /**
