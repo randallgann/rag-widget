@@ -1542,3 +1542,29 @@ UPDATE users u
        END
   FROM plan p
  WHERE u.id = p.id;
+
+-- ============================================================================
+-- Talk metadata for the Conference Talks collection (migration 021, TC2)
+-- ============================================================================
+--
+-- These are the SAME idempotent statements as database/migrations/021_talk_metadata.sql
+-- - keep them in sync.
+
+CREATE TABLE IF NOT EXISTS talk_metadata (
+    video_id UUID PRIMARY KEY REFERENCES videos(id) ON DELETE CASCADE,
+    collection_id UUID NOT NULL REFERENCES channels(id) ON DELETE CASCADE,
+    conference TEXT NOT NULL,
+    conference_slug TEXT NOT NULL,
+    year SMALLINT NOT NULL,
+    speakers TEXT[] NOT NULL DEFAULT '{}',
+    event_label TEXT,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+
+CREATE INDEX IF NOT EXISTS idx_talk_metadata_collection_conference_year
+    ON talk_metadata(collection_id, conference_slug, year);
+CREATE INDEX IF NOT EXISTS idx_talk_metadata_speakers ON talk_metadata USING GIN (speakers);
+
+COMMENT ON TABLE talk_metadata IS
+    'Conference-talk facts for a video in a talks collection (TC2): conference, year, speakers. Loaded from the reviewed docs/talks CSV by dist/scripts/talks-metadata.js; re-derivable.';
