@@ -10,7 +10,7 @@ import {
   VideoCameraIcon
 } from '@heroicons/react/24/outline';
 import clsx from 'clsx';
-import { formatUploadLimit, useUploadLimits } from '../contexts/UploadContext';
+import { formatUploadLimit, MEDIA_UPLOAD_UNAVAILABLE_MESSAGE, useUploadLimits } from '../contexts/UploadContext';
 
 interface UploadZoneProps {
   onFilesSelected: (files: File[]) => void;
@@ -31,7 +31,8 @@ interface _FileValidationResult {
 const AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
 const VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
 const DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
-const ALL_FORMATS = [...AUDIO_FORMATS, ...VIDEO_FORMATS, ...DOCUMENT_FORMATS];
+// Issue #43: documents only for now; audio and video are recognised only to say "coming soon".
+const ALL_FORMATS = [...DOCUMENT_FORMATS];
 
 
 export const UploadZone: React.FC<UploadZoneProps> = ({
@@ -72,6 +73,10 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
     files.forEach((file, index) => {
       const ext = file.name.toLowerCase().match(/\.[^.]*$/)?.[0];
 
+      if (ext && (AUDIO_FORMATS.includes(ext) || VIDEO_FORMATS.includes(ext)) && !acceptedFormats.includes(ext)) {
+        errors.push(`File ${index + 1}: ${MEDIA_UPLOAD_UNAVAILABLE_MESSAGE}`);
+        return;
+      }
       if (!ext || !acceptedFormats.includes(ext)) {
         errors.push(`File ${index + 1}: Unsupported format "${ext}". Supported: ${acceptedFormats.join(', ')}`);
         return;
@@ -276,7 +281,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
               }
             )}>
               {!disabled ? (
-                <>Drag & drop your audio, video, or document files here, or{' '}
+                <>Drag & drop your documents here, or{' '}
                 <span className="font-medium underline">click to browse</span></>
               ) : (
                 'Upload disabled'
@@ -304,21 +309,15 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
           <div className="mt-8 pt-6 border-t border-gray-200 dark:border-gray-700">
             <div className="flex flex-wrap justify-center gap-6 text-sm text-gray-500 dark:text-gray-400">
               <div className="flex items-center space-x-2">
-                <MusicalNoteIcon className="w-4 h-4 text-blue-500" />
-                <span>Audio: MP3, WAV, FLAC, AAC, OGG, M4A, WMA</span>
-              </div>
-              <div className="flex items-center space-x-2">
-                <VideoCameraIcon className="w-4 h-4 text-green-500" />
-                <span>Video: MP4, AVI, MOV, MKV, WMV, WEBM, FLV, M4V</span>
-              </div>
-              <div className="flex items-center space-x-2">
                 <DocumentTextIcon className="w-4 h-4 text-orange-500" />
                 <span>Documents: PDF, DOCX, TXT</span>
               </div>
             </div>
             <Text className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-              Maximum file size: {formatUploadLimit(maxMediaBytes)} for media, {formatUploadLimit(maxDocumentBytes)} for documents •
-              Up to {maxFiles} files at once
+              Up to {formatUploadLimit(maxDocumentBytes)} each • Up to {maxFiles} files at once
+            </Text>
+            <Text className="mt-1 text-xs text-gray-400 dark:text-gray-500">
+              Audio and video upload is coming soon.
             </Text>
           </div>
         )}

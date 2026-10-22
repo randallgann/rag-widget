@@ -40,10 +40,10 @@ describe('Issue #34 R2: no surface gating', () => {
     expect(navHrefs()).toEqual(expect.arrayContaining(['/upload', '/library', '/channels', '/widgets', '/settings/billing']));
   });
 
-  it('A. adminOnly is unchanged: a non-admin still does not see Upload or Library', () => {
+  it('A. a non-admin sees Upload and Library too (Issue #43: open to every account, documents only)', () => {
     renderLayout(creatorUser('user'));
-    expect(navHrefs()).not.toContain('/upload');
-    expect(navHrefs()).not.toContain('/library');
+    expect(navHrefs()).toContain('/upload');
+    expect(navHrefs()).toContain('/library');
     expect(navHrefs()).toContain('/channels');
   });
 

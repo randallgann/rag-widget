@@ -16,10 +16,27 @@ import {
   ContentQuoteConflict,
   ContentTarget,
   contentTarget,
-  isDocumentFormat,
   quoteContent,
 } from '../../services/content/contentBilling';
 import ContentSource from '../../db/models/ContentSource';
+import Upload from '../../db/models/Upload';
+import { isDocumentFormat as isDocumentUploadFormat, MEDIA_UPLOAD_UNAVAILABLE_MESSAGE } from '../../services/uploads/uploadLimits';
+
+/**
+ * Issue #43: the upload a widget's content refers to is always one of the CALLER's own uploads,
+ * found by its id (or its stored path) among the caller's rows. Its path, type and format come from
+ * that row, never from the request, so no one can point a widget at another account's file.
+ * Returns null when the caller has no such upload (the answer is a 404 either way: no existence leak).
+ */
+async function findCallersUpload(userId: string, body: { uploadId?: unknown; gcsPath?: unknown }): Promise<Upload | null> {
+  if (typeof body.uploadId === 'string' && body.uploadId) {
+    return Upload.findOne({ where: { id: body.uploadId, userId } });
+  }
+  if (typeof body.gcsPath === 'string' && body.gcsPath) {
+    return Upload.findOne({ where: { filePath: body.gcsPath, userId } });
+  }
+  return null;
+}
 
 /**
  * Issue #34 P3-R13: the money answers of the widget content endpoints. Nothing was charged in any
@@ -28,6 +45,11 @@ import ContentSource from '../../db/models/ContentSource';
  * Returns false for any other error.
  */
 function sendContentBillingError(res: Response, error: unknown): boolean {
+  // Issue #43: audio and video aren't offered yet (documentOnly); nothing was created or charged.
+  if ((error as { statusCode?: number })?.statusCode === 415) {
+    res.status(415).json({ status: 'error', code: 'MEDIA_UNAVAILABLE', message: (error as Error).message });
+    return true;
+  }
   if (error instanceof ContentNotPriceable) {
     res.status(error.status).json({ status: 'error', code: 'NOT_PRICEABLE', message: error.message });
     return true;
@@ -51,7 +73,7 @@ function sendContentBillingError(res: Response, error: unknown): boolean {
 /**
  * Price adding (or retrying) widget content (Issue #34 P3-R13). Nothing is charged here.
  * @route POST /api/widgets/:widgetId/content/quote
- *   body { type: 'youtube', youtubeVideoId } | { type: 'upload', gcsPath, format } | { contentId } (a retry)
+ *   body { type: 'youtube', youtubeVideoId } | { type: 'upload', uploadId } | { contentId } (a retry)
  */
 export const quoteWidgetContent = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
@@ -65,7 +87,7 @@ export const quoteWidgetContent = async (req: Request, res: Response, next: Next
       res.status(401).json({ status: 'error', message: 'User not found' });
       return;
     }
-    const body = (req.body || {}) as { type?: string; youtubeVideoId?: string; gcsPath?: string; format?: string; contentId?: string };
+    const body = (req.body || {}) as { type?: string; youtubeVideoId?: string; uploadId?: string; gcsPath?: string; format?: string; contentId?: string };
 
     let target: ContentTarget | null;
     if (body.contentId) {
@@ -77,12 +99,22 @@ export const quoteWidgetContent = async (req: Request, res: Response, next: Next
       target = contentTarget(source);
     } else if (body.type === 'youtube' && typeof body.youtubeVideoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(body.youtubeVideoId)) {
       target = { kind: 'youtube', youtubeVideoId: body.youtubeVideoId };
-    } else if (body.type === 'upload' && typeof body.gcsPath === 'string' && body.gcsPath) {
-      target = isDocumentFormat(body.format) ? null : { kind: 'upload', gcsPath: body.gcsPath };
+    } else if (body.type === 'upload' && (body.uploadId || body.gcsPath)) {
+      // Issue #43: the caller's own upload only; documents are free and media is not offered yet.
+      const owned = await findCallersUpload(user.id, body);
+      if (!owned) {
+        res.status(404).json({ status: 'error', message: 'Upload not found' });
+        return;
+      }
+      if (!isDocumentUploadFormat(owned.format)) {
+        res.status(415).json({ status: 'error', code: 'MEDIA_UNAVAILABLE', message: MEDIA_UPLOAD_UNAVAILABLE_MESSAGE });
+        return;
+      }
+      target = null;
     } else if (body.type === 'url') {
       target = null;
     } else {
-      res.status(400).json({ status: 'error', message: 'Say what to price: {type: "youtube", youtubeVideoId}, {type: "upload", gcsPath, format} or {contentId}.' });
+      res.status(400).json({ status: 'error', message: 'Say what to price: {type: "youtube", youtubeVideoId}, {type: "upload", uploadId} or {contentId}.' });
       return;
     }
 
@@ -251,15 +283,7 @@ export const addYouTube = async (req: Request, res: Response, next: NextFunction
 export const addUpload = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
   try {
     const { widgetId } = req.params;
-    const {
-      title,
-      description,
-      originalFilename,
-      fileSize,
-      mimeType,
-      format,
-      gcsPath
-    } = req.body;
+    const { title, description } = req.body || {};
 
     if (!req.user || !req.user.userId) {
       res.status(401).json({ status: 'error', message: 'Unauthorized' });
@@ -272,23 +296,30 @@ export const addUpload = async (req: Request, res: Response, next: NextFunction)
       return;
     }
 
-    // Validate required fields
-    if (!title || !originalFilename || !fileSize || !mimeType || !format || !gcsPath) {
-      res.status(400).json({
-        status: 'error',
-        message: 'Missing required fields: title, originalFilename, fileSize, mimeType, format, gcsPath'
-      });
+    // Issue #43: the file is one of the caller's own uploads (by uploadId, or its stored path),
+    // and everything about it comes from that row. Client-sent path, type and format are ignored.
+    if (!req.body?.uploadId && !req.body?.gcsPath) {
+      res.status(400).json({ status: 'error', message: 'Missing required field: uploadId' });
+      return;
+    }
+    const owned = await findCallersUpload(user.id, req.body);
+    if (!owned) {
+      res.status(404).json({ status: 'error', message: 'Upload not found' });
+      return;
+    }
+    if (!isDocumentUploadFormat(owned.format)) {
+      res.status(415).json({ status: 'error', code: 'MEDIA_UNAVAILABLE', message: MEDIA_UPLOAD_UNAVAILABLE_MESSAGE });
       return;
     }
 
     const dto: CreateUploadContentDto = {
-      title,
+      title: (typeof title === 'string' && title.trim()) || owned.title || owned.originalFilename,
       description,
-      originalFilename,
-      fileSize,
-      mimeType,
-      format,
-      gcsPath
+      originalFilename: owned.originalFilename,
+      fileSize: owned.fileSize,
+      mimeType: owned.mimeType,
+      format: owned.format,
+      gcsPath: owned.filePath
     };
 
     const contentSource = await contentSourceService.createUploadContent(widgetId, user.id, dto, req.body.quote_id);

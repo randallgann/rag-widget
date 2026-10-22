@@ -152,3 +152,23 @@ describe('retry', () => {
     expect(order).toEqual(['publish']);
   });
 });
+
+describe('#43: widget media uploads are refused until #44 (the documents-only gate, unmocked)', () => {
+  it.each(['mp3', 'mp4', 'webm'])('adding %s upload content: 415, nothing created, charged or published', async format => {
+    await expect(contentSourceService.createUploadContent('w1', USER, {
+      title: 'Talk', originalFilename: `talk.${format}`, fileSize: 10, mimeType: 'audio/mpeg', format, gcsPath: `gs://b/talk.${format}`,
+    }, 'qt_X')).rejects.toMatchObject({ statusCode: 415, message: 'Audio and video upload is coming soon. You can upload PDF, DOCX or TXT files.' });
+    expect(mockContentCreate).not.toHaveBeenCalled();
+    expect(mockCharge).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+  });
+
+  it('retrying a pre-existing media upload source: 415, no charge, the source unchanged', async () => {
+    const row = sourceRow({ sourceType: 'upload', processingStatus: 'failed', metadata: { gcsPath: 'gs://b/talk.mp3', format: 'mp3' } });
+    mockContentFindByPk.mockResolvedValue(row);
+    await expect(contentSourceService.retry('cs-1', USER, 'qt_Y')).rejects.toMatchObject({ statusCode: 415 });
+    expect(mockCharge).not.toHaveBeenCalled();
+    expect(mockPublish).not.toHaveBeenCalled();
+    expect(row.processingStatus).toBe('failed');
+  });
+});

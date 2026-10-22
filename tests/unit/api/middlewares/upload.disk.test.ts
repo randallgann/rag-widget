@@ -60,21 +60,33 @@ const waitFor = async (check: () => boolean, ms = 2_000) => {
 describe('POST with the upload middleware', () => {
   it('streams the file to disk: the handler gets a path in UPLOAD_TMP_DIR, with its extension and no buffer', async () => {
     const body = Buffer.alloc(CAP - 1, 7);
-    const res = await request(app).post('/upload').attach('file', body, { filename: 'talk.mp3', contentType: 'audio/mpeg' });
+    const res = await request(app).post('/upload').attach('file', body, { filename: 'talk.pdf', contentType: 'application/pdf' });
     expect(res.status).toBe(201);
     expect(received?.buffer).toBeUndefined();
     expect(path.dirname(received!.path)).toBe(dir);
-    expect(received!.path).toMatch(/\.mp3$/);
+    expect(received!.path).toMatch(/\.pdf$/);
     expect(path.basename(received!.path)).not.toContain('talk');
     expect(fs.statSync(received!.path).size).toBe(CAP - 1);
     expect(received!.size).toBe(CAP - 1);
   });
 
   it('a file over the cap is refused with the cap in the message, and its partial file is gone', async () => {
-    const res = await request(app).post('/upload').attach('file', Buffer.alloc(CAP + 1024, 7), { filename: 'big.mp4', contentType: 'video/mp4' });
+    const res = await request(app).post('/upload').attach('file', Buffer.alloc(CAP + 1024, 7), { filename: 'big.pdf', contentType: 'application/pdf' });
     expect(res.status).toBe(400);
-    expect(res.body.message).toBe('File too large. Maximum size is 64 KB for media files and 64 KB for documents');
+    expect(res.body.message).toBe('File too large. Maximum size is 64 KB');
     await waitFor(() => files().length === 0);
+    expect(files()).toEqual([]);
+    expect(received).toBeUndefined();
+  });
+
+  it.each([
+    ['talk.mp3', 'audio/mpeg'],
+    ['clip.mp4', 'video/mp4'],
+    ['voice.bin', 'audio/ogg'],
+  ])('#43: audio or video (%s) is refused with the "coming soon" 415 before anything is written', async (filename, contentType) => {
+    const res = await request(app).post('/upload').attach('file', Buffer.from('ID3'), { filename, contentType });
+    expect(res.status).toBe(415);
+    expect(res.body.message).toBe('Audio and video upload is coming soon. You can upload PDF, DOCX or TXT files.');
     expect(files()).toEqual([]);
     expect(received).toBeUndefined();
   });
@@ -91,7 +103,7 @@ describe('POST with the upload middleware', () => {
     try {
       const { port } = server.address() as { port: number };
       const boundary = 'llmx-test-boundary';
-      const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cut.mp3"\r\nContent-Type: audio/mpeg\r\n\r\n`;
+      const head = `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="cut.pdf"\r\nContent-Type: application/pdf\r\n\r\n`;
       const req = http.request({
         host: '127.0.0.1', port, method: 'POST', path: '/upload',
         headers: { 'content-type': `multipart/form-data; boundary=${boundary}`, 'content-length': String(head.length + CAP) },
