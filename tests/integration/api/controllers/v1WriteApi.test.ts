@@ -59,32 +59,32 @@ const principals: Record<string, object> = {
   'write-key': {
     keyId: 'key-write', publicKeyId: 'aaaaaaaaaaaaaaaa', ownerUserId: OWNER,
     scopes: ['query', 'read', 'write'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'all-channels-write-key': {
     keyId: 'key-all', publicKeyId: 'bbbbbbbbbbbbbbbb', ownerUserId: OWNER,
     scopes: ['query', 'read', 'write'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'read-only-key': {
     keyId: 'key-read', publicKeyId: 'cccccccccccccccc', ownerUserId: OWNER,
     scopes: ['read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'over-budget-write-key': {
     keyId: 'key-budget', publicKeyId: 'dddddddddddddddd', ownerUserId: OWNER,
     scopes: ['query', 'read', 'write'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: 5000
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: 5000
   },
   'broke-write-key': {
     keyId: 'key-broke', publicKeyId: 'eeeeeeeeeeeeeeee', ownerUserId: BROKE_OWNER,
     scopes: ['query', 'read', 'write'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'throttled-write-key': {
     keyId: 'key-throttled', publicKeyId: 'ffffffffffffffff', ownerUserId: OWNER,
     scopes: ['query', 'read', 'write'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1, budgetUsdMicrosPeriod: null
   }
 };
 
@@ -211,10 +211,10 @@ jest.mock('../../../../src/db/models/User', () => ({
     findByPk: jest.fn().mockImplementation((...args: unknown[]) => {
       const id = args[0] as string;
       if (id === OWNER) {
-        return Promise.resolve({ id, tokenBalance: 100000, trialTokensRemaining: 0, subscriptionStatus: 'active' });
+        return Promise.resolve({ id, balanceUsdMicros: 31_600_000, subscriptionStatus: 'active' });
       }
       if (id === BROKE_OWNER) {
-        return Promise.resolve({ id, tokenBalance: 0, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' });
+        return Promise.resolve({ id, balanceUsdMicros: 0, subscriptionStatus: 'payment_required' });
       }
       return Promise.resolve(null);
     })
@@ -514,7 +514,7 @@ describe('/v1 write surface (M2)', () => {
 
       // First request seeds v1:spend:key-budget:202607 from Postgres; the
       // second is answered from Redis without another DB sum
-      expect(await fakeRedis.get('v1:spend:key-budget:202607')).toBe('6000');
+      expect(await fakeRedis.get('v1:spendusd:key-budget:202607')).toBe('6000'); // micros, new namespace (Issue #34)
       expect(programmaticApiKeyService.getPeriodConsumption).toHaveBeenCalledTimes(1);
     });
   });

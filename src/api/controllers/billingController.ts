@@ -1,7 +1,9 @@
 import { Request, Response, NextFunction } from 'express';
 import { logger } from '../../config/logger';
 import { stripeService } from '../../services/billing/stripeService';
-import { tokenTrackingService, InsufficientTokensError } from '../../services/billing/tokenTrackingService';
+import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
+import { loadPricingConfig, microsToUsdString, queryFee } from '../../services/pricing/pricingService';
+import { insufficientBalanceBody, signedUsd, walletView } from '../../services/billing/walletDisplay';
 import { userService } from '../../services/userService';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
 import TokenTransaction from '../../db/models/TokenTransaction';
@@ -9,7 +11,7 @@ import User from '../../db/models/User';
 import ModelPricing from '../../db/models/ModelPricing';
 
 /**
- * Get current token balance for authenticated user
+ * Get the wallet balance for the authenticated user
  * @route GET /api/billing/balance
  */
 export const getTokenBalance = async (req: Request, res: Response, next: NextFunction) => {
@@ -30,10 +32,8 @@ export const getTokenBalance = async (req: Request, res: Response, next: NextFun
         message: 'User not found'
       });
     }
-    const userId = user.id;
 
-    const balance = await tokenTrackingService.getTokenBalance(userId);
-    
+    const balance = await tokenTrackingService.getBalance(user.id);
     if (!balance) {
       return res.status(404).json({
         status: 'error',
@@ -43,10 +43,10 @@ export const getTokenBalance = async (req: Request, res: Response, next: NextFun
 
     return res.status(200).json({
       status: 'success',
-      data: balance
+      data: walletView(balance.balanceUsdMicros, balance.subscriptionStatus)
     });
   } catch (error: any) {
-    logger.error('Error getting token balance:', error);
+    logger.error('Error getting balance:', error);
     next(error);
   }
 };
@@ -88,7 +88,7 @@ export const getSubscriptionPlans = async (req: Request, res: Response, next: Ne
 };
 
 /**
- * Get token transaction history for authenticated user
+ * Get the wallet ledger (in dollars) for the authenticated user
  * @route GET /api/billing/transactions
  */
 export const getTransactionHistory = async (req: Request, res: Response, next: NextFunction) => {
@@ -124,13 +124,21 @@ export const getTransactionHistory = async (req: Request, res: Response, next: N
       order: [['createdAt', 'DESC']],
       limit: Number(limit),
       offset,
-      attributes: ['id', 'transactionType', 'tokens', 'description', 'createdAt']
+      attributes: ['id', 'transactionType', 'amountUsdMicros', 'description', 'createdAt']
     });
 
     return res.status(200).json({
       status: 'success',
       data: {
-        transactions,
+        // The ledger in dollars (Issue #34): signed exact amounts, credits positive.
+        transactions: transactions.map(t => ({
+          id: t.id,
+          transactionType: t.transactionType,
+          amountUsdMicros: t.amountUsdMicros ?? 0,
+          amountUsd: signedUsd(t.amountUsdMicros ?? 0),
+          description: t.description,
+          createdAt: t.createdAt
+        })),
         pagination: {
           page: Number(page),
           limit: Number(limit),
@@ -170,7 +178,8 @@ export const getStripeConfig = async (req: Request, res: Response, next: NextFun
 };
 
 /**
- * Initialize trial for new user
+ * Retired with the token trial (Issue #34): new accounts get their $5 at signup. Kept so an old
+ * client gets a valid answer; it grants nothing and returns the balance.
  * @route POST /api/billing/initialize-trial
  */
 export const initializeTrial = async (req: Request, res: Response, next: NextFunction) => {
@@ -183,7 +192,6 @@ export const initializeTrial = async (req: Request, res: Response, next: NextFun
       });
     }
 
-    // Get user from our database
     const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
       return res.status(404).json({
@@ -191,52 +199,25 @@ export const initializeTrial = async (req: Request, res: Response, next: NextFun
         message: 'User not found'
       });
     }
-    const userId = user.id;
 
-    // Check if user already has trial
-    const userRecord = await User.findByPk(userId);
-    if (!userRecord) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'User record not found'
-      });
-    }
-
-    // Check if user already has an active subscription (can't initialize trial)
-    if (userRecord.subscriptionStatus === 'active') {
-      return res.status(400).json({
-        status: 'error',
-        message: 'You already have an active subscription'
-      });
-    }
-
-    // Check if user already received trial tokens
-    if (userRecord.trialTokensRemaining > 0) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Trial already initialized'
-      });
-    }
-
-    await tokenTrackingService.initializeTrial(userId);
-    
-    const updatedBalance = await tokenTrackingService.getTokenBalance(userId);
-    
-    logger.info(`Trial initialized for user ${userId}`);
-    
+    const balance = await tokenTrackingService.getBalance(user.id);
     return res.status(200).json({
       status: 'success',
-      message: 'Trial initialized successfully',
-      data: updatedBalance
+      message: 'Free trials are replaced by a $5 starting balance; nothing was granted.',
+      data: balance ? walletView(balance.balanceUsdMicros, balance.subscriptionStatus) : null
     });
   } catch (error: any) {
-    logger.error('Error initializing trial:', error);
+    logger.error('Error in initialize-trial:', error);
     next(error);
   }
 };
 
+/** Below this the dashboard shows a low-balance notice (P3 uses the same $1 for widgets). */
+const LOW_BALANCE_USD_MICROS = 1_000_000;
+
 /**
- * Check trial status for authenticated user
+ * The balance notice the dashboard shows in place of the old trial status (Issue #34): funded,
+ * low (under $1), empty, or payment_required (the debt flag).
  * @route GET /api/billing/trial-status
  */
 export const getTrialStatus = async (req: Request, res: Response, next: NextFunction) => {
@@ -249,7 +230,6 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
       });
     }
 
-    // Get user from our database
     const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
       return res.status(404).json({
@@ -257,56 +237,44 @@ export const getTrialStatus = async (req: Request, res: Response, next: NextFunc
         message: 'User not found'
       });
     }
-    const userId = user.id;
 
-    const userRecord = await User.findByPk(userId, {
-      attributes: ['subscriptionStatus', 'trialTokensRemaining', 'tokenBalance']
-    });
-
-    if (!userRecord) {
+    const balance = await tokenTrackingService.getBalance(user.id);
+    if (!balance) {
       return res.status(404).json({
         status: 'error',
         message: 'User record not found'
       });
     }
 
-    // Token-based trial: active if tokens remain, no time expiry
-    const hasTrialTokens = userRecord.trialTokensRemaining > 0;
-    const hasSubscription = userRecord.subscriptionStatus === 'active';
-    let status = '';
-
-    if (hasSubscription) {
-      status = 'subscribed';
-    } else if (hasTrialTokens) {
-      status = 'trial_active';
-    } else {
-      status = 'trial_exhausted';
-    }
+    const status = balance.subscriptionStatus === 'payment_required'
+      ? 'payment_required'
+      : balance.balanceUsdMicros <= 0
+        ? 'empty'
+        : balance.balanceUsdMicros < LOW_BALANCE_USD_MICROS
+          ? 'low'
+          : 'funded';
 
     return res.status(200).json({
       status: 'success',
       data: {
-        isTrialActive: hasTrialTokens && !hasSubscription,
-        trialTokensRemaining: userRecord.trialTokensRemaining,
         status,
-        subscriptionStatus: userRecord.subscriptionStatus,
-        tokenBalance: userRecord.tokenBalance
+        ...walletView(balance.balanceUsdMicros, balance.subscriptionStatus)
       }
     });
   } catch (error: any) {
-    logger.error('Error getting trial status:', error);
+    logger.error('Error getting balance status:', error);
     next(error);
   }
 };
 
 /**
- * Estimate token cost for a chat message
+ * What a dashboard chat message costs: a flat fee per answer (owner D5), not an estimate.
  * @route POST /api/billing/estimate-tokens
  */
 export const estimateTokens = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const { message } = req.body;
-    
+
     if (!message || typeof message !== 'string') {
       return res.status(400).json({
         status: 'error',
@@ -314,37 +282,25 @@ export const estimateTokens = async (req: Request, res: Response, next: NextFunc
       });
     }
 
-    // Basic token estimation algorithm
-    const baseTokens = 100;
-    const wordCount = message.split(' ').length;
-    
-    // Check for keywords that indicate complex operations
-    const complexKeywords = ['summarize', 'analyze', 'compare', 'explain', 'research', 'detailed', 'comprehensive'];
-    const hasComplexOperation = complexKeywords.some(keyword => 
-      message.toLowerCase().includes(keyword)
-    );
-    
-    const complexityMultiplier = hasComplexOperation ? 2.5 : 1.0;
-    const estimatedTokens = Math.ceil(baseTokens + (wordCount * 2) * complexityMultiplier);
-
+    const fee = queryFee(loadPricingConfig());
     return res.status(200).json({
       status: 'success',
       data: {
-        estimatedTokens,
-        wordCount,
-        hasComplexOperation,
-        baseTokens,
-        complexityMultiplier
+        priceUsdMicros: fee,
+        priceUsd: microsToUsdString(fee)
       }
     });
   } catch (error: any) {
-    logger.error('Error estimating tokens:', error);
+    logger.error('Error estimating message cost:', error);
     next(error);
   }
 };
 
 /**
- * Process chat message with token consumption
+ * Pre-flight before a dashboard chat message is sent (Issue #34 R5). Debits NOTHING: the fee is
+ * charged per answer at POST /api/chat/usage once chat-copilot confirms it. Answers 402 when the
+ * balance cannot cover one answer (or the account carries payment_required), else 200 with the
+ * balance. Any client estimate in the body is ignored.
  * @route POST /api/billing/process-chat-message
  */
 export const processChatMessage = async (req: Request, res: Response, next: NextFunction) => {
@@ -357,7 +313,6 @@ export const processChatMessage = async (req: Request, res: Response, next: Next
       });
     }
 
-    // Get user from our database
     const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
       return res.status(404).json({
@@ -365,10 +320,8 @@ export const processChatMessage = async (req: Request, res: Response, next: Next
         message: 'User not found'
       });
     }
-    const userId = user.id;
 
     const { message, chatSessionId } = req.body;
-    
     if (!message || !chatSessionId) {
       return res.status(400).json({
         status: 'error',
@@ -376,73 +329,28 @@ export const processChatMessage = async (req: Request, res: Response, next: Next
       });
     }
 
-    // Estimate token consumption for this message
-    const baseTokens = 100;
-    const wordCount = message.split(' ').length;
-    
-    // Check for keywords that indicate complex operations
-    const complexKeywords = ['summarize', 'analyze', 'compare', 'explain', 'research', 'detailed', 'comprehensive'];
-    const hasComplexOperation = complexKeywords.some((keyword: string) => 
-      message.toLowerCase().includes(keyword)
-    );
-    
-    const complexityMultiplier = hasComplexOperation ? 2.5 : 1.0;
-    const estimatedTokens = Math.ceil(baseTokens + (wordCount * 2) * complexityMultiplier);
-
-    try {
-      // Consume tokens for this message
-      const tokenResult = await tokenTrackingService.consumeTokens(
-        userId, 
-        estimatedTokens, 
-        chatSessionId,
-        `Chat message: ${message.substring(0, 50)}...`
-      );
-      
-      if (!tokenResult.success) {
-        return res.status(402).json({
-          status: 'error',
-          code: 'INSUFFICIENT_TOKENS',
-          message: 'Insufficient tokens to process message',
-          data: {
-            required: estimatedTokens,
-            available: tokenResult.balance + tokenResult.trialTokens,
-            trialTokens: tokenResult.trialTokens,
-            paidTokens: tokenResult.balance
-          }
-        });
-      }
-      
-      logger.info(`Consumed ${estimatedTokens} tokens for user ${userId}. Remaining: ${tokenResult.balance} paid, ${tokenResult.trialTokens} trial`);
-      
-      return res.status(200).json({
-        status: 'success',
-        message: 'Tokens consumed successfully',
-        data: {
-          tokensConsumed: estimatedTokens,
-          remainingBalance: tokenResult.balance,
-          remainingTrialTokens: tokenResult.trialTokens
-        }
+    const balance = await tokenTrackingService.getBalance(user.id);
+    if (!balance) {
+      return res.status(404).json({
+        status: 'error',
+        message: 'User not found'
       });
-    } catch (error: any) {
-      if (error instanceof InsufficientTokensError) {
-        return res.status(402).json({
-          status: 'error',
-          code: 'INSUFFICIENT_TOKENS',
-          message: error.message,
-          data: {
-            required: error.required,
-            available: error.available,
-            trialTokens: error.trialTokens,
-            paidTokens: error.paidTokens
-          }
-        });
-      }
-      
-      logger.error('Error during token consumption:', error);
-      throw error;
     }
+
+    const fee = queryFee(loadPricingConfig());
+    if (balance.subscriptionStatus === 'payment_required' || balance.balanceUsdMicros < fee) {
+      return res.status(402).json(insufficientBalanceBody(fee, balance.balanceUsdMicros, balance.subscriptionStatus === 'payment_required'));
+    }
+
+    return res.status(200).json({
+      status: 'success',
+      data: {
+        priceUsd: microsToUsdString(fee),
+        ...walletView(balance.balanceUsdMicros, balance.subscriptionStatus)
+      }
+    });
   } catch (error: any) {
-    logger.error('Error processing chat message:', error);
+    logger.error('Error in the chat pre-flight:', error);
     next(error);
   }
 };
@@ -624,8 +532,6 @@ export const getSubscriptionDetails = async (req: Request, res: Response, next: 
         'stripeCustomerId',
         'subscriptionStatus',
         'subscriptionPlanId',
-        'tokenBalance',
-        'trialTokensRemaining',
         'currentPeriodStart',
         'currentPeriodEnd',
         'cancelAtPeriodEnd'

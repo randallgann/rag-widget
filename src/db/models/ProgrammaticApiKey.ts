@@ -12,7 +12,8 @@ export interface ProgrammaticApiKeyAttributes {
   keyPrefix: string;
   scopes: ProgrammaticApiKeyScope[];
   allChannels: boolean;
-  tokenBudgetPeriod: number | null;
+  /** Per-key spend cap for the billing period in USD micros; null = no cap (migration 020). */
+  budgetUsdMicrosPeriod: number | null;
   rateLimitPerMinute: number;
   isActive: boolean;
   expiresAt: Date | null;
@@ -22,7 +23,7 @@ export interface ProgrammaticApiKeyAttributes {
 }
 
 interface ProgrammaticApiKeyCreationAttributes extends Optional<ProgrammaticApiKeyAttributes,
-  'id' | 'name' | 'scopes' | 'allChannels' | 'tokenBudgetPeriod' | 'rateLimitPerMinute' |
+  'id' | 'name' | 'scopes' | 'allChannels' | 'budgetUsdMicrosPeriod' | 'rateLimitPerMinute' |
   'isActive' | 'expiresAt' | 'lastUsedAt' | 'createdAt' | 'updatedAt'
 > {}
 
@@ -36,7 +37,7 @@ class ProgrammaticApiKey extends Model<ProgrammaticApiKeyAttributes, Programmati
   public keyPrefix!: string;
   public scopes!: ProgrammaticApiKeyScope[];
   public allChannels!: boolean;
-  public tokenBudgetPeriod!: number | null;
+  public budgetUsdMicrosPeriod!: number | null;
   public rateLimitPerMinute!: number;
   public isActive!: boolean;
   public expiresAt!: Date | null;
@@ -111,10 +112,16 @@ ProgrammaticApiKey.init(
       defaultValue: false,
       field: 'all_channels'
     },
-    tokenBudgetPeriod: {
-      type: DataTypes.INTEGER,
+    // Migration 020: replaces token_budget_period (still in the table, no longer read).
+    // BIGINT comes back from pg as a string; read it as a number.
+    budgetUsdMicrosPeriod: {
+      type: DataTypes.BIGINT,
       allowNull: true,
-      field: 'token_budget_period'
+      field: 'budget_usd_micros_period',
+      get(this: ProgrammaticApiKey): number | null {
+        const value = this.getDataValue('budgetUsdMicrosPeriod');
+        return value === null || value === undefined ? null : Number(value);
+      }
     },
     rateLimitPerMinute: {
       type: DataTypes.INTEGER,

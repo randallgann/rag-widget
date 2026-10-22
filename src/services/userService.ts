@@ -1,5 +1,6 @@
 import User from '../db/models/User';
 import { logger } from '../config/logger';
+import { tokenTrackingService } from './billing/tokenTrackingService';
 // sequelize imported for type reference only
 
 /**
@@ -36,6 +37,14 @@ class UserService {
       
       if (created) {
         logger.info(`New user created with ID: ${user.id}, email: ${email}`);
+        // Issue #34 D4: new accounts start with $5 (once; keyed on the user id). A failure is
+        // logged, not thrown: the sign-in must not fail on it.
+        try {
+          await tokenTrackingService.grantSignupCredit(user.id);
+          await user.reload();
+        } catch (creditError: unknown) {
+          logger.error(`Signup credit failed for new user ${user.id}: ${creditError instanceof Error ? creditError.message : String(creditError)}`);
+        }
       } else {
         // Update the last login timestamp and other fields
         user.lastLogin = new Date();

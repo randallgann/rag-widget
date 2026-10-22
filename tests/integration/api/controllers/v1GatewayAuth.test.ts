@@ -34,22 +34,22 @@ const principals: Record<string, object> = {
   'valid-key': {
     keyId: 'key-a', publicKeyId: 'aaaaaaaaaaaaaaaa', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: 50000
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: 50000
   },
   'read-only-key': {
     keyId: 'key-read', publicKeyId: 'bbbbbbbbbbbbbbbb', ownerUserId: OWNER,
     scopes: ['read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'throttled-key': {
     keyId: 'key-throttled', publicKeyId: 'cccccccccccccccc', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1, budgetUsdMicrosPeriod: null
   },
   'broke-key': {
     keyId: 'key-broke', publicKeyId: 'dddddddddddddddd', ownerUserId: BROKE_OWNER,
     scopes: ['query', 'read', 'write'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   }
 };
 
@@ -87,10 +87,10 @@ jest.mock('../../../../src/db/models/User', () => ({
     findByPk: jest.fn().mockImplementation((...args: unknown[]) => {
       const id = args[0] as string;
       if (id === OWNER) {
-        return Promise.resolve({ id, tokenBalance: 100000, trialTokensRemaining: 0, subscriptionStatus: 'active' });
+        return Promise.resolve({ id, balanceUsdMicros: 31_600_000, subscriptionStatus: 'active' });
       }
       if (id === BROKE_OWNER) {
-        return Promise.resolve({ id, tokenBalance: 0, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' });
+        return Promise.resolve({ id, balanceUsdMicros: 0, subscriptionStatus: 'payment_required' });
       }
       return Promise.resolve(null);
     })
@@ -224,7 +224,7 @@ describe('M3 gateway relocation', () => {
     it('402s on spending routes for an exhausted owner', async () => {
       const res = await forwardAuth(asGateway('broke-key', 'POST', '/v1/query'));
       expect(res.status).toBe(402);
-      expect(res.body).toMatchObject({ status: 402, title: 'Spend cap exceeded' });
+      expect(res.body).toMatchObject({ status: 402, title: 'Insufficient balance' }); // Issue #34 D1: a wallet problem
     });
 
     it('does NOT spend-gate read routes (an over-budget key can still read)', async () => {
@@ -243,7 +243,7 @@ describe('M3 gateway relocation', () => {
     it('spend-gates POST /v1/chat (it burns tokens)', async () => {
       const res = await forwardAuth(asGateway('broke-key', 'POST', '/v1/chat'));
       expect(res.status).toBe(402);
-      expect(res.body).toMatchObject({ status: 402, title: 'Spend cap exceeded' });
+      expect(res.body).toMatchObject({ status: 402, title: 'Insufficient balance' }); // Issue #34 D1: a wallet problem
     });
 
     it('spend-gates write routes, query-string intact', async () => {

@@ -3,18 +3,20 @@ import { programmaticApiKeyService } from './programmaticApiKeyService';
 import { ProgrammaticPrincipal, PeriodWindow } from '../../types/programmaticApi';
 import { getRedisClient } from '../../config/redis';
 import { logger } from '../../config/logger';
+import { problems, ProblemError } from '../../api/middlewares/problemDetails';
+import { LEGACY_MICROS_PER_TOKEN, loadPricingConfig, microsToUsdCents, queryFee } from '../pricing/pricingService';
 
 /**
- * Cost governance for /v1 (B5): layered limits enforced in the native token
- * unit. USD is a derived view only, never the billing unit.
+ * Cost governance for /v1 (B5), in USD micros (Issue #34): the wallet is
+ * users.balance_usd_micros and a key's period cap is budget_usd_micros_period.
  *
- * Layer order: per-key period budget -> per-tenant wallet (tokenBalance +
- * trialTokensRemaining) -> the payment_required kill switch on the owner.
+ * Layer order: the payment_required kill switch on the owner -> the wallet ->
+ * the per-key period budget.
  *
  * Two-phase (authorize -> capture) with Redis (G1) as the fast pre-gate:
  * the key's period consumption is a Redis counter seeded from Postgres on
- * cold read and bumped after every capture; Postgres (TokenTransaction)
- * stays the source of truth. The counter carries a short TTL so it expires
+ * cold read and bumped after every capture; Postgres (the ledger's
+ * amount_usd_micros) stays the source of truth. The counter carries a short TTL so it expires
  * and re-seeds from Postgres periodically — that TTL IS the reconcile loop.
  *
  * Degradation policy (documented per B5): spend enforcement NEVER fails
@@ -29,11 +31,15 @@ export interface BudgetCheckResult {
   allowed: boolean;
   reason?: BudgetDenialReason;
   detail?: string;
+  /** The charge being authorized, when known (null on the coarse ingest pre-gate). */
+  requiredUsdMicros?: number | null;
+  balanceUsdMicros?: number;
 }
 
-// USD per 1,000 native tokens, for the derived-USD view (default tracks the
-// Pro plan: $79 / 250k tokens)
-const USD_PER_1K_TOKENS = parseFloat(process.env.V1_USD_PER_1K_TOKENS || '0.316');
+/** USD micros as legacy tokens (rounded down), ONLY for the deprecated /v1/usage fields (sunset 2027-01-19). */
+export function usdMicrosToLegacyTokens(usdMicros: number): number {
+  return usdMicros > 0 ? Math.floor(usdMicros / LEGACY_MICROS_PER_TOKEN) : 0;
+}
 
 // How long a Redis spend counter lives before it expires and re-seeds from
 // Postgres (bounded drift; Postgres is truth).
@@ -49,44 +55,15 @@ end
 return nil
 `;
 
-export function tokensToUsd(tokens: number): number {
-  return Math.round(tokens * USD_PER_1K_TOKENS) / 1000;
-}
-
 /**
- * Exact inverse of tokensToUsd for the Transcription API (T1): integer USD micros
- * -> whole native tokens, rounded UP so the wallet is never undercharged.
- * ingest_jobs.price_usd_micros is the source of truth; tokens are derived from it
- * at debit (and refund) time and never stored as the price. At the default
- * 0.316 USD / 1k tokens, $0.10 (100_000 micros) = 317 tokens.
+ * Redis key for a key's period spend counter in USD micros, e.g. v1:spendusd:<keyId>:202607. A new
+ * namespace (Issue #34), so no token-valued counter from the previous release is ever read; the old
+ * v1:spend: keys expire on their own TTL.
  */
-export function usdMicrosToTokens(usdMicros: number): number {
-  if (usdMicros <= 0) {
-    return 0;
-  }
-  const microsPerToken = USD_PER_1K_TOKENS * 1000;
-  // The epsilon keeps an exact multiple (e.g. 316 micros) from rounding up on float noise.
-  return Math.ceil(usdMicros / microsPerToken - 1e-9);
-}
-
-/**
- * Whole native tokens -> integer USD micros, rounded DOWN so a wallet is never overstated
- * (issue #25: wallet_usd on a quote). The counterpart of usdMicrosToTokens.
- */
-export function tokensToUsdMicros(tokens: number): number {
-  if (tokens <= 0) {
-    return 0;
-  }
-  const microsPerToken = USD_PER_1K_TOKENS * 1000;
-  // The epsilon keeps an exact product from rounding down on float noise.
-  return Math.floor(tokens * microsPerToken + 1e-9);
-}
-
-/** Redis key for a key's period spend counter, e.g. v1:spend:<keyId>:202607 */
 function spendCounterKey(keyId: string, window: PeriodWindow): string {
   const start = window.start;
   const periodKey = `${start.getUTCFullYear()}${String(start.getUTCMonth() + 1).padStart(2, '0')}`;
-  return `v1:spend:${keyId}:${periodKey}`;
+  return `v1:spendusd:${keyId}:${periodKey}`;
 }
 
 /**
@@ -121,8 +98,8 @@ async function getPeriodConsumptionCached(keyId: string, window: PeriodWindow): 
  * it without a DB round trip. Best-effort — a miss just means the counter
  * stays stale until its TTL re-seeds it from Postgres.
  */
-export async function recordSpendInRedis(keyId: string, tokensConsumed: number): Promise<void> {
-  if (tokensConsumed <= 0) {
+export async function recordSpendInRedis(keyId: string, usdMicros: number): Promise<void> {
+  if (usdMicros <= 0) {
     return;
   }
   const redis = getRedisClient();
@@ -131,110 +108,101 @@ export async function recordSpendInRedis(keyId: string, tokensConsumed: number):
   }
   const window = programmaticApiKeyService.getPeriodWindow('current');
   try {
-    await redis.eval(INCR_IF_EXISTS_LUA, 1, spendCounterKey(keyId, window), String(tokensConsumed));
+    await redis.eval(INCR_IF_EXISTS_LUA, 1, spendCounterKey(keyId, window), String(usdMicros));
   } catch (error: any) {
     logger.warn(`v1 spend counter reconcile failed (Postgres remains truth; TTL will re-seed): ${error.message}`);
   }
 }
 
+const QUERY_ROUTE = /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query)\/?$/;
+
 /**
- * Pre-flight check before any LLM/pipeline spend (authorize half of
- * authorize->capture). A denial maps to HTTP 402. The actual capture happens
- * post-query as the flat query fee via tokenTrackingService.debitUsd (which
- * holds the SELECT ... FOR UPDATE row lock); an in-flight overshoot
- * completes and blocks the NEXT call here.
+ * The charge a pre-gate can name before the handler runs: the flat query fee on a query route
+ * (POST /v1/query, /v1/chat, /v1/collections/{id}/query), null on an ingest route (priced later).
+ * Accepts the path with or without the /v1 prefix.
  */
-export async function checkQueryBudget(principal: ProgrammaticPrincipal): Promise<BudgetCheckResult> {
-  const user = await User.findByPk(principal.ownerUserId, {
-    attributes: ['id', 'tokenBalance', 'trialTokensRemaining', 'subscriptionStatus']
-  });
-
-  if (!user) {
-    return { allowed: false, reason: 'payment_required', detail: 'Key owner account not found.' };
-  }
-
-  if (user.subscriptionStatus === 'payment_required') {
-    return {
-      allowed: false,
-      reason: 'payment_required',
-      detail: 'Account is in payment_required state. Purchase tokens to continue.'
-    };
-  }
-
-  if (user.tokenBalance + user.trialTokensRemaining <= 0) {
-    return {
-      allowed: false,
-      reason: 'wallet_exhausted',
-      detail: 'Token wallet is exhausted. Purchase tokens to continue.'
-    };
-  }
-
-  if (principal.tokenBudgetPeriod !== null) {
-    const window = programmaticApiKeyService.getPeriodWindow('current');
-    const consumed = await getPeriodConsumptionCached(principal.keyId, window);
-    if (consumed >= principal.tokenBudgetPeriod) {
-      return {
-        allowed: false,
-        reason: 'key_budget_exhausted',
-        detail: `This key's token budget for the current period (${principal.tokenBudgetPeriod} tokens) is exhausted.`
-      };
-    }
-  }
-
-  return { allowed: true };
+export function preGatePriceUsdMicros(method: string, path: string): number | null {
+  return method.toUpperCase() === 'POST' && QUERY_ROUTE.test(path) ? queryFee(loadPricingConfig()) : null;
 }
 
 /**
- * Exact budget check for a priced ingest job (T1). Second stage of a two-stage gate:
- * the gateway pre-gate (v1ForwardAuthController -> checkQueryBudget) cannot know
- * the price, so it only rejects accounts that are already blocked or empty; this
- * runs in the service once the quote exists, and a denial becomes 402 with the
- * quote in the problem body.
- *
- * Same layers as checkQueryBudget, but against the actual cost: the wallet must
- * cover the whole job, and the per-key period budget must have room for it.
+ * Pre-flight check before any LLM/pipeline spend (authorize half of authorize->capture). A
+ * denial maps to HTTP 402 (budgetDenialProblem). priceUsdMicros is the flat query fee on a query
+ * route; null on an ingest route, whose price is not known yet: then only an empty wallet or an
+ * exhausted key cap is refused here, and checkIngestBudget runs the exact check once the quote
+ * exists. The capture happens later via tokenTrackingService.debitUsd (SELECT ... FOR UPDATE).
+ */
+export async function checkQueryBudget(
+  principal: ProgrammaticPrincipal,
+  priceUsdMicros: number | null = null
+): Promise<BudgetCheckResult> {
+  return checkBudget(principal, priceUsdMicros);
+}
+
+/**
+ * Exact budget check for a priced ingest job (T1). Second stage of a two-stage gate: the
+ * gateway pre-gate cannot know the price; this runs in the service once the quote exists, and a
+ * denial becomes 402 with the quote in the problem body. The wallet must cover the whole job,
+ * and the per-key period budget must have room for it.
  */
 export async function checkIngestBudget(
   principal: ProgrammaticPrincipal,
   usdMicros: number
 ): Promise<BudgetCheckResult> {
-  const tokens = usdMicrosToTokens(usdMicros);
+  return checkBudget(principal, usdMicros);
+}
+
+async function checkBudget(principal: ProgrammaticPrincipal, priceUsdMicros: number | null): Promise<BudgetCheckResult> {
   const user = await User.findByPk(principal.ownerUserId, {
-    attributes: ['id', 'tokenBalance', 'trialTokensRemaining', 'subscriptionStatus']
+    attributes: ['id', 'balanceUsdMicros', 'subscriptionStatus']
   });
 
   if (!user) {
-    return { allowed: false, reason: 'payment_required', detail: 'Key owner account not found.' };
+    return { allowed: false, reason: 'payment_required', detail: 'Key owner account not found.', requiredUsdMicros: priceUsdMicros, balanceUsdMicros: 0 };
   }
 
+  const balance = user.balanceUsdMicros;
   if (user.subscriptionStatus === 'payment_required') {
-    return {
-      allowed: false,
-      reason: 'payment_required',
-      detail: 'Account is in payment_required state. Purchase tokens to continue.'
-    };
+    return { allowed: false, reason: 'payment_required', requiredUsdMicros: priceUsdMicros, balanceUsdMicros: balance };
   }
 
-  const available = user.tokenBalance + user.trialTokensRemaining;
-  if (available < tokens || available <= 0) {
-    return {
-      allowed: false,
-      reason: 'wallet_exhausted',
-      detail: `This job costs ${tokens} tokens but the wallet holds ${available}; ${tokens - available} more needed. Purchase tokens to continue.`
-    };
+  if (balance <= 0 || (priceUsdMicros !== null && balance < priceUsdMicros)) {
+    return { allowed: false, reason: 'wallet_exhausted', requiredUsdMicros: priceUsdMicros, balanceUsdMicros: balance };
   }
 
-  if (principal.tokenBudgetPeriod !== null) {
+  if (principal.budgetUsdMicrosPeriod !== null) {
+    const cap = principal.budgetUsdMicrosPeriod;
     const window = programmaticApiKeyService.getPeriodWindow('current');
     const consumed = await getPeriodConsumptionCached(principal.keyId, window);
-    if (consumed + tokens > principal.tokenBudgetPeriod) {
+    const over = priceUsdMicros === null ? consumed >= cap : consumed + priceUsdMicros > cap;
+    if (over) {
+      const left = microsToUsdCents(Math.max(0, cap - consumed), 'down');
       return {
         allowed: false,
         reason: 'key_budget_exhausted',
-        detail: `This job costs ${tokens} tokens; this key has ${Math.max(0, principal.tokenBudgetPeriod - consumed)} of its ${principal.tokenBudgetPeriod}-token period budget left.`
+        detail: priceUsdMicros === null
+          ? `This key's spend cap for the current period ($${microsToUsdCents(cap, 'down')}) is used up.`
+          : `This costs $${microsToUsdCents(priceUsdMicros, 'up')}; this key has $${left} of its $${microsToUsdCents(cap, 'down')} spend cap left this period.`,
+        requiredUsdMicros: priceUsdMicros,
+        balanceUsdMicros: balance
       };
     }
   }
 
-  return { allowed: true };
+  return { allowed: true, requiredUsdMicros: priceUsdMicros, balanceUsdMicros: balance };
+}
+
+/**
+ * The 402 for a denied budget check: "Insufficient balance" for the wallet (and the debt flag),
+ * "Spend cap exceeded" only for a real per-key cap (Issue #34 D1).
+ */
+export function budgetDenialProblem(result: BudgetCheckResult, extensions?: Record<string, unknown>): ProblemError {
+  if (result.reason === 'key_budget_exhausted') {
+    return problems.spendCapExceeded(result.detail || 'This key\'s spend cap is used up.', extensions);
+  }
+  return problems.insufficientBalance({
+    requiredUsdMicros: result.requiredUsdMicros ?? null,
+    balanceUsdMicros: result.balanceUsdMicros ?? 0,
+    paymentRequired: result.reason === 'payment_required'
+  }, extensions);
 }

@@ -135,12 +135,39 @@ User uploads file → API Service → GCS bucket → Pub/Sub message
 - **Documents (PDF, DOCX, TXT)**: 100MB max
 - **Media (Audio/Video)**: 2GB max
 
+## Billing: one prepaid dollar balance (Issue #34)
+
+Customers only ever see dollars. Every account has ONE prepaid balance,
+`users.balance_usd_micros` (BIGINT, 1 USD = 1,000,000 micros, CHECK >= 0); the ledger is
+`token_transactions` (historical name), whose `amount_usd_micros` records every credit (positive)
+and debit (negative) exactly. Nothing converts to or from tokens: a $0.02 fee is 20,000 micros.
+The old `users.token_balance` / `trial_tokens_remaining` / `token_transactions.tokens` /
+`programmatic_api_keys.token_budget_period` columns are no longer read (migration 020 converted
+them at 316 micros per token).
+
+- **Credits** (`tokenTrackingService.creditBalance` / `creditUsd`): `signup_credit` ($5 for a new
+  account, D4, once), `topup` (P2), `x402_credit`, legacy `subscription_grant` /
+  `subscription_renewal` (ADDED, never set), `refund`. Each is idempotent on its handle (Checkout
+  session, charge id, payment id or `idempotency_key`).
+- **Debits**: `ingest` and `consumption` (`debitUsd`, throws `InsufficientBalanceError` -> 402),
+  and the per-answer fees `chat_fee` / `widget_fee` (`chargeFee`): idempotent per answer, never
+  below zero (a short balance debits nothing and is logged).
+- **Debt flag**: `subscription_status = 'payment_required'` refuses every debit; any credit that
+  leaves the balance above zero clears it (`clearPaymentRequiredIfFunded`).
+- **Dashboard chat** (D5, R5): $0.02 per answer. Channel chat is charged at `POST /api/chat/usage`
+  only after chat-copilot confirms an assistant message; `POST /api/billing/process-chat-message`
+  is a no-debit pre-flight. Test Chat is charged server-side in `widgetChatController`.
+- **402s**: `problems.insufficientBalance` ("Insufficient balance", "This costs $X.XX; your balance
+  is $Y.YY.", `price_usd` / `balance_usd`); "Spend cap exceeded" only for a real per-key cap
+  (`budget_usd_micros_period`). `/v1/usage` reports `wallet_usd` and `consumed_usd`; its token
+  fields are deprecated (Deprecation/Sunset headers, sunset 2027-01-19).
+
 ## /v1 Programmatic API — Redis Pre-Gate (B5)
 
 The `/v1` surface (contract: `openapi/openapi-v1.yaml` in the parent repo) enforces
 rate limits and spend caps in a **Redis-backed pre-gate** ahead of any LLM or
 ingestion-pipeline work, then captures actual spend post-consume through
-`tokenTrackingService.consumeTokensWithMultiplier` (Postgres = source of truth,
+`tokenTrackingService.debitUsd` (Postgres = source of truth,
 `SELECT … FOR UPDATE` row lock). The Redis counter is bumped after each capture and
 carries a TTL (`V1_SPEND_RECONCILE_TTL_SECONDS`, default 900s) so it periodically
 expires and re-seeds from Postgres — that TTL is the reconcile loop.
@@ -160,7 +187,7 @@ expires and re-seeds from Postgres — that TTL is the reconcile loop.
 `docker-compose.local.yml`; the cluster runs Redis from `kubernetes/base/redis.yml`.
 
 **Key namespaces:** `v1:rl:<keyId>:<window>` (rate windows),
-`v1:spend:<keyId>:<YYYYMM>` (period spend counters),
+`v1:spendusd:<keyId>:<YYYYMM>` (period spend counters, USD micros; Issue #34),
 `v1:idem:<keyId>:<sha256>` (idempotency store, 24h TTL).
 
 ## /v1 Programmatic API — APISIX Gateway (M3, B2)

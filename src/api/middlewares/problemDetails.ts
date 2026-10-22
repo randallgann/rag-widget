@@ -1,6 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import crypto from 'crypto';
 import { logger } from '../../config/logger';
+import { microsToUsdCents, microsToUsdString } from '../../services/pricing/pricingService';
 
 const PROBLEM_TYPE_BASE = 'https://api.llmexpert.io/errors';
 
@@ -50,7 +51,35 @@ export const problems = {
     new ProblemError({ status: 400, title: 'Validation failed', detail, typeSlug: 'validation', errors }),
   unauthorized: (detail: string) =>
     new ProblemError({ status: 401, title: 'Unauthorized', detail, typeSlug: 'unauthorized' }),
-  paymentRequired: (detail: string, extensions?: Record<string, unknown>) =>
+  /**
+   * The wallet cannot cover the charge (Issue #34 D1). "This costs $X.XX; your balance is $Y.YY."
+   * with exact price_usd / balance_usd. requiredUsdMicros is null when the price is not known yet
+   * (the coarse pre-gate on an ingest route), and the detail then only states the balance.
+   */
+  insufficientBalance: (
+    amounts: { requiredUsdMicros: number | null; balanceUsdMicros: number; paymentRequired?: boolean },
+    extensions?: Record<string, unknown>
+  ) => {
+    const balance = `$${microsToUsdCents(amounts.balanceUsdMicros, 'down')}`;
+    const detail = amounts.paymentRequired
+      ? `Your account needs a top-up before it can be charged; your balance is ${balance}.`
+      : amounts.requiredUsdMicros === null
+        ? `Your balance is ${balance}; top up to continue.`
+        : `This costs $${microsToUsdCents(amounts.requiredUsdMicros, 'up')}; your balance is ${balance}.`;
+    return new ProblemError({
+      status: 402,
+      title: 'Insufficient balance',
+      detail,
+      typeSlug: 'insufficient-balance',
+      extensions: {
+        ...(amounts.requiredUsdMicros !== null && { price_usd: microsToUsdString(amounts.requiredUsdMicros) }),
+        balance_usd: microsToUsdString(amounts.balanceUsdMicros),
+        ...extensions
+      }
+    });
+  },
+  /** A per-key period cap (set by the key owner, in $) would be exceeded. Not a wallet problem. */
+  spendCapExceeded: (detail: string, extensions?: Record<string, unknown>) =>
     new ProblemError({ status: 402, title: 'Spend cap exceeded', detail, typeSlug: 'spend-cap-exceeded', extensions }),
   forbidden: (detail: string) =>
     new ProblemError({ status: 403, title: 'Forbidden', detail, typeSlug: 'forbidden' }),

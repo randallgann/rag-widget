@@ -38,7 +38,7 @@ import { postQuery } from '../../../../src/api/controllers/v1/v1QueryController'
 import { postChat } from '../../../../src/api/controllers/v1/v1ChatController';
 import { createChannel, addSource } from '../../../../src/api/controllers/v1/v1WriteController';
 
-const keyed = { keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'u-1', scopes: ['read', 'write', 'query'], allChannels: false, allowedChannelIds: ['ch-1'], rateLimitPerMinute: 60, tokenBudgetPeriod: null };
+const keyed = { keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'u-1', scopes: ['read', 'write', 'query'], allChannels: false, allowedChannelIds: ['ch-1'], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null };
 const payer = { ...keyed, authMode: 'x402', keyId: 'x402', publicKeyId: 'x402' };
 
 async function call(handler: (req: Request, res: Response, next: NextFunction) => unknown, principal: unknown, body: unknown) {

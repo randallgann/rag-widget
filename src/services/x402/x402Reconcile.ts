@@ -2,6 +2,7 @@ import sequelize from '../../config/db';
 import { X402_NETWORKS } from '../../config/x402';
 import X402Payment from '../../db/models/X402Payment';
 import { tokenTrackingService } from '../billing/tokenTrackingService';
+import { microsToUsdString } from '../pricing/pricingService';
 import { x402Ledger } from './x402Ledger';
 
 /**
@@ -196,7 +197,7 @@ export async function reconcileCredit(input: ReconcileInput, chain: ChainReader 
     });
     return {
       ok: true, applied: true, outcome: 'credit',
-      lines: [...lines, `APPLIED: ${from} -> settled -> credited; ${credit.tokens} tokens credited to user ${row.payerUserId}${credit.alreadyCredited ? ' (already credited before; nothing added)' : ''}.`],
+      lines: [...lines, `APPLIED: ${from} -> settled -> credited; $${microsToUsdString(credit.usdMicros)} credited to user ${row.payerUserId}${credit.alreadyCredited ? ' (already credited before; nothing added)' : ''}.`],
     };
   }
 

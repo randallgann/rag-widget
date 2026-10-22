@@ -26,6 +26,8 @@ interface UserAttributes {
   subscriptionStatus: SubscriptionStatus;
   tokenBalance: number;
   trialTokensRemaining: number;
+  /** The prepaid wallet in USD micros (Issue #34); tokenBalance/trialTokensRemaining are no longer read. */
+  balanceUsdMicros: number;
   currentPeriodStart: Date | null;
   currentPeriodEnd: Date | null;
   cancelAtPeriodEnd: boolean;
@@ -34,7 +36,7 @@ interface UserAttributes {
 }
 
 // These are all the attributes that can be null/undefined when creating a new instance
-interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd' | 'productSurface' | 'userKind'> {}
+interface UserCreationAttributes extends Optional<UserAttributes, 'id' | 'createdAt' | 'updatedAt' | 'lastLogin' | 'preferences' | 'picture' | 'stripeCustomerId' | 'stripeSubscriptionId' | 'subscriptionPlanId' | 'tokenBalance' | 'subscriptionStatus' | 'trialTokensRemaining' | 'balanceUsdMicros' | 'currentPeriodStart' | 'currentPeriodEnd' | 'cancelAtPeriodEnd' | 'productSurface' | 'userKind'> {}
 
 class User extends Model<UserAttributes, UserCreationAttributes> implements UserAttributes {
   public id!: string;
@@ -55,6 +57,7 @@ class User extends Model<UserAttributes, UserCreationAttributes> implements User
   public subscriptionStatus!: SubscriptionStatus;
   public tokenBalance!: number;
   public trialTokensRemaining!: number;
+  public balanceUsdMicros!: number;
   public currentPeriodStart!: Date | null;
   public currentPeriodEnd!: Date | null;
   public cancelAtPeriodEnd!: boolean;
@@ -185,6 +188,19 @@ User.init(
       field: 'trial_tokens_remaining',
       validate: {
         min: 0
+      }
+    },
+    // Migration 020: BIGINT comes back from pg as a string; read it as a number.
+    balanceUsdMicros: {
+      type: DataTypes.BIGINT,
+      allowNull: false,
+      defaultValue: 0,
+      field: 'balance_usd_micros',
+      validate: {
+        min: 0
+      },
+      get(this: User): number {
+        return Number(this.getDataValue('balanceUsdMicros'));
       }
     },
     currentPeriodStart: {

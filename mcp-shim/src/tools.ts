@@ -230,8 +230,9 @@ export const TOOLS: ToolDefinition[] = [
     name: 'get_usage',
     title: 'Get usage and spend',
     description:
-      'Get usage, quota, and spend for the calling key (queries, tokens, cost, budget ' +
-      "remaining). Maps to GET /v1/usage. Requires the key's `read` scope.",
+      'Get usage and spend in dollars for the calling key: the account balance (wallet_usd), ' +
+      "this period's spend (consumed_usd), query count, and budget remaining. Maps to GET /v1/usage. " +
+      "Requires the key's `read` scope.",
     scope: 'read',
     readOnly: true,
     payable: false,

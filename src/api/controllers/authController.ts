@@ -433,9 +433,8 @@ export const exchangeStateToken = async (req: Request, res: Response, next: Next
       email: user.email,
       role: user.role,
       lastLogin: user.lastLogin,
-      // Token & Billing fields - needed for real-time balance display
-      tokenBalance: user.tokenBalance,
-      trialTokensRemaining: user.trialTokensRemaining,
+      // Wallet (Issue #34): the dollar balance, for the real-time balance display
+      balanceUsdMicros: user.balanceUsdMicros,
       subscriptionStatus: user.subscriptionStatus
     };
     
@@ -627,19 +626,17 @@ export const getUserProfile = async (req: Request, res: Response, next: NextFunc
       picture: userProfile.picture,
       isActive: userProfile.isActive,
       createdAt: userProfile.createdAt,
-      // Token & Billing fields
+      // Wallet & billing fields (Issue #34: dollars)
       stripeCustomerId: userProfile.stripeCustomerId,
-      tokenBalance: userProfile.tokenBalance,
-      subscriptionStatus: userProfile.subscriptionStatus,
-      trialTokensRemaining: userProfile.trialTokensRemaining
+      balanceUsdMicros: userProfile.balanceUsdMicros,
+      subscriptionStatus: userProfile.subscriptionStatus
     };
 
     // Log the profile structure for debugging
     logger.debug('User profile fetched:', {
       userId: userId.substring(0, 6) + '...',
       hasProfile: true,
-      tokenBalance: userData.tokenBalance,
-      trialTokensRemaining: userData.trialTokensRemaining,
+      balanceUsdMicros: userData.balanceUsdMicros,
       subscriptionStatus: userData.subscriptionStatus
     });
 
@@ -810,9 +807,8 @@ export const checkAuth = async (req: Request, res: Response) => {
     picture: user.picture, // Needed for user avatar in sidebar dropdown
     role: user.role,
     lastLogin: user.lastLogin,
-    // Token & Billing fields - needed for real-time balance display
-    tokenBalance: user.tokenBalance,
-    trialTokensRemaining: user.trialTokensRemaining,
+    // Wallet (Issue #34): the dollar balance, for the real-time balance display
+    balanceUsdMicros: user.balanceUsdMicros,
     subscriptionStatus: user.subscriptionStatus
   } : null;
   

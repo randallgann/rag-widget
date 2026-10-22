@@ -242,7 +242,7 @@ describe('settled transcribe, end to end', () => {
     expect(mockCreditUsd).toHaveBeenCalledTimes(1);
     expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 316_000, 'x402:pay-1', 'pay-1', TX);
     const [principal, title] = mockCreateCollectionRow.mock.calls[0] as [Row, string];
-    expect(principal).toMatchObject({ authMode: 'x402', keyId: 'x402', ownerUserId: 'payer-1', allChannels: true, tokenBudgetPeriod: null });
+    expect(principal).toMatchObject({ authMode: 'x402', keyId: 'x402', ownerUserId: 'payer-1', allChannels: true, budgetUsdMicrosPeriod: null });
     expect(title).toBe('Transcription');
     // built from the quote as read before it was spent, never a Redis re-read (R10)
     expect(mockAccept).toHaveBeenCalledWith(principal, expect.objectContaining({ id: 'col-new' }), { quote_id: QUOTE_ID }, s.nonce, { quote: SNAPSHOT });

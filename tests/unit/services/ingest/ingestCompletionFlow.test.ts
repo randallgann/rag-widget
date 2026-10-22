@@ -109,14 +109,14 @@ jest.mock('../../../../src/db/models/IngestJob', () => ({
 }));
 
 const refunded = new Set<string>();
-const mockRefundIngest = jest.fn((_u: unknown, _m: unknown, _j: unknown, videoId: unknown) => {
+const mockRefundIngest = jest.fn((_u: unknown, micros: unknown, _j: unknown, videoId: unknown) => {
   if (refunded.has(videoId as string)) return Promise.resolve(null);
   refunded.add(videoId as string);
-  return Promise.resolve({ tokens: 317, tokenTransactionId: `tt-${videoId}` });
+  return Promise.resolve({ usdMicros: micros as number, tokenTransactionId: `tt-${videoId}` });
 });
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
   __esModule: true,
-  InsufficientTokensError: class extends Error {},
+  InsufficientBalanceError: class extends Error {},
   tokenTrackingService: {
     refundIngest: (...a: unknown[]) => mockRefundIngest(...(a as [unknown, unknown, unknown, unknown])),
     broadcastBalanceUpdate: () => Promise.resolve(),

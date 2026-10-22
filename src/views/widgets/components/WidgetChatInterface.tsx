@@ -8,7 +8,6 @@ import { chatService } from '../../../services/chat/chatService';
 import { useSignalR } from '../../../contexts/SignalRContext';
 import { configService } from '../../../services/configService';
 import { UserProfileResponse } from '../../../types/api';
-import { useTokenTracking } from '../../channels/hooks/useTokenTracking';
 import { Heading } from '../../../components/heading';
 import { Button } from '../../../components/button';
 import { Badge } from '../../../components/badge';
@@ -114,8 +113,8 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
   // Token state
   const [tokenError, setTokenError] = useState<string | null>(null);
-  const [tokenBalance, setTokenBalance] = useState<number>(initialUser?.tokenBalance ?? 0);
-  const [trialTokensRemaining, setTrialTokensRemaining] = useState<number>(initialUser?.trialTokensRemaining ?? 0);
+  // Wallet balance in USD micros (Issue #34)
+  const [tokenBalance, setTokenBalance] = useState<number>(initialUser?.balanceUsdMicros ?? 0);
   const [subscriptionStatus, setSubscriptionStatus] = useState<string>(initialUser?.subscriptionStatus ?? 'none');
 
   // Ref to avoid stale closure in cleanup
@@ -123,17 +122,6 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
   // Use SignalR context
   const { connectionStatus, joinGroup, leaveGroup } = useSignalR();
-
-  // Token tracking hook
-  // capturedTokenUsageRef / reportTokenUsage / extractTokenUsage are deliberately NOT taken:
-  // reconciliation happens SERVER-side in sendTestChatMessage (#83), not from the browser.
-  // See the note further down before re-adding a client-side reporter.
-  const {
-    estimatedTokens,
-    setEstimatedTokens,
-    lastEstimatedTokensRef,
-    estimateTokenConsumption
-  } = useTokenTracking({ authenticatedFetch, logger });
 
   // Telemetry and timer state
   const telemetryCollectorRef = useRef<TelemetryCollector | null>(null);
@@ -225,8 +213,7 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       if (response.ok) {
         const data = await response.json();
         if (data.data) {
-          setTokenBalance(data.data.tokenBalance ?? 0);
-          setTrialTokensRemaining(data.data.trialTokensRemaining ?? 0);
+          setTokenBalance(data.data.balanceUsdMicros ?? 0);
           setSubscriptionStatus(data.data.subscriptionStatus ?? 'none');
           logger.debug('Token balance refreshed:', data.data);
         }
@@ -598,25 +585,10 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
     // No-op: responses come via API, not SignalR
   }, []);
 
-  // Token reconciliation for Test Chat is SERVER-side and deliberately not done here (#83).
-  //
-  // This spot used to hold a `handleReportTokenUsageImmediately` that was never called — written
-  // for the SignalR shape, it reported usage keyed by `externalMessageId`, which this REST path
-  // never sets, so it could not have worked even if wired up.
-  //
-  // The client still PRE-CHARGES an estimate (/api/billing/process-chat-message -> consumeTokens)
-  // before sending. `sendTestChatMessage` now trues that up against the real
-  // promptTokens/completionTokens it already has in hand (widgetChatController ->
-  // reconcileTestChatUsage). Do not re-add a client-side reporter: the browser is untrusted, the
-  // id it would report by does not exist on this path, and it would double-reconcile.
-
-  useEffect(() => {
-    if (inputValue.trim()) {
-      setEstimatedTokens(estimateTokenConsumption(inputValue));
-    } else {
-      setEstimatedTokens(0);
-    }
-  }, [inputValue, estimateTokenConsumption, setEstimatedTokens]);
+  // Test Chat is billed SERVER-side (Issue #34 D5): sendTestChatMessage runs the query, so it
+  // charges the flat per-answer fee itself (widgetChatController -> chargeTestChatFee) and refuses
+  // with a 402 when the balance cannot cover an answer. Do not add a client-side reporter or charge:
+  // the browser is untrusted, and the server already knows the answer finished.
 
   // Send message handler
   const handleSendMessage = async () => {
@@ -640,18 +612,16 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
     try {
       const messageContent = inputValue;
-      const estimatedTokensForMessage = estimateTokenConsumption(messageContent);
 
       setTokenError(null);
 
-      // Process through billing
+      // Pre-flight: checks the balance covers an answer; debits nothing (the server charges it)
       const billingResponse = await authenticatedFetch('/api/billing/process-chat-message', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           message: messageContent,
-          chatSessionId: chatSession.persistentSessionId || chatSession.id,
-          estimatedTokens: estimatedTokensForMessage
+          chatSessionId: chatSession.persistentSessionId || chatSession.id
         }),
       });
 
@@ -659,21 +629,18 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
         const billingError = await billingResponse.json();
 
         if (billingResponse.status === 402) {
-          setTokenError(billingError.message || 'Insufficient tokens to send message. Please subscribe to continue.');
+          setTokenError(billingError.message || 'Insufficient balance. Add funds to continue.');
           return;
         } else {
-          throw new Error(billingError.message || 'Failed to process token consumption');
+          throw new Error(billingError.message || 'Failed to check the balance');
         }
       }
 
       const billingData = await billingResponse.json();
 
       if (billingData.data) {
-        setTokenBalance(billingData.data.remainingBalance ?? tokenBalance);
-        setTrialTokensRemaining(billingData.data.remainingTrialTokens ?? trialTokensRemaining);
+        setTokenBalance(billingData.data.balanceUsdMicros ?? tokenBalance);
       }
-
-      lastEstimatedTokensRef.current = estimatedTokensForMessage;
 
       const messageId = Math.random().toString(36).substring(2, 9);
       const userMessage: Message = {
@@ -691,7 +658,6 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
       setMessages(prev => [...prev, userMessage]);
       setInputValue('');
-      setEstimatedTokens(0);
       setIsTyping(true);
 
       // Use the new Test Chat API endpoint with guardrails
@@ -711,10 +677,18 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        if (response.status === 402) {
+          // The server's pre-flight: the balance cannot cover an answer (D1 copy)
+          setTokenError(errorData.message || 'Insufficient balance. Add funds to continue.');
+          setIsTyping(false);
+          return;
+        }
         throw new Error(errorData.message || `Failed to send message: ${response.status}`);
       }
 
       const result = await response.json();
+      // The answer was charged server-side; show the new balance
+      fetchTokenBalance();
 
       logger.debug('Test chat response received', {
         hasGuardrail: !!result.data?.guardrail,
@@ -774,7 +748,7 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
       } else if (errorMessage.includes('401')) {
         setError('Authentication error sending message. Please refresh the page and try again.');
         setTimeout(() => setError(null), 5000);
-      } else if (errorMessage.includes('Insufficient tokens')) {
+      } else if (errorMessage.includes('Insufficient balance')) {
         setTokenError(errorMessage);
         setTimeout(() => setTokenError(null), 10000);
       } else {
@@ -821,8 +795,7 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
           )}
         </div>
         <TokenBalance
-          balance={tokenBalance}
-          trialTokens={trialTokensRemaining}
+          balanceUsdMicros={tokenBalance}
           subscriptionStatus={subscriptionStatus}
           showAddButton={false}
         />
@@ -965,15 +938,15 @@ export const WidgetChatInterface: React.FC<WidgetChatInterfaceProps> = ({
               href="/settings/billing"
               className="text-red-600 hover:text-red-800 underline text-sm"
             >
-              Subscribe to continue
+              Add funds
             </a>
           </div>
         )}
 
-        {/* Token estimate */}
-        {estimatedTokens > 0 && (
+        {/* The flat price of an answer (Issue #34 D5) */}
+        {inputValue.trim() && (
           <div className="mb-2 text-xs text-center text-gray-500 dark:text-gray-400">
-            Estimated tokens: ~{estimatedTokens.toLocaleString()}
+            Each answer costs $0.02
           </div>
         )}
 

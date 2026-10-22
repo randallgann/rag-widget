@@ -49,8 +49,9 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
         '/v1 endpoint. Present your /v1 API key as `Authorization: Bearer <key>`; it is ' +
         'forwarded unchanged so the same scopes, rate limits, and spend caps apply. A ' +
         '`ct_` collection token (returned once by `transcribe` or `create_collection`) is ' +
-        'accepted the same way for `get_status` and `get_transcript`. `transcribe`, ' +
-        '`add_sources` and `query_collection` are charged: call `quote` first for the exact ' +
+        'accepted the same way for `get_status` and `get_transcript`. Charges come from the ' +
+        "key owner's prepaid dollar balance: `transcribe`, `add_sources`, `query_collection` and " +
+        '`query_channel` are charged; call `quote` first for the exact ' +
         'price, then poll `get_status` every 10–30 s until the job is completed, partial or failed. ' +
         'Without an API key, `transcribe` and `query_collection` are payable in USDC via x402: ' +
         "retry the payment-required result with `_meta['x402/payment']`; never pay again on a 409 or 502.",

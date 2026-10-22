@@ -114,12 +114,12 @@ jest.mock('../../../../src/db/models/Video', () => ({
 jest.mock('../../../../src/db/models/Folder', () => ({ __esModule: true, default: { findByPk: jest.fn() } }));
 jest.mock('../../../../src/db/models/Widget', () => ({ __esModule: true, default: {} }));
 
-const mockDebit = jest.fn(() => Promise.resolve({ tokens: 317, alreadyDebited: false }));
+const mockDebit = jest.fn(() => Promise.resolve({ usdMicros: 100_000, alreadyDebited: false }));
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
-  class InsufficientTokensError extends Error {}
+  class InsufficientBalanceError extends Error {}
   return {
     __esModule: true,
-    InsufficientTokensError,
+    InsufficientBalanceError,
     tokenTrackingService: {
       debitUsd: (...a: unknown[]) => mockDebit(...(a as [])),
       refundIngest: () => Promise.resolve(null),
@@ -132,6 +132,13 @@ jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
   checkIngestBudget: (...a: unknown[]) => mockBudget(...(a as [])),
   recordSpendInRedis: () => Promise.resolve(),
+  // Issue #34: the real 402 mapping (Insufficient balance / Spend cap exceeded).
+  budgetDenialProblem: (r: { reason?: string; detail?: string; requiredUsdMicros?: number | null; balanceUsdMicros?: number }, ext?: Record<string, unknown>) => {
+    const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
+    return r.reason === 'key_budget_exhausted'
+      ? problems.spendCapExceeded(r.detail || 'cap', ext)
+      : problems.insufficientBalance({ requiredUsdMicros: r.requiredUsdMicros ?? null, balanceUsdMicros: r.balanceUsdMicros ?? 0 }, ext);
+  },
 }));
 const mockPublish = jest.fn(() => Promise.resolve(1));
 jest.mock('../../../../src/services/processing/videoProcessor', () => ({
@@ -175,7 +182,7 @@ import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticAp
 
 const principal = (): ProgrammaticPrincipal => ({
   keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['query', 'read', 'write'],
-  allChannels: false, allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  allChannels: false, allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
 });
 
 async function post(headers: Record<string, string> = {}, p: ProgrammaticPrincipal = principal()) {
@@ -231,14 +238,14 @@ describe('transcribe: committed work is never deleted', () => {
   });
 
   it('a genuine pre-commit 402 removes the empty collection and keeps the quote extensions', async () => {
-    mockBudget.mockImplementationOnce(() => Promise.resolve({ allowed: false, reason: 'wallet_exhausted', detail: 'short by 9 tokens' }));
+    mockBudget.mockImplementationOnce(() => Promise.resolve({ allowed: false, reason: 'wallet_exhausted', requiredUsdMicros: 10_000, balanceUsdMicros: 0 }));
 
     const out = await post();
 
     expect(out.error).toBeInstanceOf(ProblemError);
     expect(out.error).toMatchObject({
-      status: 402, detail: 'short by 9 tokens',
-      extensions: { quote_id: null, price_usd: '0.01', price_usd_micros: 10_000, billed_minutes: 1 },
+      status: 402, title: 'Insufficient balance', detail: 'This costs $0.01; your balance is $0.00.',
+      extensions: { quote_id: null, price_usd: '0.01', price_usd_micros: 10_000, billed_minutes: 1, balance_usd: '0.00' },
     });
     expect(store.channels.size).toBe(0);
     expect(store.kcs.size).toBe(0);

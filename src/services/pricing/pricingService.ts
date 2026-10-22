@@ -47,6 +47,13 @@ export interface IngestQuote {
 
 export const MICROS_PER_USD = 1_000_000;
 
+/**
+ * The old wallet rate, 0.316 USD per 1,000 tokens = 316 micros per token (Issue #34). Used only to
+ * convert legacy token figures: migration 020, a legacy subscription plan's tokensIncluded, and
+ * the deprecated /v1/usage token fields. Nothing is charged in tokens.
+ */
+export const LEGACY_MICROS_PER_TOKEN = 316;
+
 export const DEFAULT_PRICING: Readonly<PricingConfig> = Object.freeze({
   standardUsdPerMinMicros: 10_000, // $0.01 per minute
   whisperUsdPerMinMicros: 30_000, // $0.03 per minute
@@ -140,6 +147,17 @@ export function microsToUsdString(micros: number): string {
   const whole = Math.floor(micros / MICROS_PER_USD);
   const fraction = String(micros % MICROS_PER_USD).padStart(6, '0').replace(/0+$/, '').padEnd(2, '0');
   return `${whole}.${fraction}`;
+}
+
+/**
+ * Dollars to the cent for display (Issue #34 D1): 1_234_567 -> "1.23" ('down') or "1.24" ('up').
+ * A balance rounds DOWN, so the dashboard never shows more than the user has; a price rounds UP,
+ * so it never reads lower than the charge. Exact integer arithmetic.
+ */
+export function microsToUsdCents(micros: number, rounding: 'up' | 'down'): string {
+  const cents = rounding === 'up' ? Math.ceil(micros / 10_000) : Math.floor(micros / 10_000);
+  const whole = Math.floor(cents / 100);
+  return `${whole}.${String(cents % 100).padStart(2, '0')}`;
 }
 
 /** Flat per-query fee in USD micros. */

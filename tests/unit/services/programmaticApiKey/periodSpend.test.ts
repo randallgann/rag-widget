@@ -9,7 +9,7 @@ import { Op } from 'sequelize';
  * is under test.
  */
 
-type Ledger = { apiKeyId: string; transactionType: string; tokens: number; ingestJobId: string | null; createdAt: Date };
+type Ledger = { apiKeyId: string; transactionType: string; amountUsdMicros: number; ingestJobId: string | null; createdAt: Date };
 const ledger: Ledger[] = [];
 
 type Where = Record<string | symbol, unknown>;
@@ -40,10 +40,11 @@ function matches(row: Record<string, unknown>, where: Where): boolean {
 jest.mock('../../../../src/db/models/TokenTransaction', () => ({
   __esModule: true,
   default: {
-    sum: (_field: unknown, opts: unknown) => {
+    sum: (field: unknown, opts: unknown) => {
       const where = (opts as { where: Where }).where;
       const hit = ledger.filter(r => matches(r as unknown as Record<string, unknown>, where));
-      return Promise.resolve(hit.length ? hit.reduce((s, r) => s + r.tokens, 0) : null);
+      const column = field as keyof Ledger;
+      return Promise.resolve(hit.length ? hit.reduce((s, r) => s + (r[column] as number), 0) : null);
     },
     count: (opts: unknown) => {
       const where = (opts as { where: Where }).where;
@@ -69,33 +70,34 @@ import { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
 const KEY = 'key-1';
 const window = programmaticApiKeyService.getPeriodWindow('current');
 const inWindow = new Date(window.start.getTime() + 1000);
-const add = (transactionType: string, tokens: number, o: Partial<Ledger> = {}) =>
-  ledger.push({ apiKeyId: KEY, transactionType, tokens, ingestJobId: null, createdAt: inWindow, ...o });
+// Amounts are USD micros (Issue #34): debits negative, refunds positive.
+const add = (transactionType: string, amountUsdMicros: number, o: Partial<Ledger> = {}) =>
+  ledger.push({ apiKeyId: KEY, transactionType, amountUsdMicros, ingestJobId: null, createdAt: inWindow, ...o });
 
-const principal = (tokenBudgetPeriod: number | null): ProgrammaticPrincipal => ({
+const principal = (budgetUsdMicrosPeriod: number | null): ProgrammaticPrincipal => ({
   keyId: KEY, publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['write'], allChannels: true,
-  allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod,
+  allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod,
 });
-const $0_10 = 100_000; // = 317 tokens
+const $0_10 = 100_000;
 
 beforeEach(() => {
   ledger.length = 0;
   mockRedis = null;
   mockFindByPk.mockImplementation(() =>
-    Promise.resolve({ id: 'user-1', tokenBalance: 1_000_000, trialTokensRemaining: 0, subscriptionStatus: 'active' }));
+    Promise.resolve({ id: 'user-1', balanceUsdMicros: 1_000_000_000, subscriptionStatus: 'active' }));
 });
 
 describe('getPeriodConsumption (authoritative per-key spend)', () => {
-  it('counts ingest debits, not just query consumption', async () => {
-    add('ingest', -317, { ingestJobId: 'job-1' });
-    expect(await programmaticApiKeyService.getPeriodConsumption(KEY, window)).toBe(317);
+  it('counts ingest debits, not just query consumption, in micros', async () => {
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
+    expect(await programmaticApiKeyService.getPeriodConsumption(KEY, window)).toBe(100_000);
   });
 
   it('sums mixed query and ingest spend, net of ingest refunds', async () => {
-    add('consumption', -100);
-    add('ingest', -634, { ingestJobId: 'job-1' });
-    add('refund', 317, { ingestJobId: 'job-1' });
-    expect(await programmaticApiKeyService.getPeriodConsumption(KEY, window)).toBe(417);
+    add('consumption', -20_000);
+    add('ingest', -200_000, { ingestJobId: 'job-1' });
+    add('refund', 100_000, { ingestJobId: 'job-1' });
+    expect(await programmaticApiKeyService.getPeriodConsumption(KEY, window)).toBe(120_000);
   });
 
   it('ignores non-ingest refunds, purchases, adjustments, other keys and other periods', async () => {
@@ -103,8 +105,8 @@ describe('getPeriodConsumption (authoritative per-key spend)', () => {
     add('refund', 999); // a dashboard refund, not ingest
     add('purchase', 10_000);
     add('adjustment', 40);
-    add('ingest', -317, { apiKeyId: 'other-key', ingestJobId: 'job-9' });
-    add('ingest', -317, { ingestJobId: 'job-0', createdAt: new Date(window.start.getTime() - 1000) });
+    add('ingest', -100_000, { apiKeyId: 'other-key', ingestJobId: 'job-9' });
+    add('ingest', -100_000, { ingestJobId: 'job-0', createdAt: new Date(window.start.getTime() - 1000) });
     expect(await programmaticApiKeyService.getPeriodConsumption(KEY, window)).toBe(50);
   });
 
@@ -116,37 +118,38 @@ describe('getPeriodConsumption (authoritative per-key spend)', () => {
   it('keeps query COUNTS consumption-only', async () => {
     add('consumption', -10);
     add('consumption', -20);
-    add('ingest', -317, { ingestJobId: 'job-1' });
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
     expect(await programmaticApiKeyService.getPeriodQueryCount(KEY, window)).toBe(2);
   });
 });
 
 describe('budget checks see prior ingest spend', () => {
-  it('Redis down: a key whose 317-token budget is spent on ingest is refused the next job (reviewer repro)', async () => {
-    add('ingest', -317, { ingestJobId: 'job-1' });
-    const result = await checkIngestBudget(principal(317), $0_10);
+  it('Redis down: a key whose $0.10 budget is spent on ingest is refused the next job (reviewer repro)', async () => {
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
+    const result = await checkIngestBudget(principal(100_000), $0_10);
     expect(result).toMatchObject({ allowed: false, reason: 'key_budget_exhausted' });
   });
 
   it('Redis down: the query pre-gate also sees the exhausted budget', async () => {
-    add('ingest', -317, { ingestJobId: 'job-1' });
-    expect(await checkQueryBudget(principal(317))).toMatchObject({ allowed: false, reason: 'key_budget_exhausted' });
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
+    expect(await checkQueryBudget(principal(100_000))).toMatchObject({ allowed: false, reason: 'key_budget_exhausted' });
   });
 
   it('a refunded ingest gives the budget back', async () => {
-    add('ingest', -317, { ingestJobId: 'job-1' });
-    add('refund', 317, { ingestJobId: 'job-1' });
-    expect(await checkIngestBudget(principal(317), $0_10)).toEqual({ allowed: true });
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
+    add('refund', 100_000, { ingestJobId: 'job-1' });
+    expect(await checkIngestBudget(principal(100_000), $0_10)).toMatchObject({ allowed: true });
   });
 
   it('cold Redis counter: reseeds from Postgres INCLUDING ingest spend, then denies', async () => {
-    add('consumption', -100);
-    add('ingest', -317, { ingestJobId: 'job-1' });
+    add('consumption', -20_000);
+    add('ingest', -100_000, { ingestJobId: 'job-1' });
     mockRedis = { get: jest.fn(() => Promise.resolve(null)), set: jest.fn(() => Promise.resolve('OK')), eval: jest.fn() };
 
-    const result = await checkIngestBudget(principal(500), $0_10);
+    const result = await checkIngestBudget(principal(150_000), $0_10);
 
-    expect(mockRedis.set).toHaveBeenCalledWith(expect.stringMatching(/^v1:spend:key-1:\d{6}$/), '417', 'EX', 900, 'NX');
-    expect(result).toMatchObject({ allowed: false, reason: 'key_budget_exhausted' }); // 417 + 317 > 500
+    // Issue #34: the counter is micros, in the new v1:spendusd: namespace
+    expect(mockRedis.set).toHaveBeenCalledWith(expect.stringMatching(/^v1:spendusd:key-1:\d{6}$/), '120000', 'EX', 900, 'NX');
+    expect(result).toMatchObject({ allowed: false, reason: 'key_budget_exhausted' }); // 120,000 + 100,000 > 150,000
   });
 });

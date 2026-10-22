@@ -1,11 +1,14 @@
 import React, { useState, useEffect } from 'react';
-import clsx from 'clsx';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
 import { Badge } from '../../components/badge';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
+import { formatBalanceUsd } from '../../components/token-balance';
+
+/** Legacy plans list a token allowance; it is credited at 316 micros per token (Issue #34). */
+const LEGACY_MICROS_PER_TOKEN = 316;
 import { UserProfileResponse } from '../../types/api';
 import { createLogger } from '../../utils/logger';
 
@@ -225,8 +228,8 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
         if (activatedDetails) {
           setSubscriptionDetails(activatedDetails);
           const balanceData = await fetchTokenBalance();
-          setTokenBalance(balanceData.tokenBalance || 0);
-          setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Tokens have been credited to your account.' });
+          setTokenBalance(balanceData.balanceUsdMicros || 0);
+          setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Its credit has been added to your balance.' });
         } else {
           setCheckoutMessage({ type: 'success', text: 'Payment received! Your subscription should activate within a moment. Refresh the page if plan details don\'t appear.' });
         }
@@ -266,7 +269,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
         ]);
 
         // Update state once with all data
-        setTokenBalance(balanceData.tokenBalance || 0);
+        setTokenBalance(balanceData.balanceUsdMicros || 0);
         setTrialStatus(trialData);
         setTransactions(transactionsData || { transactions: [], pagination: null });
         setSubscriptionPlans(subPlans || []);
@@ -302,7 +305,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
         {/* Page Header */}
         <div className="mb-8">
           <Heading>Billing & Usage</Heading>
-          <Text className="mt-2">Manage your subscription, tokens, and payment methods</Text>
+          <Text className="mt-2">Your prepaid balance, its history, and payment methods</Text>
         </div>
 
         {loading ? (
@@ -338,6 +341,15 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
               </div>
             )}
 
+            {/* Balance (Issue #34: one prepaid dollar balance) */}
+            <div className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm" data-testid="billing-balance">
+              <p className="text-sm text-gray-500 dark:text-gray-400">Balance</p>
+              <p className="mt-1 text-3xl font-bold text-gray-900 dark:text-white">${formatBalanceUsd(tokenBalance)}</p>
+              <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
+                Chat answers cost $0.02 each. Transcription costs $0.01 per minute (Whisper $0.03), with a 1-minute minimum per video.
+              </p>
+            </div>
+
             {/* Current Subscription Status */}
             {subscriptionDetails?.hasSubscription && subscriptionDetails.subscription && (
               <div className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm">
@@ -370,39 +382,6 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
                   ${subscriptionDetails.subscription.priceMonthly}/month
                 </p>
-                {/* Token Usage Bar */}
-                {(() => {
-                  const activePlan = subscriptionPlans.find(
-                    p => p.priceMonthly === subscriptionDetails.subscription!.priceMonthly
-                  );
-                  if (!activePlan || activePlan.tokensIncluded === 0) return null;
-                  const tokensIncluded = activePlan.tokensIncluded;
-                  const tokensConsumed = Math.max(0, tokensIncluded - tokenBalance);
-                  const usagePct = Math.min(100, Math.round((tokensConsumed / tokensIncluded) * 100));
-                  return (
-                    <div className="mb-6">
-                      <div className="flex justify-between text-sm mb-1">
-                        <span className="text-gray-700 dark:text-gray-300 font-medium">Token Usage</span>
-                        <span className="text-gray-500 dark:text-gray-400">
-                          {tokensConsumed.toLocaleString()} / {tokensIncluded.toLocaleString()} ({usagePct}%)
-                        </span>
-                      </div>
-                      <div className="w-full bg-gray-200 dark:bg-gray-700 rounded-full h-2">
-                        <div
-                          className={clsx('h-2 rounded-full transition-all', {
-                            'bg-red-500': usagePct > 90,
-                            'bg-amber-500': usagePct > 70 && usagePct <= 90,
-                            'bg-indigo-600': usagePct <= 70,
-                          })}
-                          style={{ width: `${usagePct}%` }}
-                        />
-                      </div>
-                      <p className="text-xs text-gray-400 dark:text-gray-500 mt-1">
-                        {tokenBalance.toLocaleString()} tokens remaining this billing period
-                      </p>
-                    </div>
-                  );
-                })()}
                 {/* Tier Comparison List */}
                 {(() => {
                   const currentPrice = subscriptionDetails.subscription!.priceMonthly;
@@ -418,7 +397,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                               <span className="font-medium text-gray-900 dark:text-white text-sm">{plan.name}</span>
                               <span className="text-gray-500 dark:text-gray-400 text-sm">${plan.priceMonthly}/mo</span>
                               <span className="text-xs text-gray-400 dark:text-gray-500">
-                                {(plan.tokensIncluded / 1000).toFixed(0)}K tokens
+                                adds ${formatBalanceUsd(plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN)}/mo
                               </span>
                             </div>
                             <Badge color={plan.priceMonthly > currentPrice ? 'indigo' : 'zinc'}>
@@ -439,8 +418,8 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
               </div>
             )}
 
-            {/* Trial Status */}
-            {trialStatus && !subscriptionDetails?.hasSubscription && (
+            {/* Balance notice: low, empty or needs a top-up */}
+            {trialStatus && (
               <div className="mb-8">
                 <TrialStatus
                   data={trialStatus}
@@ -455,7 +434,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                   Choose a Subscription Plan
                 </h2>
                 <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  Subscribe to get monthly tokens and unlock all features
+                  Subscribe to add credit to your balance every month
                 </p>
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
                   {subscriptionPlans.map((plan) => (
@@ -483,7 +462,7 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
                         </div>
                         <div className="mb-4 text-sm">
                           <p className="font-medium text-gray-900 dark:text-white">
-                            {(plan.tokensIncluded / 1000).toFixed(0)}K tokens/month
+                            Adds ${formatBalanceUsd(plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN)} of credit each month
                           </p>
                           <p className="text-gray-500 dark:text-gray-400">
                             {plan.widgetsIncluded} widgets included

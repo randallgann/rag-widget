@@ -1,7 +1,7 @@
 import { Request, Response, NextFunction } from 'express';
 import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
 import { requireScope } from '../../../services/programmaticApiKey/authorization';
-import { checkQueryBudget } from '../../../services/programmaticApiKey/costGovernance';
+import { budgetDenialProblem, checkQueryBudget, preGatePriceUsdMicros } from '../../../services/programmaticApiKey/costGovernance';
 import { consumeRateLimit, rateLimitExceededDetail } from '../../../services/programmaticApiKey/rateLimit';
 import { problems } from '../../middlewares/problemDetails';
 import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../../services/v1/publicAllowance';
@@ -117,9 +117,9 @@ export const authenticateGatewayRequest = async (req: Request, res: Response, ne
     const publicTarget = method === 'POST' ? COLLECTION_QUERY_PATH.exec(path) : null;
     const freeAhead = publicTarget !== null && await freePublicQueryAvailable(publicTarget[1], principal.ownerUserId);
     if (isSpendingRoute(method, path) && !freeAhead) {
-      const budget = await checkQueryBudget(principal);
+      const budget = await checkQueryBudget(principal, preGatePriceUsdMicros(method, path));
       if (!budget.allowed) {
-        throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.');
+        throw budgetDenialProblem(budget);
       }
     }
 
@@ -132,8 +132,8 @@ export const authenticateGatewayRequest = async (req: Request, res: Response, ne
         ? ALL_CHANNELS_MARKER
         : principal.allowedChannelIds.join(','),
       [PRINCIPAL_HEADERS.rateLimit]: String(principal.rateLimitPerMinute),
-      ...(principal.tokenBudgetPeriod !== null && {
-        [PRINCIPAL_HEADERS.budget]: String(principal.tokenBudgetPeriod)
+      ...(principal.budgetUsdMicrosPeriod !== null && {
+        [PRINCIPAL_HEADERS.budget]: String(principal.budgetUsdMicrosPeriod)
       })
     });
     res.status(204).end();

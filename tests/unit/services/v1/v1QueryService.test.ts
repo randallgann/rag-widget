@@ -34,10 +34,10 @@ jest.mock('../../../../src/services/widget/widgetService', () => ({
 const mockConsume = jest.fn();
 const mockDebitUsd = jest.fn();
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
-  class InsufficientTokensError extends Error {}
+  class InsufficientBalanceError extends Error {}
   return {
     __esModule: true,
-    InsufficientTokensError,
+    InsufficientBalanceError,
     tokenTrackingService: {
       consumeTokensWithMultiplier: (...a: unknown[]) => mockConsume(...a),
       debitUsd: (...a: unknown[]) => mockDebitUsd(...a),
@@ -52,13 +52,13 @@ jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
 }));
 
 import { v1QueryService } from '../../../../src/services/v1/v1QueryService';
-import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
+import { InsufficientBalanceError } from '../../../../src/services/billing/tokenTrackingService';
 import type Channel from '../../../../src/db/models/Channel';
 import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
 
 const principal: ProgrammaticPrincipal = {
   keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['query'], allChannels: true,
-  allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
 };
 const channel = { id: 'ch-1', userId: 'user-1', kind: 'channel' } as unknown as Channel;
 const collection = { id: 'col-1', userId: 'user-1', kind: 'collection', visibility: 'private' } as unknown as Channel;
@@ -66,7 +66,7 @@ const collection = { id: 'col-1', userId: 'user-1', kind: 'collection', visibili
 beforeEach(() => {
   jest.clearAllMocks();
   delete process.env.PRICE_QUERY_USD;
-  mockDebitUsd.mockImplementation(() => Promise.resolve({ tokens: 64, alreadyDebited: false }));
+  mockDebitUsd.mockImplementation(() => Promise.resolve({ usdMicros: 20_000, alreadyDebited: false }));
 });
 
 describe('v1QueryService billing', () => {
@@ -76,7 +76,7 @@ describe('v1QueryService billing', () => {
     expect(mockConsume).not.toHaveBeenCalled();
     expect(mockDebitUsd).toHaveBeenCalledTimes(1);
     expect(mockDebitUsd).toHaveBeenCalledWith('user-1', 20_000, 'v1 channel query ch-1', 'key-1', null, tx, 'consumption');
-    expect(mockRecordSpend).toHaveBeenCalledWith('key-1', 64);
+    expect(mockRecordSpend).toHaveBeenCalledWith('key-1', 20_000); // exact micros (Issue #34)
     expect(result.answer).toBe('Store at half charge.');
     expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0.02, fee_usd: '0.02' });
   });
@@ -101,7 +101,7 @@ describe('v1QueryService billing', () => {
   });
 
   it.each([undefined, 'collection'] as const)('route %p: a wallet that cannot cover the fee still gets its answer (overshoot policy), charged 0', async (route) => {
-    mockDebitUsd.mockImplementation(() => Promise.reject(new InsufficientTokensError('short', { required: 64, available: 0, trialTokens: 0, paidTokens: 0 })));
+    mockDebitUsd.mockImplementation(() => Promise.reject(new InsufficientBalanceError({ requiredUsdMicros: 20_000, balanceUsdMicros: 0, paymentRequired: false })));
     const result = await v1QueryService.query({ principal, channel: route ? collection : channel, question: 'how?', route });
     expect(result.answer).toBe('Store at half charge.');
     expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0, fee_usd: '0.00' });

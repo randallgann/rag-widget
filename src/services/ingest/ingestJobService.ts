@@ -9,8 +9,8 @@ import IngestJob, { IngestJobStatus, IngestRejection } from '../../db/models/Ing
 import Video from '../../db/models/Video';
 import { problems, ProblemError } from '../../api/middlewares/problemDetails';
 import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
-import { InsufficientTokensError, tokenTrackingService } from '../billing/tokenTrackingService';
-import { checkIngestBudget, recordSpendInRedis, tokensToUsdMicros, usdMicrosToTokens } from '../programmaticApiKey/costGovernance';
+import { InsufficientBalanceError, tokenTrackingService } from '../billing/tokenTrackingService';
+import { budgetDenialProblem, checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { sourceList } from './sourceList';
 import {
   billableMinutes,
@@ -45,8 +45,8 @@ import {
  *   onVideoTerminal  called by the pipeline's status sinks; recounts the job, refunds a
  *                  failed video exactly once, settles completed / partial / failed
  *
- * Money is integer USD micros (ingest_jobs.price_usd_micros is the source of truth);
- * wallet tokens are derived at debit time by usdMicrosToTokens.
+ * Money is integer USD micros (ingest_jobs.price_usd_micros is the source of truth), debited
+ * from and refunded to the USD-micros wallet exactly (Issue #34).
  *
  * Collection naming is NOT done here: a collection is a channels row, and its Qdrant
  * collection name comes only from the knowledge-context resolver.
@@ -494,8 +494,8 @@ class IngestJobService {
   }
 
   /**
-   * The keyed owner's spendable wallet and whether it covers `priceUsdMicros`, by debitUsd's
-   * own rule (trial + paid tokens against usdMicrosToTokens(price), never on payment_required).
+   * The keyed owner's wallet and whether it covers `priceUsdMicros`, by debitUsd's own rule
+   * (balance >= price, never on payment_required). Exact: no conversion (Issue #34).
    * Nothing for an x402 caller (no owner at quote time, R10) or when the read fails: the quote
    * never fails on it, and transcribe's 402 stays the enforcement point. A per-key spend cap is
    * not reflected here.
@@ -504,12 +504,12 @@ class IngestJobService {
     if (principal.authMode === 'x402' || !principal.ownerUserId) return {};
     try {
       const { default: User } = await import('../../db/models/User');
-      const user = await User.findByPk(principal.ownerUserId, { attributes: ['tokenBalance', 'trialTokensRemaining', 'subscriptionStatus'] });
+      const user = await User.findByPk(principal.ownerUserId, { attributes: ['id', 'balanceUsdMicros', 'subscriptionStatus'] });
       if (!user) return {};
-      const available = (user.trialTokensRemaining || 0) + (user.tokenBalance || 0);
+      const balance = user.balanceUsdMicros;
       return {
-        wallet_usd: microsToUsdString(tokensToUsdMicros(available)),
-        sufficient_funds: user.subscriptionStatus !== 'payment_required' && available >= usdMicrosToTokens(priceUsdMicros),
+        wallet_usd: microsToUsdString(balance),
+        sufficient_funds: user.subscriptionStatus !== 'payment_required' && balance >= priceUsdMicros,
       };
     } catch (error: unknown) {
       logger.warn(`ingest quote: wallet read failed for user ${principal.ownerUserId}; omitting it: ${error instanceof Error ? error.message : error}`);
@@ -720,13 +720,13 @@ class IngestJobService {
     if (newVideos.length > 0) {
       const budget = await checkIngestBudget(principal, priced.priceUsdMicros);
       if (!budget.allowed) {
-        throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.', quoteBody);
+        throw budgetDenialProblem(budget, quoteBody);
       }
     }
 
     const transaction = await sequelize.transaction();
     let job: IngestJob;
-    let tokensDebited = 0;
+    let microsDebited = 0;
     let createdVideoIds: string[] = [];
     try {
       job = await IngestJob.create({
@@ -761,7 +761,7 @@ class IngestJobService {
           job.id,
           transaction
         );
-        tokensDebited = debit.alreadyDebited ? 0 : debit.tokens;
+        microsDebited = debit.alreadyDebited ? 0 : debit.usdMicros;
 
         const rows = await Video.bulkCreate(newVideos.map(v => ({
           youtubeId: v.videoId,
@@ -785,8 +785,12 @@ class IngestJobService {
       await transaction.commit();
     } catch (error: unknown) {
       await transaction.rollback();
-      if (error instanceof InsufficientTokensError) {
-        throw problems.paymentRequired(error.message, quoteBody);
+      if (error instanceof InsufficientBalanceError) {
+        throw problems.insufficientBalance({
+          requiredUsdMicros: error.requiredUsdMicros,
+          balanceUsdMicros: error.balanceUsdMicros,
+          paymentRequired: error.paymentRequired
+        }, quoteBody);
       }
       if (error instanceof UniqueConstraintError && idempotencyKey) {
         // Lost a race on the same idempotency key: the partial UNIQUE index from 015
@@ -803,11 +807,11 @@ class IngestJobService {
     // the committed job is returned; the status sinks and a retry with the same
     // Idempotency-Key see the persisted state.
     try {
-      if (tokensDebited > 0) {
+      if (microsDebited > 0) {
         await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
         // Key spend counters are per key; a payer has none (F13).
         if (principal.authMode !== 'x402') {
-          await recordSpendInRedis(principal.keyId, tokensDebited);
+          await recordSpendInRedis(principal.keyId, microsDebited);
         }
       }
 
@@ -907,7 +911,7 @@ class IngestJobService {
           const refund = await tokenTrackingService.refundIngest(job.userId, lineMicros, job.id, video.id, transaction);
           if (refund) {
             refunded = true;
-            job.creditedUsdMicros = Number(job.creditedUsdMicros) + lineMicros;
+            job.creditedUsdMicros = Number(job.creditedUsdMicros) + refund.usdMicros;
           }
         }
       }

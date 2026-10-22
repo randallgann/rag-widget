@@ -87,7 +87,7 @@ function payerPrincipalFor(userId: string): ProgrammaticPrincipal {
     allChannels: true,
     allowedChannelIds: [],
     rateLimitPerMinute: 30,
-    tokenBudgetPeriod: null,
+    budgetUsdMicrosPeriod: null,
   };
 }
 

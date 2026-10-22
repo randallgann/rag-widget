@@ -44,7 +44,7 @@ export async function principalFromCollectionToken(token: string): Promise<Progr
     allChannels: false,
     allowedChannelIds: [collection.id],
     rateLimitPerMinute: collectionTokenRateLimit(),
-    tokenBudgetPeriod: null,
+    budgetUsdMicrosPeriod: null,
   };
 }
 

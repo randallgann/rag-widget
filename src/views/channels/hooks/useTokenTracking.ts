@@ -1,4 +1,4 @@
-import { useState, useRef, useCallback } from 'react';
+import { useRef, useCallback } from 'react';
 import { ActualTokenUsage } from '../../../types/tokenUsage';
 import { ChatVariable } from '../../../services/chat/types';
 import { createLogger, Logger } from '../../../utils/logger';
@@ -18,46 +18,28 @@ interface UseTokenTrackingOptions {
 }
 
 interface UseTokenTrackingReturn {
-  estimatedTokens: number;
-  setEstimatedTokens: React.Dispatch<React.SetStateAction<number>>;
-  lastEstimatedTokensRef: React.MutableRefObject<number>;
   capturedTokenUsageRef: React.MutableRefObject<Record<string, Record<string, number> | boolean>>;
+  /** Reports an answer; resolves to the balance in USD micros after the fee, or null. */
   reportTokenUsage: (
     messageId: string,
     chatSessionId: string,
     tokenUsage: ActualTokenUsage
-  ) => Promise<void>;
+  ) => Promise<number | null>;
   extractTokenUsage: (message: TokenUsageMessage) => ActualTokenUsage | null;
-  estimateTokenConsumption: (message: string) => number;
 }
 
 /**
- * Custom hook for handling token tracking, estimation, and reconciliation.
- * Extracts token-related logic from the chat component for better separation of concerns.
+ * Custom hook for the after-answer report of a dashboard chat message (Issue #34 R5). The server
+ * charges the flat per-answer fee on that report once chat-copilot confirms the answer; the token
+ * usage it carries is recorded for analytics only. Nothing is estimated or priced in the browser.
  */
 export function useTokenTracking({
   authenticatedFetch,
   logger = createLogger('TOKEN_TRACKING')
 }: UseTokenTrackingOptions): UseTokenTrackingReturn {
-  // Token estimation state
-  const [estimatedTokens, setEstimatedTokens] = useState<number>(0);
-
-  // Ref to track last estimated tokens for reconciliation
-  const lastEstimatedTokensRef = useRef<number>(0);
-
   // Ref to store captured token usage per message (since message object gets mutated during streaming)
   // Also stores boolean flags for reported status using messageId + '_reported' keys
   const capturedTokenUsageRef = useRef<Record<string, Record<string, number> | boolean>>({});
-
-  /**
-   * Estimate token consumption for a message.
-   * Simple estimation: ~4 characters per token, with minimum of 100 tokens for any message.
-   */
-  const estimateTokenConsumption = useCallback((message: string): number => {
-    const baseTokens = Math.max(100, Math.ceil(message.length / 4));
-    // Add some overhead for system messages and response generation
-    return Math.ceil(baseTokens * 1.5);
-  }, []);
 
   /**
    * Extract token usage from SignalR message.
@@ -146,13 +128,13 @@ export function useTokenTracking({
   }, [logger]);
 
   /**
-   * Report actual token usage to the backend for reconciliation.
+   * Report an answer to the backend, which charges its fee (R5).
    */
   const reportTokenUsage = useCallback(async (
     messageId: string,
     chatSessionId: string,
     tokenUsage: ActualTokenUsage
-  ): Promise<void> => {
+  ): Promise<number | null> => {
     try {
       logger.debug('Reporting token usage to backend:', { messageId, chatSessionId, tokenUsage });
 
@@ -171,30 +153,22 @@ export function useTokenTracking({
       if (!response.ok) {
         const errorData = await response.json();
         logger.error('Failed to report token usage:', errorData);
-        return;
+        return null;
       }
 
       const result = await response.json();
-      logger.debug('Token usage reconciliation result:', result);
-
-      // If there was an adjustment, log it for debugging
-      if (result.data?.adjustmentApplied) {
-        logger.debug(`Token adjustment applied: ${result.data.adjustmentDirection} ${result.data.adjustmentAmount} tokens`);
-        logger.debug(`New balance: ${result.data.newBalance?.tokenBalance} paid, ${result.data.newBalance?.trialTokensRemaining} trial`);
-      }
+      logger.debug('Answer reported:', result.data);
+      return typeof result.data?.balanceUsdMicros === 'number' ? result.data.balanceUsdMicros : null;
     } catch (error) {
       logger.error('Error reporting token usage:', error);
       // Don't throw - this is non-critical and shouldn't break the chat flow
+      return null;
     }
   }, [authenticatedFetch, logger]);
 
   return {
-    estimatedTokens,
-    setEstimatedTokens,
-    lastEstimatedTokensRef,
     capturedTokenUsageRef,
     reportTokenUsage,
-    extractTokenUsage,
-    estimateTokenConsumption
+    extractTokenUsage
   };
 }

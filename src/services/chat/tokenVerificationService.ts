@@ -13,8 +13,20 @@ interface ChatCopilotMessage {
   userName: string;
   timestamp: string;
   content: string;
-  authorRole: number;
+  /** chat-copilot AuthorRoles: User = 0, Bot = 1 (a string when serialized by name). */
+  authorRole: number | string;
   tokenUsage?: Record<string, number> | ActualTokenUsage;
+}
+
+/**
+ * Whether chat-copilot holds this message as an assistant (bot) answer: the "answer finished"
+ * proof a dashboard chat_fee is charged on (Issue #34 R5).
+ */
+export interface AssistantMessageConfirmation {
+  confirmed: boolean;
+  /** Why it is not confirmed (logged; nothing is charged). */
+  reason?: string;
+  serverTokenUsage?: ActualTokenUsage;
 }
 
 /**
@@ -177,6 +189,24 @@ class TokenVerificationService {
    * @param userId The user ID for authentication
    * @returns Verification result with server token usage if available
    */
+  /**
+   * Fetch the message back from chat-copilot and confirm it is an assistant (bot) answer in that
+   * chat. ALWAYS fetches, whatever TOKEN_VERIFICATION_ENABLED says: it decides whether money moves.
+   * Never throws: a failed fetch is { confirmed: false }.
+   */
+  async confirmAssistantMessage(chatId: string, messageId: string, userId: string): Promise<AssistantMessageConfirmation> {
+    const message = await this.fetchMessageFromChatCopilot(chatId, messageId, userId);
+    if (!message) {
+      return { confirmed: false, reason: 'message not found in chat-copilot, or chat-copilot unavailable' };
+    }
+    const role = message.authorRole;
+    const isBot = role === 1 || (typeof role === 'string' && role.toLowerCase() === 'bot');
+    if (!isBot) {
+      return { confirmed: false, reason: `message author role is ${String(role)}, not the bot` };
+    }
+    return { confirmed: true, serverTokenUsage: this.normalizeTokenUsage(message.tokenUsage) ?? undefined };
+  }
+
   async verifyTokenUsage(
     chatId: string,
     messageId: string,

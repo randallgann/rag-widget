@@ -33,23 +33,8 @@ jest.mock('@/services/billing/stripeService', () => ({
 jest.mock('@/services/billing/tokenTrackingService', () => ({
   __esModule: true,
   tokenTrackingService: {
-    getTokenBalance: jest.fn(),
-    consumeTokens: jest.fn(),
-    initializeTrial: jest.fn(),
+    getBalance: jest.fn(),
   },
-  InsufficientTokensError: class InsufficientTokensError extends Error {
-    required: number;
-    available: number;
-    trialTokens: number;
-    paidTokens: number;
-    constructor(required: number, available: number, trialTokens: number, paidTokens: number) {
-      super('Insufficient tokens');
-      this.required = required;
-      this.available = available;
-      this.trialTokens = trialTokens;
-      this.paidTokens = paidTokens;
-    }
-  }
 }));
 
 jest.mock('@/services/userService', () => ({
@@ -105,7 +90,9 @@ jest.mock('@/config/environment', () => ({
 }));
 
 // Now import after mocks are set up
-import { getSubscriptionDetails } from '@/api/controllers/billingController';
+import { getSubscriptionDetails, getTokenBalance, getTransactionHistory, getTrialStatus, initializeTrial, processChatMessage } from '@/api/controllers/billingController';
+import { tokenTrackingService } from '@/services/billing/tokenTrackingService';
+import TokenTransaction from '@/db/models/TokenTransaction';
 import { stripeService } from '@/services/billing/stripeService';
 import { userService } from '@/services/userService';
 import User from '@/db/models/User';
@@ -189,8 +176,7 @@ describe('Billing Controller - getSubscriptionDetails', () => {
       stripeCustomerId: null,
       subscriptionStatus: 'none',
       subscriptionPlanId: null,
-      tokenBalance: 0,
-      trialTokensRemaining: 10000,
+      balanceUsdMicros: 0,
       currentPeriodStart: null,
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false
@@ -219,8 +205,7 @@ describe('Billing Controller - getSubscriptionDetails', () => {
       stripeCustomerId: 'cus_test_123',
       subscriptionStatus: 'active',
       subscriptionPlanId: 'plan-uuid-123',
-      tokenBalance: 5000,
-      trialTokensRemaining: 0,
+      balanceUsdMicros: 1580000,
       currentPeriodStart: new Date('2023-11-14'),
       currentPeriodEnd: new Date('2023-12-14'),
       cancelAtPeriodEnd: false
@@ -259,8 +244,7 @@ describe('Billing Controller - getSubscriptionDetails', () => {
       stripeCustomerId: 'cus_test_123',
       subscriptionStatus: 'past_due',
       subscriptionPlanId: null,
-      tokenBalance: 0,
-      trialTokensRemaining: 0,
+      balanceUsdMicros: 0,
       currentPeriodStart: null,
       currentPeriodEnd: null,
       cancelAtPeriodEnd: false
@@ -286,8 +270,7 @@ describe('Billing Controller - getSubscriptionDetails', () => {
       stripeCustomerId: 'cus_test_123',
       subscriptionStatus: 'active',
       subscriptionPlanId: 'plan-uuid-123',
-      tokenBalance: 5000,
-      trialTokensRemaining: 0,
+      balanceUsdMicros: 1580000,
       currentPeriodStart: new Date('2023-11-14'),
       currentPeriodEnd: new Date('2023-12-14'),
       cancelAtPeriodEnd: false
@@ -319,8 +302,7 @@ describe('Billing Controller - getSubscriptionDetails', () => {
       stripeCustomerId: 'cus_test_123',
       subscriptionStatus: 'active',
       subscriptionPlanId: 'plan-uuid-123',
-      tokenBalance: 3000,
-      trialTokensRemaining: 0,
+      balanceUsdMicros: 948000,
       currentPeriodStart: new Date('2023-11-14'),
       currentPeriodEnd: new Date('2023-12-14'),
       cancelAtPeriodEnd: true
@@ -348,5 +330,106 @@ describe('Billing Controller - getSubscriptionDetails', () => {
     expect(responseCall.data.source).toBe('stripe');
     expect(responseCall.data.subscription.cancelAtPeriodEnd).toBe(true);
     expect(responseCall.data.subscription.status).toBe('active');
+  });
+});
+
+describe('Billing Controller - the dollar wallet (Issue #34)', () => {
+  let req: any;
+  let res: any;
+  let next: any;
+  const mockGetBalance = tokenTrackingService.getBalance as MockFn;
+  const mockFindAndCountAll = TokenTransaction.findAndCountAll as MockFn;
+  type JsonBody = { data: Record<string, unknown> & { transactions?: Array<{ amountUsd: string }> }; message: string };
+  const firstJson = () => (res.json as MockFn).mock.calls[0][0] as JsonBody;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete process.env.PRICE_QUERY_USD;
+    req = { user: { userId: 'auth0|test-user-123' }, body: {}, query: {} };
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    next = jest.fn();
+    mockGetUserByAuth0Id.mockResolvedValue({ id: 'user-1' });
+  });
+
+  it('GET /balance: dollars only, floored to the cent, with the exact value', async () => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 4_987_654, subscriptionStatus: 'none' });
+    await getTokenBalance(req, res, next);
+    expect(res.json).toHaveBeenCalledWith({
+      status: 'success',
+      data: { balanceUsdMicros: 4_987_654, balanceUsd: '4.98', balanceUsdExact: '4.987654', subscriptionStatus: 'none' },
+    });
+  });
+
+  it('GET /transactions: the ledger in signed exact dollars', async () => {
+    mockFindAndCountAll.mockResolvedValue({
+      count: 3,
+      rows: [
+        { id: 't1', transactionType: 'chat_fee', amountUsdMicros: -20_000, description: 'Channel chat answer m1', createdAt: 'd1' },
+        { id: 't2', transactionType: 'signup_credit', amountUsdMicros: 5_000_000, description: 'Starting balance: $5.00', createdAt: 'd2' },
+        { id: 't3', transactionType: 'balance_conversion', amountUsdMicros: 0, description: null, createdAt: 'd3' },
+      ],
+    });
+    await getTransactionHistory(req, res, next);
+    expect(mockFindAndCountAll).toHaveBeenCalledWith(expect.objectContaining({ attributes: ['id', 'transactionType', 'amountUsdMicros', 'description', 'createdAt'] }));
+    expect(firstJson().data.transactions?.map(t => t.amountUsd)).toEqual(['-0.02', '5.00', '0.00']);
+  });
+
+  it('R5 pre-flight: under the fee answers 402 with the D1 copy and debits nothing', async () => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 19_999, subscriptionStatus: 'none' });
+    req.body = { message: 'hi', chatSessionId: 's1', estimatedTokens: 999999 };
+
+    await processChatMessage(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(402);
+    expect(res.json).toHaveBeenCalledWith({
+      status: 'error',
+      code: 'INSUFFICIENT_BALANCE',
+      title: 'Insufficient balance',
+      message: 'This costs $0.02; your balance is $0.01.',
+      data: { price_usd: '0.02', balance_usd: '0.019999' },
+    });
+    // the mock exposes only getBalance: nothing could have been debited
+    expect(Object.keys(tokenTrackingService)).toEqual(['getBalance']);
+  });
+
+  it('R5 pre-flight: exactly the fee passes with 200 and the balance (the client estimate is ignored)', async () => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 20_000, subscriptionStatus: 'none' });
+    req.body = { message: 'hi', chatSessionId: 's1', estimatedTokens: 999999 };
+
+    await processChatMessage(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(res.json).toHaveBeenCalledWith({
+      status: 'success',
+      data: { priceUsd: '0.02', balanceUsdMicros: 20_000, balanceUsd: '0.02', balanceUsdExact: '0.02', subscriptionStatus: 'none' },
+    });
+  });
+
+  it('R5 pre-flight: an account carrying payment_required is refused even with funds', async () => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 5_000_000, subscriptionStatus: 'payment_required' });
+    req.body = { message: 'hi', chatSessionId: 's1' };
+
+    await processChatMessage(req, res, next);
+
+    expect(res.status).toHaveBeenCalledWith(402);
+    expect(firstJson().message).toBe('Your account needs a top-up before it can be charged; your balance is $5.00.');
+  });
+
+  it.each([
+    [5_000_000, 'none', 'funded'],
+    [999_999, 'none', 'low'],
+    [0, 'none', 'empty'],
+    [5_000_000, 'payment_required', 'payment_required'],
+  ])('GET /trial-status is the balance notice: %p micros, %s -> %s', async (micros, subscriptionStatus, status) => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: micros, subscriptionStatus });
+    await getTrialStatus(req, res, next);
+    expect(firstJson().data).toMatchObject({ status, balanceUsdMicros: micros });
+  });
+
+  it('POST /initialize-trial is retired: it grants nothing and returns the balance', async () => {
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 5_000_000, subscriptionStatus: 'none' });
+    await initializeTrial(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(firstJson().data).toMatchObject({ balanceUsd: '5.00' });
   });
 });

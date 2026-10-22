@@ -29,6 +29,8 @@ per-session state.
 | `get_usage`      | `GET /v1/usage`                       | `read`  |
 
 `query_channel` is charged $0.02 flat per call by default, like `query_collection`.
+Every charge comes from the key owner's one prepaid dollar balance; `get_usage` reports it
+as `wallet_usd`, with the period's spend as `consumed_usd`.
 
 Collection tools (T4). `transcribe` and `query_collection` are also payable by
 x402 without a key (see Paid MCP below). Prices are the service **defaults**; `quote` returns the

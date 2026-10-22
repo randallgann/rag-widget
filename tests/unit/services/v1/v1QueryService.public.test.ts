@@ -32,10 +32,10 @@ jest.mock('../../../../src/services/widget/widgetService', () => ({
 
 const mockDebitUsd = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
-  class InsufficientTokensError extends Error {}
+  class InsufficientBalanceError extends Error {}
   return {
     __esModule: true,
-    InsufficientTokensError,
+    InsufficientBalanceError,
     tokenTrackingService: {
       debitUsd: (...a: unknown[]) => mockDebitUsd(...a),
       broadcastBalanceUpdate: () => Promise.resolve(),
@@ -63,7 +63,7 @@ jest.mock('../../../../src/services/v1/publicQueryEvents', () => ({
 }));
 
 import { v1QueryService, capSnippet, PUBLIC_SNIPPET_MAX_CHARS } from '../../../../src/services/v1/v1QueryService';
-import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
+import { InsufficientBalanceError } from '../../../../src/services/billing/tokenTrackingService';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
 import type Channel from '../../../../src/db/models/Channel';
 import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticApi';
@@ -71,7 +71,7 @@ import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticAp
 // The caller (user-caller) is not the owner (house-owner).
 const keyed: ProgrammaticPrincipal = {
   keyId: 'key-caller', publicKeyId: 'pub', ownerUserId: 'user-caller', scopes: ['query'], allChannels: false,
-  allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
 };
 const payer: ProgrammaticPrincipal = { ...keyed, authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'user-payer' };
 const anon: ProgrammaticPrincipal = { ...keyed, authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: '' };
@@ -91,7 +91,7 @@ beforeEach(() => {
   delete process.env.PRICE_PUBLIC_QUERY_USD;
   mockExecute.mockResolvedValue(answer());
   mockGetCachedSession.mockResolvedValue(undefined);
-  mockDebitUsd.mockResolvedValue({ tokens: 64, alreadyDebited: false });
+  mockDebitUsd.mockResolvedValue({ usdMicros: 20_000, alreadyDebited: false });
   mockConsumeFree.mockResolvedValue(null);
   mockRefundFree.mockResolvedValue(undefined);
   mockRecordEvent.mockResolvedValue(undefined);
@@ -119,7 +119,7 @@ describe('keyed caller on a public collection', () => {
     expect(mockDebitUsd).toHaveBeenCalledTimes(1);
     expect(mockDebitUsd).toHaveBeenCalledWith('user-caller', 20_000, 'v1 collection query col-pub', 'key-caller', null, tx, 'consumption');
     expect(mockDebitUsd.mock.calls.some(c => c[0] === 'house-owner')).toBe(false);
-    expect(mockRecordSpend).toHaveBeenCalledWith('key-caller', 64);
+    expect(mockRecordSpend).toHaveBeenCalledWith('key-caller', 20_000); // exact micros (Issue #34)
     expect(result.usage).toEqual({ input_tokens: 1000, output_tokens: 500, cost_usd: 0.02, fee_usd: '0.02' });
     expect(result.usage).not.toHaveProperty('free');
     expect(mockRecordEvent).toHaveBeenCalledWith(expect.objectContaining({ outcome: 'paid', feeUsdMicros: 20_000, userId: 'user-caller' }));
@@ -134,7 +134,7 @@ describe('keyed caller on a public collection', () => {
   });
 
   it('a wallet that cannot cover it: answered, charged 0, an uncharged event', async () => {
-    mockDebitUsd.mockRejectedValue(new InsufficientTokensError('short', { required: 64, available: 0, trialTokens: 0, paidTokens: 0 }));
+    mockDebitUsd.mockRejectedValue(new InsufficientBalanceError({ requiredUsdMicros: 20_000, balanceUsdMicros: 0, paymentRequired: false }));
     const result = await v1QueryService.query({ principal: keyed, channel: pub, question: 'q', route: 'collection' });
     expect(result.answer).toBe('Use streaming.');
     expect(result.usage).toMatchObject({ cost_usd: 0, fee_usd: '0.00' });

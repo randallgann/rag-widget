@@ -6,6 +6,7 @@ import ChatSession from '../../db/models/ChatSession';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
 import { tokenVerificationService } from '../../services/chat/tokenVerificationService';
 import { ReportTokenUsageRequest, validateTokenUsage } from '../../types/tokenUsage';
+import { loadPricingConfig, microsToUsdString, queryFee } from '../../services/pricing/pricingService';
 import { createLogger } from '../../utils/logger';
 // Note: User model import removed - use req.resolvedUser from userResolver middleware
 
@@ -331,8 +332,10 @@ export const deleteChatMessage = async (req: Request, res: Response, next: NextF
 };
 
 /**
- * Report actual token usage from chat-copilot for reconciliation
- * This is called by the frontend after receiving token usage data via SignalR
+ * The browser's after-answer report for a dashboard channel chat message (POST /api/chat/usage).
+ * Charges the flat chat fee once chat-copilot confirms the answer (Issue #34 R5) and records the
+ * token usage unpriced. Channel chat goes browser -> chat-copilot directly, so this report is the
+ * only point rag-widget learns an answer finished.
  */
 export const reportTokenUsage = async (req: Request, res: Response, next: NextFunction) => {
   try {
@@ -391,44 +394,53 @@ export const reportTokenUsage = async (req: Request, res: Response, next: NextFu
       throw new AppError('Chat session ID does not match message', 400);
     }
 
-    // Server-side verification against chat-copilot (Option 1 - full security)
-    // Use the external session ID for chat-copilot API call
+    // Issue #34 R5: the flat chat fee ($0.02 by default, the /v1 query fee) is charged only once
+    // chat-copilot confirms this message is an assistant answer in this chat. That fetch is the
+    // server-side "answer finished" proof; the client's numbers never price anything. Idempotent on
+    // the chat-copilot message id: a repeat report charges nothing.
     const externalChatId = session?.externalSessionId || chatSessionId;
-    const verificationResult = await tokenVerificationService.verifyTokenUsage(
-      externalChatId,
-      messageId,
-      tokenUsage,
-      userId
-    );
+    const confirmation = await tokenVerificationService.confirmAssistantMessage(externalChatId, messageId, userId);
 
-    // Log verification result
-    if (!verificationResult.verified && !verificationResult.useFallback) {
-      logger.info(`Token usage verification failed for user ${userId}, message ${messageId}: ${verificationResult.error}`);
-      // Use server data instead of rejecting - this prevents DoS while ensuring correct billing
+    // Token usage and the model are recorded unpriced, for a later cost analysis (§1.4).
+    const usage = confirmation.serverTokenUsage ?? tokenUsage;
+    const modelId = tokenUsage.model ?? usage.model ?? null;
+    try {
+      await ChatMessage.update(
+        { tokenUsage: { ...usage, ...(modelId && { model: modelId }) } },
+        { where: { id: chatMessage.id } }
+      );
+    } catch (recordError: any) {
+      logger.warn(`Could not record token usage on message ${chatMessage.id}: ${recordError.message}`);
     }
 
-    // Get the authoritative token usage (server if available, client if not)
-    const authoritativeTokenUsage = tokenVerificationService.getAuthoritativeTokenUsage(verificationResult);
+    if (!confirmation.confirmed) {
+      logger.warn(`chat_fee not charged for message ${messageId} (user ${userId}): ${confirmation.reason}`);
+      res.json({
+        status: 'success',
+        data: { charged: false, outcome: 'not_confirmed', fee_usd: '0.00' }
+      });
+      return;
+    }
 
-    // Use our internal IDs for the reconciliation service
-    const internalMessageId = chatMessage.id;
-    const internalSessionId = chatMessage.chatSessionId;
-
-    // Reconcile using the authoritative token usage
-    const result = await tokenTrackingService.reconcileTokenUsage(
-      userId,
-      internalMessageId,
-      internalSessionId,
-      authoritativeTokenUsage
-    );
-
-    logger.info(
-      `Token usage reported for message ${messageId}: estimated=${result.originalEstimate}, actual=${result.actualUsage}, adjusted=${result.adjustmentApplied}`
-    );
+    const charge = await tokenTrackingService.chargeFee(userId, {
+      feeType: 'chat_fee',
+      usdMicros: queryFee(loadPricingConfig()),
+      idempotencyKey: messageId,
+      description: `Channel chat answer ${messageId}`,
+      chatSessionId: chatMessage.chatSessionId,
+      modelId,
+      actualTokensUsed: usage.totalTokens
+    });
 
     res.json({
       status: 'success',
-      data: result
+      data: {
+        charged: charge.outcome === 'charged',
+        outcome: charge.outcome,
+        fee_usd: microsToUsdString(charge.usdMicros),
+        balance_usd: microsToUsdString(charge.balanceUsdMicros),
+        balanceUsdMicros: charge.balanceUsdMicros
+      }
     });
   } catch (error) {
     logger.error('Error reporting token usage:', error);

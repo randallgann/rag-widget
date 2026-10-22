@@ -240,7 +240,7 @@ describe('a signed request goes to the paid half (P3: x402PaidRequest)', () => {
 });
 
 it('the quote principal is the R1 sentinel with no owner', () => {
-  expect(X402_QUOTE_PRINCIPAL).toMatchObject({ authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: '', tokenBudgetPeriod: null });
+  expect(X402_QUOTE_PRINCIPAL).toMatchObject({ authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: '', budgetUsdMicrosPeriod: null });
   expect(Object.isFrozen(X402_QUOTE_PRINCIPAL)).toBe(true);
 });
 

@@ -3,28 +3,41 @@ import clsx from 'clsx';
 import { Badge } from './badge';
 import { Button } from './button';
 
-interface TokenBalanceData {
-  tokenBalance: number;
-  trialTokensRemaining: number;
+/**
+ * The wallet badge (Issue #34 D1): one prepaid dollar balance, shown as "Balance $X.XX". The
+ * balance is floored to the cent so the dashboard never shows more than the user has.
+ */
+
+/** Below $1 the badge warns; below one chat answer ($0.02) it is critical. */
+const LOW_BALANCE_USD_MICROS = 1_000_000;
+const CRITICAL_BALANCE_USD_MICROS = 20_000;
+
+/** 1_234_567 -> "1.23" (floored to the cent). */
+export function formatBalanceUsd(balanceUsdMicros: number): string {
+  const cents = Math.floor(Math.max(0, balanceUsdMicros) / 10_000);
+  return `${Math.floor(cents / 100).toLocaleString()}.${String(cents % 100).padStart(2, '0')}`;
+}
+
+interface WalletData {
+  balanceUsdMicros: number;
   subscriptionStatus: string;
 }
 
 interface TokenBalanceProps {
   className?: string;
-  balance?: number;
-  trialTokens?: number;
+  /** The wallet in USD micros (1 USD = 1,000,000). */
+  balanceUsdMicros?: number;
   subscriptionStatus?: string;
-  onLowBalance?: (balance: number) => void;
+  onLowBalance?: (balanceUsdMicros: number) => void;
   onAddTokensClick?: () => void;
   showAddButton?: boolean;
   loading?: boolean;
   error?: string | null;
 }
 
-export function TokenBalance({ 
+export function TokenBalance({
   className,
-  balance = 0,
-  trialTokens = 0,
+  balanceUsdMicros = 0,
   subscriptionStatus = 'active',
   onLowBalance,
   onAddTokensClick,
@@ -32,15 +45,14 @@ export function TokenBalance({
   loading = false,
   error = null
 }: TokenBalanceProps) {
-  // Component now receives data as props - no internal fetching
-  
+  // Component receives data as props - no internal fetching
+
   // Check for low balance on prop change
   useEffect(() => {
-    const totalBalance = balance + trialTokens;
-    if (totalBalance < 1000 && onLowBalance) {
-      onLowBalance(totalBalance);
+    if (balanceUsdMicros < LOW_BALANCE_USD_MICROS && onLowBalance) {
+      onLowBalance(balanceUsdMicros);
     }
-  }, [balance, trialTokens, onLowBalance]);
+  }, [balanceUsdMicros, onLowBalance]);
 
   if (loading) {
     return (
@@ -61,9 +73,8 @@ export function TokenBalance({
     );
   }
 
-  const totalTokens = balance + trialTokens;
-  const isLowBalance = totalTokens < 1000;
-  const isCriticalBalance = totalTokens < 100;
+  const isLowBalance = balanceUsdMicros < LOW_BALANCE_USD_MICROS;
+  const isCriticalBalance = balanceUsdMicros < CRITICAL_BALANCE_USD_MICROS || subscriptionStatus === 'payment_required';
 
   const getBalanceColor = () => {
     if (isCriticalBalance) return 'red';
@@ -92,30 +103,16 @@ export function TokenBalance({
   return (
     <div className={clsx('flex items-center justify-between', className)}>
       <div className="flex items-center space-x-3">
-        <div className="flex items-center space-x-2">
-          <Badge color={getBalanceColor()} className="flex items-center space-x-1">
-            {getBalanceIcon()}
-            <span className="font-medium">
-              {totalTokens.toLocaleString()} tokens
-            </span>
-          </Badge>
-          
-          {trialTokens > 0 && (
-            <Badge color="blue" className="text-xs">
-              {trialTokens.toLocaleString()} trial
-            </Badge>
-          )}
-        </div>
-        
-        {subscriptionStatus === 'trial' && (
-          <Badge color="cyan" className="text-xs">
-            Free Trial
-          </Badge>
-        )}
+        <Badge color={getBalanceColor()} className="flex items-center space-x-1" data-testid="wallet-balance">
+          {getBalanceIcon()}
+          <span className="font-medium">
+            Balance ${formatBalanceUsd(balanceUsdMicros)}
+          </span>
+        </Badge>
       </div>
 
       {showAddButton && onAddTokensClick && (
-        <Button 
+        <Button
           outline
           onClick={onAddTokensClick}
           className={clsx(
@@ -123,7 +120,7 @@ export function TokenBalance({
             isCriticalBalance && 'animate-pulse bg-red-600 border-red-600 text-white hover:bg-red-700'
           )}
         >
-          {isCriticalBalance ? 'Add Tokens Now' : 'Add Tokens'}
+          {isCriticalBalance ? 'Add funds now' : 'Add funds'}
         </Button>
       )}
     </div>
@@ -131,12 +128,12 @@ export function TokenBalance({
 }
 
 // Compact version for use in headers/navbars
-export function TokenBalanceCompact({ 
+export function TokenBalanceCompact({
   className,
   onAddTokensClick,
   showAddButton = false
 }: Pick<TokenBalanceProps, 'className' | 'onAddTokensClick' | 'showAddButton'>) {
-  const [balance, setBalance] = useState<TokenBalanceData | null>(null);
+  const [wallet, setWallet] = useState<WalletData | null>(null);
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
@@ -145,10 +142,10 @@ export function TokenBalanceCompact({
         const response = await fetch('/api/billing/balance', {
           credentials: 'include'
         });
-        
+
         if (response.ok) {
           const data = await response.json();
-          setBalance(data.data);
+          setWallet(data.data);
         }
       } catch (err) {
         console.error('Error fetching balance:', err);
@@ -168,12 +165,11 @@ export function TokenBalanceCompact({
     );
   }
 
-  if (!balance) {
+  if (!wallet) {
     return null;
   }
 
-  const totalTokens = balance.tokenBalance + balance.trialTokensRemaining;
-  const isLowBalance = totalTokens < 1000;
+  const isLowBalance = wallet.balanceUsdMicros < LOW_BALANCE_USD_MICROS;
 
   return (
     <div className={clsx('flex items-center space-x-2', className)}>
@@ -185,12 +181,12 @@ export function TokenBalanceCompact({
           'font-medium',
           isLowBalance && 'text-amber-600 dark:text-amber-400'
         )}>
-          {totalTokens.toLocaleString()}
+          ${formatBalanceUsd(wallet.balanceUsdMicros)}
         </span>
       </div>
-      
+
       {showAddButton && onAddTokensClick && (
-        <Button 
+        <Button
           outline
           onClick={onAddTokensClick}
           className="text-xs px-2 py-1"

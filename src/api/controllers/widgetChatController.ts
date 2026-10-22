@@ -13,82 +13,41 @@ import GuardrailEvent from '../../db/models/GuardrailEvent';
 import { widgetService } from '../../services/widget/widgetService';
 import { resolveForWidget } from '../../services/context/knowledgeContextResolver';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
+import { loadPricingConfig, queryFee } from '../../services/pricing/pricingService';
+import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
 
 const logger = createLogger('WIDGET CHAT');
 
 /**
- * Reconcile a Test Chat turn's ACTUAL token usage against the estimate the client pre-charged
- * (POST /api/billing/process-chat-message -> consumeTokens) before the turn ran. Issue #83.
- *
- * Test Chat pre-charges a crude guess (100 + wordCount*2, x2.5 on "complex" keywords) and, until
- * now, never trued it up — even though this controller HAS the real counts and already persists
- * them on the assistant row. The only caller of reconcileTokenUsage was chatMessageController
- * (POST /api/chat/usage), which only CHANNEL chat reaches. So every Test Chat message was billed
- * at the guess, forever.
- *
- * Fixed server-side rather than by reviving the old client-side reporter: that reporter keyed off
- * `externalMessageId`, which this REST path never sets, so it could not have worked. Here the
- * usage comes straight from executeQuery — it is server-side and needs no client verification
- * (contrast chatMessageController, which must run client-reported numbers through
- * tokenVerificationService because the browser is untrusted).
- *
- * 🔴 THE ZERO GUARD IS LOAD-BEARING. `usage {0,0}` means "actual usage UNKNOWN", not "free":
- * widgetService.fetchLatestMessageUsage returns {0,0} on EVERY failure path (network error, bad
- * response, missing usage var). Reconciling 0 against the estimate would compute
- * difference = 0 - estimate and CREDIT THE WHOLE ESTIMATE BACK, handing out free usage on every
- * failed usage fetch. When actuals are unknown the estimate must stand.
+ * Charge a Test Chat answer the flat chat fee (Issue #34 D5): $0.02 per delivered answer to the
+ * dashboard user, server-side (this controller runs the query, so it knows the answer finished).
+ * Idempotent on the persisted assistant message id. A guardrail rejection is never charged.
  *
  * Never throws: the answer is already generated and owed to the user, so a billing failure must
- * not fail their request. It logs at error level because it is money.
+ * not fail their request. A balance short of the fee debits nothing (the pre-flight refuses the
+ * next message). It logs at error level when the charge itself fails, because it is money.
  */
-async function reconcileTestChatUsage(params: {
+async function chargeTestChatFee(params: {
   userId: string;
   assistantMessageId: string | null;
   sessionId: string;
-  promptTokens: number;
-  completionTokens: number;
+  widgetId: string;
+  totalTokens: number;
 }): Promise<void> {
-  const { userId, assistantMessageId, sessionId, promptTokens, completionTokens } = params;
-
-  // reconcileTokenUsage does ChatMessage.findByPk(messageId) + update; without a persisted row
-  // there is nothing to reconcile against.
-  if (!assistantMessageId) {
-    logger.warn(
-      `Test Chat: assistant message was not persisted for session ${sessionId}; skipping token reconciliation (the pre-charged estimate stands)`
-    );
-    return;
-  }
-
-  const totalTokens = promptTokens + completionTokens;
-
-  if (totalTokens <= 0) {
-    logger.warn(
-      `Test Chat: actual token usage unknown for session ${sessionId} (usage reported 0/0) — skipping reconciliation so the pre-charged estimate stands rather than refunding it`
-    );
-    return;
-  }
-
   try {
-    const reconciliation = await tokenTrackingService.reconcileTokenUsage(
-      userId,
-      assistantMessageId,
-      sessionId,
-      {
-        promptTokens,
-        completionTokens,
-        totalTokens,
-        timestamp: new Date().toISOString()
-      }
-    );
-
-    logger.info(
-      `Test Chat: token usage reconciled for session ${sessionId}: estimated=${reconciliation.originalEstimate}, actual=${reconciliation.actualUsage}, adjusted=${reconciliation.adjustmentApplied} (${reconciliation.adjustmentDirection} ${reconciliation.adjustmentAmount})`
-    );
-  } catch (reconcileError: any) {
-    // Billing must never break the chat response the user already paid for and received.
+    const charge = await tokenTrackingService.chargeFee(params.userId, {
+      feeType: 'chat_fee',
+      usdMicros: queryFee(loadPricingConfig()),
+      idempotencyKey: params.assistantMessageId ? `test-chat:${params.assistantMessageId}` : null,
+      description: `Test Chat answer (widget ${params.widgetId})`,
+      chatSessionId: params.sessionId,
+      actualTokensUsed: params.totalTokens > 0 ? params.totalTokens : null
+    });
+    logger.info(`Test Chat: chat_fee ${charge.outcome} for session ${params.sessionId}`);
+  } catch (chargeError: any) {
     logger.error(
-      `Test Chat: FAILED to reconcile token usage for session ${sessionId} — user remains billed at the estimate: ${reconcileError.message}`,
-      reconcileError
+      `Test Chat: FAILED to charge the chat fee for session ${params.sessionId}: ${chargeError.message}`,
+      chargeError
     );
   }
 }
@@ -734,6 +693,15 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
       throw new AppError('Session not properly linked to chat-copilot. Please refresh and try again.', 400);
     }
 
+    // Issue #34 D5: pre-flight before any spend (guardrail embedding or LLM). An answer costs the
+    // flat chat fee; a balance that cannot cover it is refused with the D1 copy, nothing debited.
+    const fee = queryFee(loadPricingConfig());
+    const balance = await tokenTrackingService.getBalance(userId);
+    if (!balance || balance.subscriptionStatus === 'payment_required' || balance.balanceUsdMicros < fee) {
+      res.status(402).json(insufficientBalanceBody(fee, balance?.balanceUsdMicros ?? 0, balance?.subscriptionStatus === 'payment_required'));
+      return;
+    }
+
     // Track the start time for response metrics
     const startTime = Date.now();
 
@@ -819,16 +787,8 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
             { where: { id: sessionId } }
           );
 
-          // #83: a rejected turn is pre-charged the same full estimate as a real one, but it never
-          // reached the LLM — it only cost the classifier's embedding. Reconcile it down, or the
-          // guardrail bills the user as if it had answered.
-          await reconcileTestChatUsage({
-            userId,
-            assistantMessageId: rejectionAssistantMessage.id,
-            sessionId,
-            promptTokens: EMBEDDING_TOKEN_COST,
-            completionTokens: 0
-          });
+          // A guardrail rejection never reached the LLM: it is free (Issue #34 D5).
+          logger.debug(`Test Chat: rejection ${rejectionAssistantMessage.id} is not charged`);
 
           res.json({
             status: 'success',
@@ -873,8 +833,7 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
     });
 
     // Persist messages to database
-    // Captured so the reconciliation below can address the assistant row (#83). Stays null if
-    // persistence failed, which the reconcile helper treats as "cannot reconcile".
+    // Captured as the fee's idempotency key. Stays null if persistence failed.
     let assistantMessageId: string | null = null;
     try {
       // Save user message
@@ -911,13 +870,13 @@ export const sendTestChatMessage = async (req: Request, res: Response, next: Nex
       logger.warn(`Failed to persist test chat messages: ${persistError.message}`);
     }
 
-    // #83: bill the ACTUAL usage, not the estimate the client pre-charged.
-    await reconcileTestChatUsage({
+    // Issue #34 D5: the flat fee for a delivered answer (token usage is recorded above, unpriced).
+    await chargeTestChatFee({
       userId,
       assistantMessageId,
       sessionId,
-      promptTokens: result.usage?.promptTokens ?? 0,
-      completionTokens: result.usage?.completionTokens ?? 0
+      widgetId: widget.id,
+      totalTokens: (result.usage?.promptTokens ?? 0) + (result.usage?.completionTokens ?? 0)
     });
 
     const responseTimeMs = Date.now() - startTime;

@@ -7,6 +7,15 @@ const mockCheckQueryBudget = jest.fn((..._a: unknown[]) => Promise.resolve({ all
 jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
   checkQueryBudget: (...a: unknown[]) => mockCheckQueryBudget(...a),
+  // Issue #34: the pre-gate names the flat fee on query routes; the denial maps to the real 402s.
+  preGatePriceUsdMicros: (method: string, path: string) =>
+    method === 'POST' && /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query)\/?$/.test(path) ? 20_000 : null,
+  budgetDenialProblem: (result: { reason?: string; detail?: string; requiredUsdMicros?: number | null; balanceUsdMicros?: number }) => {
+    const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
+    return result.reason === 'key_budget_exhausted'
+      ? problems.spendCapExceeded(result.detail || 'cap')
+      : problems.insufficientBalance({ requiredUsdMicros: result.requiredUsdMicros ?? null, balanceUsdMicros: result.balanceUsdMicros ?? 0 });
+  },
 }));
 const mockFreeAvailable = jest.fn((..._a: unknown[]) => Promise.resolve(false));
 jest.mock('../../../../src/services/v1/publicAllowance', () => ({

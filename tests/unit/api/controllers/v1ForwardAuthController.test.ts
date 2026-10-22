@@ -17,6 +17,15 @@ jest.mock('../../../../src/services/programmaticApiKey/authorization', () => ({
 jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
   checkQueryBudget: (...args: unknown[]) => mockCheckQueryBudget(...args),
+  // Issue #34: the pre-gate names the flat fee on query routes; the denial maps to the real 402s.
+  preGatePriceUsdMicros: (method: string, path: string) =>
+    method === 'POST' && /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query)\/?$/.test(path) ? 20_000 : null,
+  budgetDenialProblem: (result: { reason?: string; detail?: string; requiredUsdMicros?: number | null; balanceUsdMicros?: number }) => {
+    const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
+    return result.reason === 'key_budget_exhausted'
+      ? problems.spendCapExceeded(result.detail || 'cap')
+      : problems.insufficientBalance({ requiredUsdMicros: result.requiredUsdMicros ?? null, balanceUsdMicros: result.balanceUsdMicros ?? 0 });
+  },
 }));
 jest.mock('../../../../src/services/programmaticApiKey/rateLimit', () => ({
   __esModule: true,
@@ -92,7 +101,7 @@ describe('isSpendingRoute', () => {
 describe('authenticateGatewayRequest pre-gate on the new routes', () => {
   const principal = {
     keyId: 'k', publicKeyId: 'p', ownerUserId: 'u', scopes: ['write', 'read', 'query'], allChannels: true,
-    allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+    allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
   };
 
   const run = async (method: string, uri: string) => {
@@ -115,7 +124,7 @@ describe('authenticateGatewayRequest pre-gate on the new routes', () => {
   it('runs the coarse budget pre-gate on POST /v1/transcribe', async () => {
     const { res } = await run('POST', '/v1/transcribe');
     expect(mockRequireScope).toHaveBeenCalledWith(principal, 'write');
-    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal);
+    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal, null); // ingest: price not known yet
     expect(res.status).toHaveBeenCalledWith(204);
   });
 
@@ -136,7 +145,7 @@ describe('authenticateGatewayRequest pre-gate on the new routes', () => {
 describe('TC1: a public collection with free allowance left skips the wallet check at the edge', () => {
   const principal = {
     keyId: 'k', publicKeyId: 'p', ownerUserId: 'u', scopes: ['write', 'read', 'query'], allChannels: true,
-    allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+    allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
   };
   const run = async (method: string, uri: string) => {
     const headers: Record<string, string> = { 'X-API-Key': 'llm_live_x_y', 'X-Forwarded-Method': method, 'X-Forwarded-Uri': uri };
@@ -166,7 +175,7 @@ describe('TC1: a public collection with free allowance left skips the wallet che
   it('a private target or an exhausted allowance: today\'s 402', async () => {
     mockFreeAvailable.mockImplementation(() => Promise.resolve(false));
     const { next } = await run('POST', '/v1/collections/col-priv/query');
-    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal);
+    expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal, 20_000); // a query: the flat fee
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
   });
 

@@ -98,7 +98,7 @@ describe.each([
     expect(principal).toEqual({
       authMode: 'x402', keyId: 'ct', publicKeyId: 'ct', ownerUserId: 'owner-1',
       scopes: ['read'], allChannels: false, allowedChannelIds: ['col-1'],
-      rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+      rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
     });
     expect(mockApiKeyAuth).not.toHaveBeenCalled();
   });
@@ -214,7 +214,7 @@ describe('a principal set upstream passes through (T3-P2: the x402 payer)', () =
     process.env.V1_GATEWAY_SHARED_SECRET = SECRET;
     const upstream = {
       authMode: 'x402', keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'payer-1', scopes: ['write'],
-      allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+      allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, budgetUsdMicrosPeriod: null,
     } as ProgrammaticPrincipal;
     const req = request('POST', '/transcribe', { Authorization: `Bearer ${TOKEN}` });
     req.principal = upstream;

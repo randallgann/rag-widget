@@ -46,7 +46,7 @@ const makeKeyRow = (overrides: Record<string, unknown> = {}, channels: Array<{ i
     keyPrefix: material.keyPrefix,
     scopes: ['query', 'read'],
     allChannels: false,
-    tokenBudgetPeriod: null,
+    budgetUsdMicrosPeriod: null,
     rateLimitPerMinute: 60,
     isActive: true,
     expiresAt: null,
@@ -143,7 +143,7 @@ describe('ProgrammaticApiKeyService', () => {
         allChannels: false,
         allowedChannelIds: ['chan-1', 'chan-2'],
         rateLimitPerMinute: 60,
-        tokenBudgetPeriod: null
+        budgetUsdMicrosPeriod: null
       });
     });
 

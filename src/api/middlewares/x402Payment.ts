@@ -98,7 +98,7 @@ export const X402_QUOTE_PRINCIPAL: Readonly<ProgrammaticPrincipal> = Object.free
   allChannels: true,
   allowedChannelIds: [],
   rateLimitPerMinute: 30,
-  tokenBudgetPeriod: null,
+  budgetUsdMicrosPeriod: null,
 });
 
 const COLLECTION_QUERY_PATH = /^\/collections\/([^/]+)\/query\/?$/;

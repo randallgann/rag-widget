@@ -42,15 +42,21 @@ const mockDebitUsd = jest.fn();
 const mockRefundIngest = jest.fn();
 const mockBroadcast = jest.fn(() => Promise.resolve());
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
-  class InsufficientTokensError extends Error {
-    constructor(message: string) {
-      super(message);
-      this.name = 'InsufficientTokensError';
+  class InsufficientBalanceError extends Error {
+    public requiredUsdMicros: number;
+    public balanceUsdMicros: number;
+    public paymentRequired: boolean;
+    constructor(d: { requiredUsdMicros: number; balanceUsdMicros: number; paymentRequired: boolean }) {
+      super('insufficient');
+      this.name = 'InsufficientBalanceError';
+      this.requiredUsdMicros = d.requiredUsdMicros;
+      this.balanceUsdMicros = d.balanceUsdMicros;
+      this.paymentRequired = d.paymentRequired;
     }
   }
   return {
     __esModule: true,
-    InsufficientTokensError,
+    InsufficientBalanceError,
     tokenTrackingService: {
       debitUsd: (...a: unknown[]) => mockDebitUsd(...a),
       refundIngest: (...a: unknown[]) => mockRefundIngest(...a),
@@ -65,9 +71,13 @@ jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   __esModule: true,
   checkIngestBudget: (...a: unknown[]) => mockCheckIngestBudget(...a),
   recordSpendInRedis: (...a: unknown[]) => mockRecordSpend(...(a as [])),
-  // The real conversions at the default $0.316 / 1K tokens (316 micros per token).
-  usdMicrosToTokens: (m: number) => (m <= 0 ? 0 : Math.ceil(m / 316 - 1e-9)),
-  tokensToUsdMicros: (t: number) => (t <= 0 ? 0 : Math.floor(t * 316 + 1e-9)),
+  // Issue #34: the real 402 mapping (Insufficient balance / Spend cap exceeded).
+  budgetDenialProblem: (r: { reason?: string; detail?: string; requiredUsdMicros?: number | null; balanceUsdMicros?: number }, ext?: Record<string, unknown>) => {
+    const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
+    return r.reason === 'key_budget_exhausted'
+      ? problems.spendCapExceeded(r.detail || 'cap', ext)
+      : problems.insufficientBalance({ requiredUsdMicros: r.requiredUsdMicros ?? null, balanceUsdMicros: r.balanceUsdMicros ?? 0 }, ext);
+  },
 }));
 
 const mockQueue = jest.fn();
@@ -94,7 +104,7 @@ jest.mock('../../../../src/services/youtube/urlResolver', () => {
 import {
   ingestJobService, limits, microsToUsdString, IngestLimits, newQuoteId, refundLineMicros,
 } from '../../../../src/services/ingest/ingestJobService';
-import { InsufficientTokensError } from '../../../../src/services/billing/tokenTrackingService';
+import { InsufficientBalanceError } from '../../../../src/services/billing/tokenTrackingService';
 import { STALE_IMPORT_MESSAGE_PREFIX, STALE_PROCESSING_MESSAGE_PREFIX } from '../../../../src/services/transcription/staleVideoSweep';
 import { UrlResolveError, ResolvedVideo } from '../../../../src/services/youtube/urlResolver';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
@@ -106,7 +116,7 @@ import type Channel from '../../../../src/db/models/Channel';
 
 const principal = {
   keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['write' as const], allChannels: true,
-  allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
 };
 type Row = Record<string, unknown>;
 const collection = { id: 'col-1', userId: 'user-1', kind: 'collection' } as unknown as Channel;
@@ -136,7 +146,8 @@ beforeEach(() => {
   IngestJobMock.create.mockImplementation((row: unknown) => Promise.resolve({ id: 'job-1', ...(row as Row) }));
   IngestJobMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'job-1', status: 'processing' }));
   IngestJobMock.update.mockImplementation(() => Promise.resolve([1]));
-  mockDebitUsd.mockImplementation(() => Promise.resolve({ tokens: 634, alreadyDebited: false }));
+  // Issue #34: the debit is the job's exact price in micros
+  mockDebitUsd.mockImplementation((...a: unknown[]) => Promise.resolve({ usdMicros: a[1] as number, alreadyDebited: false }));
   VideoMock.bulkCreate.mockImplementation((rows: unknown) => Promise.resolve((rows as Row[]).map((r, i) => ({ id: `row-${i}`, ...r }))));
   mockQueue.mockImplementation(() => Promise.resolve(1));
 });
@@ -342,7 +353,7 @@ describe('accept', () => {
     });
     expect(tx.commit).toHaveBeenCalled();
     expect(tx.rollback).not.toHaveBeenCalled();
-    expect(mockRecordSpend).toHaveBeenCalledWith('key-1', 634);
+    expect(mockRecordSpend).toHaveBeenCalledWith('key-1', 3_000_000);
     expect(IngestJobMock.update).toHaveBeenCalledWith({ status: 'processing' }, { where: { id: 'job-1', status: 'queued' } });
     expect(mockQueue.mock.calls).toEqual([[['row-0']], [['row-1']]]);
     expect(job).toMatchObject({ id: 'job-1' });
@@ -407,14 +418,16 @@ describe('accept', () => {
 
   it('402 with the quote in the body when the budget check denies, and persists nothing', async () => {
     mockRedis = { get: jest.fn(() => Promise.resolve(cached())), set: jest.fn() };
-    mockCheckIngestBudget.mockImplementation(() => Promise.resolve({ allowed: false, reason: 'wallet_exhausted', detail: 'short by 9 tokens' }));
+    mockCheckIngestBudget.mockImplementation(() => Promise.resolve({
+      allowed: false, reason: 'wallet_exhausted', requiredUsdMicros: 3_000_000, balanceUsdMicros: 2_990_000,
+    }));
 
     const err = await ingestJobService.accept(principal, collection, { quote_id: 'qt_abc' }).catch(e => e);
 
     expect(err).toBeInstanceOf(ProblemError);
     expect(err).toMatchObject({
-      status: 402, detail: 'short by 9 tokens',
-      extensions: { quote_id: 'qt_abc', price_usd: '3.00', price_usd_micros: 3_000_000, billed_minutes: 30 },
+      status: 402, title: 'Insufficient balance', detail: 'This costs $3.00; your balance is $2.99.',
+      extensions: { quote_id: 'qt_abc', price_usd: '3.00', price_usd_micros: 3_000_000, billed_minutes: 30, balance_usd: '2.99' },
     });
     expect(IngestJobMock.create).not.toHaveBeenCalled();
     expect(mockDebitUsd).not.toHaveBeenCalled();
@@ -424,11 +437,11 @@ describe('accept', () => {
 
   it('402 and a full rollback when the wallet debit itself is short (race after the check)', async () => {
     mockRedis = { get: jest.fn(() => Promise.resolve(cached())), set: jest.fn() };
-    mockDebitUsd.mockImplementation(() => Promise.reject(new InsufficientTokensError('Insufficient tokens', { required: 950, available: 10, trialTokens: 0, paidTokens: 10 })));
+    mockDebitUsd.mockImplementation(() => Promise.reject(new InsufficientBalanceError({ requiredUsdMicros: 3_000_000, balanceUsdMicros: 10, paymentRequired: false })));
 
     const err = await ingestJobService.accept(principal, collection, { quote_id: 'qt_abc' }).catch(e => e);
 
-    expect(err).toMatchObject({ status: 402 });
+    expect(err).toMatchObject({ status: 402, title: 'Insufficient balance', detail: 'This costs $3.00; your balance is $0.00.' });
     expect(tx.rollback).toHaveBeenCalled();
     expect(tx.commit).not.toHaveBeenCalled();
     expect(VideoMock.bulkCreate).not.toHaveBeenCalled();
@@ -598,7 +611,7 @@ describe('onVideoTerminal', () => {
 
   beforeEach(() => {
     VideoMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'vid-1', ingestJobId: 'job-1', durationSeconds: 61 }));
-    mockRefundIngest.mockImplementation(() => Promise.resolve({ tokens: 633, tokenTransactionId: 'tt' }));
+    mockRefundIngest.mockImplementation((...a: unknown[]) => Promise.resolve({ usdMicros: a[1] as number, tokenTransactionId: 'tt' }));
   });
 
   it('ignores videos that are not part of an ingest job', async () => {
@@ -651,7 +664,7 @@ describe('onVideoTerminal', () => {
     const job = makeJob();
     counts(0, 1);
     mockRefundIngest
-      .mockImplementationOnce(() => Promise.resolve({ tokens: 633, tokenTransactionId: 'tt' }))
+      .mockImplementationOnce((...a: unknown[]) => Promise.resolve({ usdMicros: a[1] as number, tokenTransactionId: 'tt' }))
       .mockImplementationOnce(() => Promise.resolve(null)); // second call: already refunded
 
     await ingestJobService.onVideoTerminal('vid-1', 'failed');
@@ -705,7 +718,7 @@ describe('getJob', () => {
 describe('x402 quotes (T3-P2, ruling R10)', () => {
   const x402 = {
     authMode: 'x402' as const, keyId: 'x402', publicKeyId: 'x402', ownerUserId: '', scopes: ['write' as const],
-    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, budgetUsdMicrosPeriod: null,
   };
   const payer = { ...x402, ownerUserId: 'payer-1' };
   const payerCollection = { id: 'col-p', userId: 'payer-1', kind: 'collection' } as unknown as Channel;
@@ -855,7 +868,7 @@ describe('x402 quotes (T3-P2, ruling R10)', () => {
 describe('F13: an x402 payer principal never persists the sentinel key id (T3-P3)', () => {
   const payer = {
     authMode: 'x402' as const, keyId: 'x402', publicKeyId: 'x402', ownerUserId: 'payer-1', scopes: ['read' as const, 'write' as const, 'query' as const],
-    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, tokenBudgetPeriod: null,
+    allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 30, budgetUsdMicrosPeriod: null,
   };
   const payerCollection = { id: 'col-p', userId: 'payer-1', kind: 'collection' } as unknown as Channel;
   const cachedX402 = () => JSON.stringify({
@@ -1034,17 +1047,17 @@ describe('issue #25: quote and job responses an agent can act on', () => {
     afterEach(() => {
       delete process.env.PRICE_INGEST_STANDARD_USD_PER_MIN;
     });
-    // $1.00 = 3165 tokens (ceil of 1_000_000 / 316)
+    // Issue #34: the wallet is exact micros; no token conversion rounds it
     it.each([
-      [{ tokenBalance: 3000, trialTokensRemaining: 165, subscriptionStatus: 'active' }, '1.00014', true],
-      [{ tokenBalance: 3000, trialTokensRemaining: 164, subscriptionStatus: 'active' }, '0.999824', false],
-      [{ tokenBalance: 100_000, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' }, '31.60', false],
+      [{ balanceUsdMicros: 1_000_000, subscriptionStatus: 'active' }, '1.00', true],
+      [{ balanceUsdMicros: 999_999, subscriptionStatus: 'active' }, '0.999999', false],
+      [{ balanceUsdMicros: 31_600_000, subscriptionStatus: 'payment_required' }, '31.60', false],
     ])('%o -> wallet_usd %s, sufficient_funds %s, still 200', async (user, walletUsd, sufficient) => {
       UserMock.findByPk.mockImplementation(() => Promise.resolve(user));
       const q = await ingestJobService.quote(principal, null, { url: V('aaaaaaaaaaa') });
       expect(q.price_usd_micros).toBe(1_000_000);
       expect(q).toMatchObject({ wallet_usd: walletUsd, sufficient_funds: sufficient });
-      expect(UserMock.findByPk).toHaveBeenCalledWith('user-1', { attributes: ['tokenBalance', 'trialTokensRemaining', 'subscriptionStatus'] });
+      expect(UserMock.findByPk).toHaveBeenCalledWith('user-1', { attributes: ['id', 'balanceUsdMicros', 'subscriptionStatus'] });
     });
 
     it('an x402 principal: neither field, and no User read', async () => {
@@ -1166,7 +1179,7 @@ describe('issue #25: quote and job responses an agent can act on', () => {
       IngestJobMock.findByPk.mockImplementation(() => Promise.resolve(row));
       VideoMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'vid-1', ingestJobId: 'job-1', durationSeconds: 61 }));
       VideoMock.count.mockImplementation(() => Promise.resolve(0));
-      mockRefundIngest.mockImplementation(() => Promise.resolve({ tokens: 633, tokenTransactionId: 'tt' }));
+      mockRefundIngest.mockImplementation((...a: unknown[]) => Promise.resolve({ usdMicros: a[1] as number, tokenTransactionId: 'tt' }));
       await ingestJobService.onVideoTerminal('vid-1', 'failed', 'x');
       expect(mockRefundIngest).toHaveBeenCalledWith('user-1', refundLineMicros(row as never, 61), 'job-1', 'vid-1', tx);
     });

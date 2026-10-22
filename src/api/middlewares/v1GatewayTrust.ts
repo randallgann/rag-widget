@@ -92,10 +92,10 @@ export function principalFromHeaders(req: Request): ProgrammaticPrincipal | null
     return null;
   }
 
-  let tokenBudgetPeriod: number | null = null;
+  let budgetUsdMicrosPeriod: number | null = null;
   if (budgetRaw !== undefined && budgetRaw !== '') {
-    tokenBudgetPeriod = parseInt(budgetRaw, 10);
-    if (!Number.isFinite(tokenBudgetPeriod) || tokenBudgetPeriod < 0) {
+    budgetUsdMicrosPeriod = parseInt(budgetRaw, 10);
+    if (!Number.isFinite(budgetUsdMicrosPeriod) || budgetUsdMicrosPeriod < 0) {
       return null;
     }
   }
@@ -112,7 +112,7 @@ export function principalFromHeaders(req: Request): ProgrammaticPrincipal | null
       ? []
       : channelsRaw.split(',').map(s => s.trim()).filter(Boolean),
     rateLimitPerMinute,
-    tokenBudgetPeriod
+    budgetUsdMicrosPeriod
   };
 }
 

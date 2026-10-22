@@ -9,6 +9,7 @@ import Channel from '../../db/models/Channel';
 import { AppError } from '../../api/middlewares/errorHandler';
 import { logger } from '../../config/logger';
 import { ProgrammaticPrincipal, PeriodWindow } from '../../types/programmaticApi';
+import { microsToUsdString } from '../pricing/pricingService';
 
 const KEY_PREFIX = 'llm_live';
 const KEY_ID_BYTES = 8; // 16 hex chars
@@ -36,7 +37,7 @@ export interface CreateKeyParams {
   scopes: ProgrammaticApiKeyScope[];
   allChannels?: boolean;
   channelIds?: string[];
-  tokenBudgetPeriod?: number | null;
+  budgetUsdMicrosPeriod?: number | null;
   rateLimitPerMinute?: number;
   expiresAt?: Date | null;
   ip?: string;
@@ -101,7 +102,7 @@ export class ProgrammaticApiKeyService {
       scopes,
       allChannels = false,
       channelIds = [],
-      tokenBudgetPeriod = null,
+      budgetUsdMicrosPeriod = null,
       rateLimitPerMinute = 60,
       expiresAt = null,
       ip
@@ -117,8 +118,8 @@ export class ProgrammaticApiKeyService {
     if (!allChannels && channelIds.length === 0) {
       throw new AppError('Provide channelIds or set allChannels to true', 400);
     }
-    if (tokenBudgetPeriod !== null && (!Number.isInteger(tokenBudgetPeriod) || tokenBudgetPeriod <= 0)) {
-      throw new AppError('tokenBudgetPeriod must be a positive integer (native tokens)', 400);
+    if (budgetUsdMicrosPeriod !== null && (!Number.isSafeInteger(budgetUsdMicrosPeriod) || budgetUsdMicrosPeriod <= 0)) {
+      throw new AppError('budgetUsd must be a positive dollar amount', 400);
     }
     if (!Number.isInteger(rateLimitPerMinute) || rateLimitPerMinute <= 0) {
       throw new AppError('rateLimitPerMinute must be a positive integer', 400);
@@ -152,7 +153,7 @@ export class ProgrammaticApiKeyService {
         keyPrefix: material.keyPrefix,
         scopes,
         allChannels,
-        tokenBudgetPeriod,
+        budgetUsdMicrosPeriod,
         rateLimitPerMinute,
         expiresAt
       }, { transaction });
@@ -261,7 +262,7 @@ export class ProgrammaticApiKeyService {
         allChannels: apiKey.allChannels,
         allowedChannelIds: channels.map(c => c.id),
         rateLimitPerMinute: apiKey.rateLimitPerMinute,
-        tokenBudgetPeriod: apiKey.tokenBudgetPeriod
+        budgetUsdMicrosPeriod: apiKey.budgetUsdMicrosPeriod
       }
     };
   }
@@ -323,7 +324,8 @@ export class ProgrammaticApiKeyService {
    * consumption-only (getPeriodQueryCount).
    */
   async getPeriodConsumption(apiKeyId: string, window: PeriodWindow): Promise<number> {
-    const net = await TokenTransaction.sum('tokens', {
+    // USD micros (Issue #34): debits are negative amount_usd_micros, ingest refunds positive.
+    const net = await TokenTransaction.sum('amountUsdMicros', {
       where: {
         apiKeyId,
         createdAt: { [Op.gte]: window.start, [Op.lt]: window.end },
@@ -358,7 +360,7 @@ export class ProgrammaticApiKeyService {
       scopes: key.scopes,
       allChannels: key.allChannels,
       channels: channels.map(c => ({ id: c.id, name: c.name })),
-      tokenBudgetPeriod: key.tokenBudgetPeriod,
+      budgetUsd: key.budgetUsdMicrosPeriod === null ? null : microsToUsdString(key.budgetUsdMicrosPeriod),
       rateLimitPerMinute: key.rateLimitPerMinute,
       isActive: key.isActive,
       expiresAt: key.expiresAt,

@@ -6,11 +6,32 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '.
 
 interface Transaction {
   id: string;
-  transactionType: 'purchase' | 'consumption' | 'refund' | 'trial_grant' | 'adjustment';
-  tokens: number;
+  transactionType: string;
+  /** Signed exact dollars from the API (Issue #34): "0.02" credit, "-0.02" debit. */
+  amountUsd: string;
+  amountUsdMicros: number;
   description: string | null;
   createdAt: string;
 }
+
+/** What each ledger row is, in the customer's words. */
+const TRANSACTION_LABELS: Record<string, string> = {
+  signup_credit: 'Starting credit',
+  topup: 'Top-up',
+  purchase: 'Purchase',
+  subscription_grant: 'Subscription credit',
+  subscription_renewal: 'Subscription renewal',
+  x402_credit: 'USDC payment',
+  chat_fee: 'Chat answer',
+  widget_fee: 'Widget chat',
+  consumption: 'API query',
+  ingest: 'Transcription',
+  refund: 'Refund',
+  adjustment: 'Adjustment',
+  adjustment_shortfall: 'Adjustment',
+  trial_grant: 'Trial (legacy)',
+  balance_conversion: 'Converted to dollars'
+};
 
 interface TransactionHistoryData {
   transactions: Transaction[];
@@ -99,37 +120,36 @@ export function TransactionHistory({
 
   const getTransactionBadgeColor = (type: string) => {
     switch (type) {
-      case 'purchase': return 'green';
-      case 'consumption': return 'blue';
+      case 'signup_credit':
+      case 'topup':
+      case 'purchase':
+      case 'subscription_grant':
+      case 'subscription_renewal':
+      case 'x402_credit': return 'green';
+      case 'chat_fee':
+      case 'widget_fee':
+      case 'consumption':
+      case 'ingest': return 'blue';
       case 'refund': return 'amber';
-      case 'trial_grant': return 'purple';
-      case 'adjustment': return 'cyan';
+      case 'adjustment':
+      case 'adjustment_shortfall': return 'cyan';
       default: return 'zinc';
     }
   };
 
-  const formatTransactionType = (type: string) => {
-    switch (type) {
-      case 'purchase': return 'Purchase';
-      case 'consumption': return 'Usage';
-      case 'refund': return 'Refund';
-      case 'trial_grant': return 'Trial Grant';
-      case 'adjustment': return 'Adjustment';
-      default: return type;
-    }
-  };
+  const formatTransactionType = (type: string) => TRANSACTION_LABELS[type] ?? type;
 
-  const formatTokenAmount = (tokens: number, type: string) => {
-    const prefix = tokens > 0 ? '+' : '';
-    const color = tokens > 0 ? 'text-green-600' : 'text-red-600';
-    
-    if (type === 'consumption') {
-      return <span className="text-red-600">-{Math.abs(tokens).toLocaleString()}</span>;
+  /** "-0.02" -> -$0.02 in red; "5" -> +$5.00 in green. */
+  const formatAmount = (amountUsd: string, amountUsdMicros: number) => {
+    const negative = amountUsdMicros < 0;
+    const [whole, fraction = ''] = amountUsd.replace('-', '').split('.');
+    const shown = `${whole}.${fraction.padEnd(2, '0')}`;
+    if (amountUsdMicros === 0) {
+      return <span className="text-gray-500">$0.00</span>;
     }
-    
     return (
-      <span className={color}>
-        {prefix}{tokens.toLocaleString()}
+      <span className={negative ? 'text-red-600' : 'text-green-600'}>
+        {negative ? '-' : '+'}${shown}
       </span>
     );
   };
@@ -203,7 +223,7 @@ export function TransactionHistory({
         
         {showFilters && (
           <div className="flex space-x-2 flex-wrap gap-1">
-            {['all', 'purchase', 'consumption', 'refund', 'trial_grant', 'adjustment'].map((type) => (
+            {['all', 'signup_credit', 'chat_fee', 'consumption', 'ingest', 'refund'].map((type) => (
               <Button
                 key={type}
                 color={selectedType === type ? 'indigo' : 'zinc'}
@@ -220,14 +240,14 @@ export function TransactionHistory({
       {/* Transactions Table */}
       <div className="overflow-hidden border border-gray-200 dark:border-gray-700 rounded-lg">
         <Table>
-          <TableHeader>
+          <TableHead>
             <TableRow>
-              <TableHead>Type</TableHead>
-              <TableHead>Tokens</TableHead>
-              {!compact && <TableHead>Description</TableHead>}
-              <TableHead>Date</TableHead>
+              <TableHeader>Type</TableHeader>
+              <TableHeader>Amount</TableHeader>
+              {!compact && <TableHeader>Description</TableHeader>}
+              <TableHeader>Date</TableHeader>
             </TableRow>
-          </TableHeader>
+          </TableHead>
           <TableBody>
             {data.transactions.map((transaction) => (
               <TableRow key={transaction.id}>
@@ -242,7 +262,7 @@ export function TransactionHistory({
                 
                 <TableCell>
                   <span className="font-mono text-sm">
-                    {formatTokenAmount(transaction.tokens, transaction.transactionType)}
+                    {formatAmount(transaction.amountUsd, transaction.amountUsdMicros)}
                   </span>
                 </TableCell>
                 

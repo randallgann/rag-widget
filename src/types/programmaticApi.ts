@@ -17,8 +17,8 @@ export interface ProgrammaticPrincipal {
   /** Channel allowlist (ignored when allChannels is true) */
   allowedChannelIds: string[];
   rateLimitPerMinute: number;
-  /** Per-key period spend cap in native tokens (B5); null = no per-key cap */
-  tokenBudgetPeriod: number | null;
+  /** Per-key period spend cap in USD micros (B5, Issue #34); null = no per-key cap */
+  budgetUsdMicrosPeriod: number | null;
   /**
    * How the caller authenticated (T3). Absent = 'api_key', so every existing principal is
    * unchanged. 'x402' = a principal the app synthesized rather than loaded from a key row:

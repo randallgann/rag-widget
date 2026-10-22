@@ -42,40 +42,16 @@ export interface ReportTokenUsageRequest {
 }
 
 /**
- * Result of token usage reconciliation
+ * Response data of POST /api/chat/usage (Issue #34 R5): whether this answer was charged the flat
+ * chat fee. outcome 'not_confirmed' = chat-copilot did not confirm an assistant answer.
  */
-export interface ReconciliationResult {
-  originalEstimate: number;
-  actualUsage: number;
-  difference: number;
-  percentDifference: number;
-  adjustmentApplied: boolean;
-  adjustmentAmount: number;
-  adjustmentDirection: 'credit' | 'debit' | 'none';
-  newBalance: {
-    tokenBalance: number;
-    trialTokensRemaining: number;
-  };
+export interface ReportTokenUsageResult {
+  charged: boolean;
+  outcome: 'charged' | 'already_charged' | 'short_balance' | 'user_not_found' | 'not_confirmed';
+  fee_usd: string;
+  balance_usd?: string;
+  balanceUsdMicros?: number;
 }
-
-/**
- * Response from POST /api/chat/usage
- */
-export interface ReportTokenUsageResponse {
-  success: boolean;
-  data?: ReconciliationResult;
-  error?: string;
-}
-
-/**
- * Thresholds for determining when to apply token adjustments
- */
-export const RECONCILIATION_THRESHOLDS = {
-  // Adjust if difference exceeds this percentage (10%)
-  PERCENT_THRESHOLD: 0.10,
-  // Adjust if difference exceeds this absolute value (50 tokens)
-  ABSOLUTE_THRESHOLD: 50,
-} as const;
 
 /**
  * Validation bounds for token usage to prevent manipulation

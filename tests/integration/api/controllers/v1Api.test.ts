@@ -84,38 +84,38 @@ const principals: Record<string, object> = {
   'valid-key': {
     keyId: 'key-a', publicKeyId: 'aaaaaaaaaaaaaaaa', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'read-only-key': {
     keyId: 'key-read', publicKeyId: 'bbbbbbbbbbbbbbbb', ownerUserId: OWNER,
     scopes: ['read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'over-budget-key': {
     keyId: 'key-budget', publicKeyId: 'cccccccccccccccc', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: 5000
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: 5000
   },
   'broke-key': {
     keyId: 'key-broke', publicKeyId: 'dddddddddddddddd', ownerUserId: BROKE_OWNER,
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   // T1 developer key: query + read + write over all channels
   'developer-key': {
     keyId: 'key-dev', publicKeyId: '1111111111111111', ownerUserId: OWNER,
     scopes: ['query', 'read', 'write'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: null
   },
   'throttled-key': {
     keyId: 'key-throttled', publicKeyId: 'eeeeeeeeeeeeeeee', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: true, allowedChannelIds: [],
-    rateLimitPerMinute: 1, tokenBudgetPeriod: null
+    rateLimitPerMinute: 1, budgetUsdMicrosPeriod: null
   },
   'under-budget-key': {
     keyId: 'key-under-budget', publicKeyId: 'ffffffffffffffff', ownerUserId: OWNER,
     scopes: ['query', 'read'], allChannels: false, allowedChannelIds: ['chan-a'],
-    rateLimitPerMinute: 1000, tokenBudgetPeriod: 100000
+    rateLimitPerMinute: 1000, budgetUsdMicrosPeriod: 100000
   }
 };
 
@@ -223,10 +223,11 @@ jest.mock('../../../../src/db/models/User', () => ({
     findByPk: jest.fn().mockImplementation((...args: unknown[]) => {
       const id = args[0] as string;
       if (id === OWNER) {
-        return Promise.resolve({ id, tokenBalance: 100000, trialTokensRemaining: 0, subscriptionStatus: 'active' });
+        // Issue #34: the wallet is USD micros ($31.60 = the old 100,000 tokens)
+        return Promise.resolve({ id, balanceUsdMicros: 31_600_000, subscriptionStatus: 'active' });
       }
       if (id === BROKE_OWNER) {
-        return Promise.resolve({ id, tokenBalance: 0, trialTokensRemaining: 0, subscriptionStatus: 'payment_required' });
+        return Promise.resolve({ id, balanceUsdMicros: 0, subscriptionStatus: 'payment_required' });
       }
       return Promise.resolve(null);
     })
@@ -289,12 +290,10 @@ jest.mock('../../../../src/services/widget/widgetService', () => ({
 
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
   __esModule: true,
-  InsufficientTokensError: class InsufficientTokensError extends Error {},
+  InsufficientBalanceError: class InsufficientBalanceError extends Error {},
   tokenTrackingService: {
-    // Kept only to prove nothing meters by tokens any more (Issue #16).
-    consumeTokensWithMultiplier: jest.fn(),
-    // The flat $0.02 query fee = usdMicrosToTokens(20_000) = 64 wallet tokens.
-    debitUsd: jest.fn().mockImplementation(() => Promise.resolve({ tokens: 64, alreadyDebited: false })),
+    // The flat $0.02 query fee is exactly 20,000 micros (Issue #34: no token conversion).
+    debitUsd: jest.fn().mockImplementation(() => Promise.resolve({ usdMicros: 20_000, alreadyDebited: false })),
     broadcastBalanceUpdate: jest.fn().mockImplementation(() => Promise.resolve())
   }
 }));
@@ -518,7 +517,6 @@ describe('/v1 programmatic API', () => {
         tx,
         'consumption'
       );
-      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('403s a read-only key (action scope enforcement)', async () => {
@@ -540,6 +538,9 @@ describe('/v1 programmatic API', () => {
       const res = await request(app).post('/v1/query').set(asKey('broke-key'))
         .send({ channel_id: 'chan-broke', query: 'anything' });
       expect(res.status).toBe(402);
+      // Issue #34 D1: a wallet problem is 'Insufficient balance', never 'Spend cap exceeded'
+      expect(res.body.title).toBe('Insufficient balance');
+      expect(res.body.balance_usd).toBe('0.00');
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
     });
 
@@ -565,9 +566,9 @@ describe('/v1 programmatic API', () => {
       // recordSpendInRedis is fire-and-forget; let its microtasks settle
       await new Promise(resolve => setImmediate(resolve));
 
-      // The pre-gate cold-seeded 750 from Postgres, then the capture
-      // (the flat fee's 64 tokens) was INCRBY'd on top — next check needs no DB sum
-      expect(await fakeRedis.get('v1:spend:key-under-budget:202607')).toBe('814');
+      // The pre-gate cold-seeded 750 micros from Postgres, then the capture
+      // (the flat fee's 20,000 micros) was INCRBY'd on top — next check needs no DB sum
+      expect(await fakeRedis.get('v1:spendusd:key-under-budget:202607')).toBe('20750');
     });
 
     it('replays an identical Idempotency-Key without re-running the query', async () => {
@@ -635,7 +636,6 @@ describe('/v1 programmatic API', () => {
       await request(app).post('/v1/chat').set(asKey('valid-key')).send(goodBody);
       expect(tokenTrackingService.debitUsd).toHaveBeenCalledTimes(1);
       expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(OWNER, 20_000, 'v1 channel query chan-a', 'key-a', null, tx, 'consumption');
-      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('403s a read-only key as problem+json BEFORE any stream byte', async () => {
@@ -699,15 +699,23 @@ describe('/v1 programmatic API', () => {
         period_start: '2026-07-01T00:00:00.000Z',
         period_end: '2026-08-01T00:00:00.000Z',
         queries: 3,
-        tokens_consumed: 750,
+        // Issue #34: exact dollars
+        wallet_usd: '31.60',
+        consumed_usd: '0.00075',
         quota: {
+          budget_usd: null,
+          remaining_usd: null,
+          status: 'active',
+          // deprecated token figures, at 316 micros per token, rounded down
           token_budget_period: null,
           tokens_remaining: null,
-          wallet_tokens_remaining: 100000,
-          status: 'active'
-        }
+          wallet_tokens_remaining: 100000
+        },
+        tokens_consumed: 2
       });
-      expect(res.body.cost_usd).toBeCloseTo(0.237, 3);
+      expect(res.body.cost_usd).toBe(0.00075);
+      expect(res.headers['deprecation']).toBe('true');
+      expect(res.headers['sunset']).toBe('Tue, 19 Jan 2027 00:00:00 GMT');
       expect(res.body.ingest).toEqual({ jobs: 0, billed_minutes: 0, price_usd: '0.00', credited_usd: '0.00' });
     });
 
@@ -722,6 +730,8 @@ describe('/v1 programmatic API', () => {
       expect(res.status).toBe(200);
       expect(res.body.quota.status).toBe('payment_required');
       expect(res.body.quota.tokens_remaining).toBe(0);
+      expect(res.body.quota.remaining_usd).toBe(0);
+      expect(res.body.quota.budget_usd).toBe('0.005');
     });
 
     it('400s on an invalid period', async () => {
@@ -803,7 +813,6 @@ describe('/v1 programmatic API', () => {
       const res = await request(app).post('/v1/quote').set(asKey('read-only-key')).send({ url: 'https://youtu.be/aaaaaaaaaaa' });
       expect(res.status).toBe(200);
       expect(res.body).toMatchObject({ quote_id: 'qt_test' });
-      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('POST /v1/collections/{id}/sources 202s with the job; 404s a plain channel', async () => {
@@ -828,7 +837,6 @@ describe('/v1 programmatic API', () => {
       expect(res.status).toBe(200);
       expect(res.body.usage).toEqual({ input_tokens: 100, output_tokens: 50, cost_usd: 0.02, fee_usd: '0.02' });
       expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(OWNER, 20_000, 'v1 collection query col-a', 'key-dev', null, tx, 'consumption');
-      expect(tokenTrackingService.consumeTokensWithMultiplier).not.toHaveBeenCalled();
     });
 
     it('POST /v1/collections/{id}/query 404s a plain channel and 403s a key without query scope', async () => {

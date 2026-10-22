@@ -5,7 +5,7 @@ import Channel from '../../db/models/Channel';
 import PaymentIntent from '../../db/models/PaymentIntent';
 import User from '../../db/models/User';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
-import TokenTransaction from '../../db/models/TokenTransaction';
+import { LEGACY_MICROS_PER_TOKEN } from '../../services/pricing/pricingService';
 import sequelize from '../../config/db';
 import { stripeService } from '../../services/billing/stripeService';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
@@ -179,10 +179,16 @@ const handleSuccessfulPayment = async (paymentIntent: Stripe.PaymentIntent): Pro
       { where: { stripePaymentIntentId: paymentIntent.id } }
     );
     
-    // Credit tokens to user account
-    await tokenTrackingService.addTokens(userId, tokensToCredit, paymentIntent.id);
-    
-    logger.info(`Successfully credited ${tokensToCredit} tokens to user ${userId} from payment ${paymentIntent.id}`);
+    // Legacy token pack (dead path, removed in Issue #34 P2): credited in dollars at the old rate.
+    await tokenTrackingService.creditBalance(
+      userId,
+      tokensToCredit * LEGACY_MICROS_PER_TOKEN,
+      'purchase',
+      `Purchase: ${paymentIntent.id}`,
+      { stripeChargeId: paymentIntent.id }
+    );
+
+    logger.info(`Credited payment ${paymentIntent.id} to user ${userId}`);
   } catch (error: any) {
     logger.error('Error handling successful payment:', error);
     throw error;
@@ -335,28 +341,27 @@ const handleSubscriptionCreated = async (subscription: Stripe.Subscription): Pro
     const periodStart = firstItem?.current_period_start ?? (subscription as any).start_date;
     const periodEnd = firstItem?.current_period_end ?? (subscription as any).billing_cycle_anchor;
     await sequelize.transaction(async (t) => {
-      // Clear trial tokens, set subscription tokens
       await user.update({
         stripeSubscriptionId: subscription.id,
         subscriptionPlanId: plan.id,
         subscriptionStatus: 'active',
-        tokenBalance: plan.tokensIncluded,
-        trialTokensRemaining: 0, // Clear trial tokens
         currentPeriodStart: new Date(periodStart * 1000),
         currentPeriodEnd: new Date(periodEnd * 1000),
         cancelAtPeriodEnd: subscription.cancel_at_period_end,
       }, { transaction: t });
 
-      // Record token transaction
-      await TokenTransaction.create({
+      // Issue #34: the plan's allowance is ADDED to the dollar wallet (never set, so nothing is
+      // overwritten), at the old 0.316 USD per 1,000 tokens; once per subscription.
+      await tokenTrackingService.creditBalance(
         userId,
-        transactionType: 'subscription_grant',
-        tokens: plan.tokensIncluded,
-        description: `Subscription started: ${plan.name}`,
-      }, { transaction: t });
+        plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN,
+        'subscription_grant',
+        `Subscription started: ${plan.name}`,
+        { idempotencyKey: `subscription:${subscription.id}`, transaction: t }
+      );
     });
 
-    logger.info(`Subscription created for user ${userId}: ${plan.name}, ${plan.tokensIncluded} tokens`);
+    logger.info(`Subscription created for user ${userId}: ${plan.name}`);
   } catch (error: any) {
     logger.error('Error handling subscription created:', error);
     throw error;
@@ -451,16 +456,14 @@ const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.
     if (isUpgrade && plan) {
       const oldPlan = await SubscriptionPlan.findByPk(user.subscriptionPlanId!);
       if (oldPlan && plan.tokensIncluded > oldPlan.tokensIncluded) {
-        const tokenDifference = plan.tokensIncluded - oldPlan.tokensIncluded;
-        updateData.tokenBalance = user.tokenBalance + tokenDifference;
-
-        // Record upgrade token grant
-        await TokenTransaction.create({
-          userId: user.id,
-          transactionType: 'subscription_grant',
-          tokens: tokenDifference,
-          description: `Plan upgrade from ${oldPlan.name} to ${plan.name}: +${tokenDifference} tokens`,
-        }, { transaction: t });
+        // Issue #34: the difference is added to the dollar wallet, under the row lock.
+        await tokenTrackingService.creditBalance(
+          user.id,
+          (plan.tokensIncluded - oldPlan.tokensIncluded) * LEGACY_MICROS_PER_TOKEN,
+          'subscription_grant',
+          `Plan upgrade from ${oldPlan.name} to ${plan.name}`,
+          { transaction: t }
+        );
       }
     }
 
@@ -537,22 +540,19 @@ const handleInvoicePaid = async (invoice: Stripe.Invoice): Promise<void> => {
       return;
     }
 
-    // Replenish tokens to plan amount (monthly renewal)
+    // Monthly renewal (Issue #34): the allowance is ADDED to the dollar wallet, once per invoice.
     await sequelize.transaction(async (t) => {
-      await user.update({
-        tokenBalance: plan.tokensIncluded,
-        subscriptionStatus: 'active',
-      }, { transaction: t });
-
-      await TokenTransaction.create({
-        userId: user.id,
-        transactionType: 'subscription_renewal',
-        tokens: plan.tokensIncluded,
-        description: `Monthly renewal: ${plan.name}`,
-      }, { transaction: t });
+      await user.update({ subscriptionStatus: 'active' }, { transaction: t });
+      await tokenTrackingService.creditBalance(
+        user.id,
+        plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN,
+        'subscription_renewal',
+        `Monthly renewal: ${plan.name}`,
+        { idempotencyKey: `invoice:${invoice.id}`, transaction: t }
+      );
     });
 
-    logger.info(`Invoice paid for user ${user.id}: ${plan.tokensIncluded} tokens replenished`);
+    logger.info(`Invoice paid for user ${user.id}: ${plan.name} renewal credited`);
   } catch (error: any) {
     logger.error('Error handling invoice paid:', error);
     throw error;

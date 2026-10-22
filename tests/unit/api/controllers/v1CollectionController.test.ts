@@ -121,7 +121,7 @@ import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticAp
 
 const principal = (o: Partial<ProgrammaticPrincipal> = {}): ProgrammaticPrincipal => ({
   keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['query', 'read', 'write'],
-  allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null, ...o,
+  allChannels: true, allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null, ...o,
 });
 
 const JOB = {
@@ -256,7 +256,7 @@ describe('addSources', () => {
   });
 
   it('lets the service 402 (with quote extensions) propagate untouched', async () => {
-    const problem = problems.paymentRequired('short', { quote_id: 'qt_x', price_usd: '1.20', price_usd_micros: 1_200_000, billed_minutes: 12 });
+    const problem = problems.insufficientBalance({ requiredUsdMicros: 1_200_000, balanceUsdMicros: 0 }, { quote_id: 'qt_x', price_usd_micros: 1_200_000, billed_minutes: 12 });
     mockAccept.mockImplementation(() => Promise.reject(problem));
     const out = await call(addSources, { params: { collectionId: 'col-1' }, body: { quote_id: 'qt_x' } });
     expect(out.error).toBe(problem);
@@ -282,7 +282,7 @@ describe('transcribe', () => {
   });
 
   it('deletes the empty collection (and its registry row) when accept throws, then rethrows', async () => {
-    const problem = problems.paymentRequired('wallet short', { quote_id: null });
+    const problem = problems.insufficientBalance({ requiredUsdMicros: null, balanceUsdMicros: 0 }, { quote_id: null });
     mockAccept.mockImplementation(() => Promise.reject(problem));
 
     const out = await call(transcribe, { body: { title: 'Doomed', url: 'https://youtu.be/aaaaaaaaaaa' } });
@@ -359,7 +359,7 @@ describe('collection tokens (T3)', () => {
   });
 
   it('a 402 from accept returns no token (the empty collection, and its token, are removed)', async () => {
-    mockAccept.mockImplementationOnce(() => Promise.reject(problems.paymentRequired('Insufficient tokens')));
+    mockAccept.mockImplementationOnce(() => Promise.reject(problems.insufficientBalance({ requiredUsdMicros: 100_000, balanceUsdMicros: 0 })));
     const out = await call(transcribe, { body: { url: 'https://youtu.be/aaaaaaaaaaa' } });
     expect(out.body).toBeUndefined();
     expect(channels.has('col-new')).toBe(false);

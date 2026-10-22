@@ -25,7 +25,7 @@ jest.mock('@/services/billing/stripeService', () => ({
 jest.mock('@/services/billing/tokenTrackingService', () => ({
   __esModule: true,
   tokenTrackingService: {
-    addTokens: jest.fn(),
+    creditBalance: jest.fn(),
   }
 }));
 
@@ -64,6 +64,7 @@ import { handleStripeWebhook } from '@/api/controllers/webhookController';
 import User from '@/db/models/User';
 import SubscriptionPlan from '@/db/models/SubscriptionPlan';
 import { stripeService } from '@/services/billing/stripeService';
+import { tokenTrackingService } from '@/services/billing/tokenTrackingService';
 
 type MockFn = jest.Mock<any>;
 
@@ -258,5 +259,62 @@ describe('webhookController - product_surface integration (Phase 16 Plan 02)', (
     expect(userUpdate).toHaveBeenCalled();
     const updateData = userUpdate.mock.calls[0][0] as Record<string, unknown>;
     expect('productSurface' in updateData).toBe(false);
+  });
+});
+
+describe('webhookController - Issue #34: subscription credits are ADDED in dollars', () => {
+  let req: any;
+  let res: any;
+  const mockCredit = tokenTrackingService.creditBalance as MockFn;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    req = { headers: { 'stripe-signature': 'sig_test' }, body: Buffer.from('raw') };
+    res = {
+      status: jest.fn().mockReturnThis(),
+      json: jest.fn().mockReturnThis(),
+      send: jest.fn().mockReturnThis(),
+    };
+    mockCredit.mockResolvedValue({ usdMicros: 0, alreadyCredited: false, balanceUsdMicros: 0, tokenTransactionId: 'tt' });
+  });
+
+  it('customer.subscription.created credits the plan allowance at 316 micros per token, keyed on the subscription, and never sets a token balance', async () => {
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
+    mockUserFindByPk.mockResolvedValue({ id: 'user-9', update: userUpdate });
+    mockPlanFindOne.mockResolvedValue({ id: 'plan-starter', productSurface: null, stripePriceId: 'price_starter', tokensIncluded: 50_000, name: 'Starter' });
+    mockConstructEvent.mockReturnValue({
+      type: 'customer.subscription.created',
+      data: {
+        object: {
+          id: 'sub_9',
+          cancel_at_period_end: false,
+          metadata: { userId: 'user-9' },
+          items: { data: [{ id: 'si', current_period_start: 1700000000, current_period_end: 1702678400, price: { id: 'price_starter' } }] },
+        },
+      },
+    });
+
+    await handleStripeWebhook(req, res);
+
+    expect(mockCredit).toHaveBeenCalledWith('user-9', 15_800_000, 'subscription_grant', 'Subscription started: Starter', expect.objectContaining({ idempotencyKey: 'subscription:sub_9' }));
+    const patch = userUpdate.mock.calls[0][0] as Record<string, unknown>;
+    expect(patch).not.toHaveProperty('tokenBalance');
+    expect(patch).not.toHaveProperty('trialTokensRemaining');
+    expect(patch.subscriptionStatus).toBe('active');
+  });
+
+  it('invoice.paid (renewal) adds the allowance once per invoice instead of resetting the balance', async () => {
+    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
+    mockUserFindOne.mockResolvedValue({ id: 'user-9', subscriptionPlanId: 'plan-starter', update: userUpdate });
+    mockPlanFindByPk.mockResolvedValue({ id: 'plan-starter', tokensIncluded: 50_000, name: 'Starter' });
+    mockConstructEvent.mockReturnValue({
+      type: 'invoice.paid',
+      data: { object: { id: 'in_9', subscription: 'sub_9', billing_reason: 'subscription_cycle' } },
+    });
+
+    await handleStripeWebhook(req, res);
+
+    expect(mockCredit).toHaveBeenCalledWith('user-9', 15_800_000, 'subscription_renewal', 'Monthly renewal: Starter', expect.objectContaining({ idempotencyKey: 'invoice:in_9' }));
+    expect(userUpdate).toHaveBeenCalledWith({ subscriptionStatus: 'active' }, expect.anything());
   });
 });

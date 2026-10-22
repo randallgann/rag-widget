@@ -29,12 +29,12 @@ jest.mock('../../../../src/services/widget/widgetService', () => ({
   },
 }));
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => {
-  class InsufficientTokensError extends Error {}
+  class InsufficientBalanceError extends Error {}
   return {
     __esModule: true,
-    InsufficientTokensError,
+    InsufficientBalanceError,
     tokenTrackingService: {
-      debitUsd: () => Promise.resolve({ tokens: 159, alreadyDebited: false }),
+      debitUsd: () => Promise.resolve({ usdMicros: 50_000, alreadyDebited: false }),
       broadcastBalanceUpdate: () => Promise.resolve(),
     },
   };
@@ -63,7 +63,7 @@ import type { ProgrammaticPrincipal } from '../../../../src/types/programmaticAp
 
 const principal: ProgrammaticPrincipal = {
   keyId: 'key-1', publicKeyId: 'pub', ownerUserId: 'user-1', scopes: ['query'], allChannels: true,
-  allowedChannelIds: [], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+  allowedChannelIds: [], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
 };
 const channel = { id: 'chan-1', userId: 'user-1' } as unknown as Channel;
 const UUID = '12345678-1234-1234-1234-123456789012';

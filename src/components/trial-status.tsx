@@ -1,20 +1,24 @@
 import React, { useState, useEffect } from 'react';
 import clsx from 'clsx';
-import { Badge } from './badge';
 import { Button } from './button';
+import { formatBalanceUsd } from './token-balance';
 
-interface TrialStatusData {
-  isTrialActive: boolean;
-  trialTokensRemaining: number;
-  trialExpiresAt: string | null;
-  daysRemaining: number;
-  reason: string;
+/**
+ * The balance notice (Issue #34), in place of the old token-trial banner: new accounts start
+ * with $5, so there is no trial. Shown only when the balance needs attention: low (under $1),
+ * empty, or carrying the payment_required debt flag. Data comes from GET /api/billing/trial-status.
+ */
+
+export type BalanceStatus = 'funded' | 'low' | 'empty' | 'payment_required';
+
+interface BalanceStatusData {
+  status: BalanceStatus;
+  balanceUsdMicros: number;
   subscriptionStatus: string;
-  tokenBalance: number;
 }
 
 interface TrialStatusProps {
-  data?: TrialStatusData | null;
+  data?: BalanceStatusData | null;
   className?: string;
   onUpgradeClick?: () => void;
   showUpgradeButton?: boolean;
@@ -22,23 +26,40 @@ interface TrialStatusProps {
   error?: string | null;
 }
 
+function noticeFor(data: BalanceStatusData) {
+  const balance = `$${formatBalanceUsd(data.balanceUsdMicros)}`;
+  switch (data.status) {
+    case 'payment_required':
+      return { color: 'red' as const, title: 'Top-up needed', message: `Your account needs a top-up before it can be charged. Your balance is ${balance}.`, critical: true };
+    case 'empty':
+      return { color: 'red' as const, title: 'Balance empty', message: 'Your balance is $0.00. Add funds to keep chatting and transcribing.', critical: true };
+    case 'low':
+      return { color: 'amber' as const, title: 'Low balance', message: `Your balance is ${balance}. Chat answers cost $0.02 each.`, critical: false };
+    default:
+      return null;
+  }
+}
+
+function alertClasses(color: 'red' | 'amber') {
+  return color === 'red'
+    ? 'bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-400'
+    : 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-400';
+}
+
 export function TrialStatus({
-  data: trialData = null,
+  data = null,
   className,
   onUpgradeClick,
   showUpgradeButton = true,
   loading = false,
   error = null
 }: TrialStatusProps) {
-  // Component now receives trial data as props - no internal fetching
-
   if (loading) {
     return (
       <div className={clsx('animate-pulse', className)}>
         <div className="p-4 border border-gray-200 dark:border-border rounded-lg">
           <div className="h-6 bg-gray-200 dark:bg-muted rounded w-32 mb-2"></div>
-          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-48 mb-2"></div>
-          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-40"></div>
+          <div className="h-4 bg-gray-200 dark:bg-muted rounded w-48"></div>
         </div>
       </div>
     );
@@ -52,162 +73,25 @@ export function TrialStatus({
     );
   }
 
-  if (!trialData) {
+  const notice = data ? noticeFor(data) : null;
+  if (!notice) {
     return null;
   }
-
-  // Don't show if user is not in trial status
-  if (trialData.subscriptionStatus !== 'trial' && trialData.subscriptionStatus !== 'trial_expired') {
-    return null;
-  }
-
-  const getTrialStatusConfig = () => {
-    if (!trialData.isTrialActive) {
-      if (trialData.reason === 'expired') {
-        return {
-          color: 'red' as const,
-          icon: (
-            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-            </svg>
-          ),
-          title: 'Trial Expired',
-          message: 'Your free trial has ended. Upgrade now to continue using the service.',
-          urgency: 'critical'
-        };
-      } else if (trialData.reason === 'tokens_exhausted') {
-        return {
-          color: 'amber' as const,
-          icon: (
-            <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-              <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-            </svg>
-          ),
-          title: 'Trial Tokens Exhausted',
-          message: 'You\'ve used all your trial tokens. Purchase more to continue.',
-          urgency: 'critical'
-        };
-      }
-    }
-
-    // Active trial warnings
-    if (trialData.daysRemaining <= 1) {
-      return {
-        color: 'red' as const,
-        icon: (
-          <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-          </svg>
-        ),
-        title: 'Trial Ending Soon',
-        message: `Your trial expires ${trialData.daysRemaining === 0 ? 'today' : 'tomorrow'}!`,
-        urgency: 'critical'
-      };
-    } else if (trialData.daysRemaining <= 3) {
-      return {
-        color: 'amber' as const,
-        icon: (
-          <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a.75.75 0 000 1.5v3a.75.75 0 001.5 0v-3A.75.75 0 009 9z" clipRule="evenodd" />
-          </svg>
-        ),
-        title: 'Trial Ending Soon',
-        message: `${trialData.daysRemaining} days remaining in your trial`,
-        urgency: 'warning'
-      };
-    } else if (trialData.trialTokensRemaining < 1000) {
-      return {
-        color: 'amber' as const,
-        icon: (
-          <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-            <path fillRule="evenodd" d="M18 10a8 8 0 11-16 0 8 8 0 0116 0zm-7-4a1 1 0 11-2 0 1 1 0 012 0zM9 9a.75.75 0 000 1.5v3a.75.75 0 001.5 0v-3A.75.75 0 009 9z" clipRule="evenodd" />
-          </svg>
-        ),
-        title: 'Low Trial Tokens',
-        message: `Only ${trialData.trialTokensRemaining.toLocaleString()} trial tokens remaining`,
-        urgency: 'warning'
-      };
-    }
-
-    // Active trial - good status
-    return {
-      color: 'blue' as const,
-      icon: (
-        <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zm3.857-9.809a.75.75 0 00-1.214-.882l-3.236 4.53L8.343 10.75a.75.75 0 00-1.186.918l1.643 2.121a.75.75 0 001.186.029l3.857-5.396z" clipRule="evenodd" />
-        </svg>
-      ),
-      title: 'Free Trial Active',
-      message: `${trialData.daysRemaining} days and ${trialData.trialTokensRemaining.toLocaleString()} tokens remaining`,
-      urgency: 'info'
-    };
-  };
-
-  const config = getTrialStatusConfig();
-
-  const getAlertClasses = () => {
-    const baseClasses = 'p-4 border rounded-lg';
-    const urgencyClasses = config.urgency === 'critical' ? 'animate-pulse' : '';
-    
-    switch (config.color) {
-      case 'red':
-        return clsx(baseClasses, 'bg-red-50 dark:bg-red-500/10 border-red-200 dark:border-red-500/30 text-red-700 dark:text-red-400', urgencyClasses);
-      case 'amber':
-        return clsx(baseClasses, 'bg-amber-50 dark:bg-amber-500/10 border-amber-200 dark:border-amber-500/30 text-amber-700 dark:text-amber-400', urgencyClasses);
-      case 'blue':
-        return clsx(baseClasses, 'bg-blue-50 dark:bg-blue-500/10 border-blue-200 dark:border-blue-500/30 text-blue-700 dark:text-blue-400', urgencyClasses);
-      default:
-        return clsx(baseClasses, 'bg-gray-50 dark:bg-secondary border-gray-200 dark:border-border text-gray-700 dark:text-secondary-foreground', urgencyClasses);
-    }
-  };
 
   return (
-    <div className={clsx(getAlertClasses(), className)}>
-      <div className="flex items-start">
-        <div className="flex-shrink-0">
-          {config.icon}
+    <div className={clsx('p-4 border rounded-lg', alertClasses(notice.color), className)} data-testid="balance-notice">
+      <div className="flex items-center justify-between">
+        <div>
+          <h3 className="text-sm font-medium">{notice.title}</h3>
+          <p className="mt-1 text-sm">{notice.message}</p>
         </div>
-        
-        <div className="ml-3 flex-1">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="text-sm font-medium">
-                {config.title}
-              </h3>
-              <p className="mt-1 text-sm">
-                {config.message}
-              </p>
-              
-              {trialData.isTrialActive && (
-                <div className="mt-2 flex items-center space-x-4 text-xs">
-                  <Badge color="blue" className="text-xs">
-                    {trialData.trialTokensRemaining.toLocaleString()} trial tokens
-                  </Badge>
-                  {trialData.tokenBalance > 0 && (
-                    <Badge color="green" className="text-xs">
-                      {trialData.tokenBalance.toLocaleString()} paid tokens
-                    </Badge>
-                  )}
-                </div>
-              )}
-            </div>
-            
-            {showUpgradeButton && onUpgradeClick && (
-              <div className="ml-4">
-                <Button
-                  color={config.urgency === 'critical' ? 'red' : 'indigo'}
-                  onClick={onUpgradeClick}
-                  className={clsx(
-                    'text-sm',
-                    config.urgency === 'critical' && 'animate-bounce'
-                  )}
-                >
-                  {config.urgency === 'critical' ? 'Upgrade Now' : 'Upgrade'}
-                </Button>
-              </div>
-            )}
+        {showUpgradeButton && onUpgradeClick && (
+          <div className="ml-4">
+            <Button color={notice.critical ? 'red' : 'amber'} onClick={onUpgradeClick} className="text-sm">
+              Add funds
+            </Button>
           </div>
-        </div>
+        )}
       </div>
     </div>
   );
@@ -218,72 +102,45 @@ export function TrialNotification({
   className,
   onUpgradeClick
 }: Pick<TrialStatusProps, 'className' | 'onUpgradeClick'>) {
-  const [trialData, setTrialData] = useState<TrialStatusData | null>(null);
+  const [data, setData] = useState<BalanceStatusData | null>(null);
   const [dismissed, setDismissed] = useState(false);
 
   useEffect(() => {
-    const fetchTrialStatus = async () => {
+    const fetchStatus = async () => {
       try {
         const response = await fetch('/api/billing/trial-status', {
           credentials: 'include'
         });
-
         if (response.ok) {
-          const data = await response.json();
-          setTrialData(data.data);
+          const json = await response.json();
+          setData(json.data);
         }
       } catch (err) {
-        console.error('Error fetching trial status:', err);
+        console.error('Error fetching balance status:', err);
       }
     };
 
-    fetchTrialStatus();
+    fetchStatus();
   }, []);
 
-  if (dismissed || !trialData || trialData.subscriptionStatus !== 'trial') {
-    return null;
-  }
-
-  const showWarning = !trialData.isTrialActive || 
-                     trialData.daysRemaining <= 3 || 
-                     trialData.trialTokensRemaining < 1000;
-
-  if (!showWarning) {
+  const notice = data ? noticeFor(data) : null;
+  if (dismissed || !notice) {
     return null;
   }
 
   return (
-    <div className={clsx(
-      'flex items-center justify-between p-3 text-sm',
-      'bg-amber-50 dark:bg-amber-500/10 border border-amber-200 dark:border-amber-500/30 text-amber-800 dark:text-amber-400 rounded-lg',
-      'dark:bg-amber-900/20 dark:border-amber-800 dark:text-amber-200',
-      className
-    )}>
-      <div className="flex items-center space-x-2">
-        <svg className="w-4 h-4 text-amber-500" fill="currentColor" viewBox="0 0 20 20">
-          <path fillRule="evenodd" d="M8.257 3.099c.765-1.36 2.722-1.36 3.486 0l5.58 9.92c.75 1.334-.213 2.98-1.742 2.98H4.42c-1.53 0-2.493-1.646-1.743-2.98l5.58-9.92zM11 13a1 1 0 11-2 0 1 1 0 012 0zm-1-8a1 1 0 00-1 1v3a1 1 0 002 0V6a1 1 0 00-1-1z" clipRule="evenodd" />
-        </svg>
-        <span>
-          {!trialData.isTrialActive 
-            ? 'Trial expired - Upgrade to continue'
-            : `Trial ends in ${trialData.daysRemaining} days`
-          }
-        </span>
-      </div>
-      
+    <div className={clsx('flex items-center justify-between p-3 text-sm border rounded-lg', alertClasses(notice.color), className)}>
+      <span>{notice.message}</span>
       <div className="flex items-center space-x-2">
         {onUpgradeClick && (
-          <Button
-            color="amber"
-            onClick={onUpgradeClick}
-            className="text-xs px-2 py-1"
-          >
-            Upgrade
+          <Button color="amber" onClick={onUpgradeClick} className="text-xs px-2 py-1">
+            Add funds
           </Button>
         )}
         <button
           onClick={() => setDismissed(true)}
-          className="text-amber-500 hover:text-amber-700 dark:text-amber-400 dark:hover:text-amber-200"
+          className="opacity-70 hover:opacity-100"
+          aria-label="Dismiss"
         >
           <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
             <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />

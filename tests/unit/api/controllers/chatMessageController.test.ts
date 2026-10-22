@@ -8,6 +8,7 @@ jest.mock('../../../../src/db/models/ChatMessage', () => ({
   __esModule: true,
   default: {
     findOne: jest.fn(),
+    update: jest.fn(),
   },
 }));
 
@@ -19,15 +20,14 @@ jest.mock('../../../../src/db/models/ChatSession', () => ({
 jest.mock('../../../../src/services/billing/tokenTrackingService', () => ({
   __esModule: true,
   tokenTrackingService: {
-    reconcileTokenUsage: jest.fn(),
+    chargeFee: jest.fn(),
   },
 }));
 
 jest.mock('../../../../src/services/chat/tokenVerificationService', () => ({
   __esModule: true,
   tokenVerificationService: {
-    verifyTokenUsage: jest.fn(),
-    getAuthoritativeTokenUsage: jest.fn(),
+    confirmAssistantMessage: jest.fn(),
   },
 }));
 
@@ -82,25 +82,19 @@ describe('chatMessageController', () => {
 
     next = jest.fn();
 
-    // Default mock implementations
+    // Default mock implementations: chat-copilot confirms an assistant answer; the fee is charged.
+    delete process.env.PRICE_QUERY_USD;
     (ChatMessage.findOne as MockFn).mockResolvedValue(mockChatMessage);
-    (tokenVerificationService.verifyTokenUsage as MockFn).mockResolvedValue({
-      verified: true,
-      clientTokenUsage: { totalTokens: 100 },
-      useFallback: false,
+    (ChatMessage.update as MockFn).mockResolvedValue([1]);
+    (tokenVerificationService.confirmAssistantMessage as MockFn).mockResolvedValue({
+      confirmed: true,
+      serverTokenUsage: { totalTokens: 100 },
     });
-    (tokenVerificationService.getAuthoritativeTokenUsage as MockFn).mockReturnValue({
-      totalTokens: 100,
-    });
-    (tokenTrackingService.reconcileTokenUsage as MockFn).mockResolvedValue({
-      originalEstimate: 100,
-      actualUsage: 100,
-      difference: 0,
-      percentDifference: 0,
-      adjustmentApplied: false,
-      adjustmentAmount: 0,
-      adjustmentDirection: 'none',
-      newBalance: { tokenBalance: 1000, trialTokensRemaining: 500 },
+    (tokenTrackingService.chargeFee as MockFn).mockResolvedValue({
+      outcome: 'charged',
+      usdMicros: 20_000,
+      balanceUsdMicros: 4_980_000,
+      tokenTransactionId: 'tt-fee',
     });
   });
 
@@ -216,63 +210,85 @@ describe('chatMessageController', () => {
       });
     });
 
-    describe('successful token usage reporting', () => {
-      it('should process valid token usage and return success', async () => {
-        req.body = {
-          messageId: 'external-message-id',
-          chatSessionId: 'external-chat-id',
-          tokenUsage: { totalTokens: 100 },
-        };
+    describe('the chat fee (Issue #34 R5)', () => {
+      const body = { messageId: 'external-message-id', chatSessionId: 'external-chat-id', tokenUsage: { totalTokens: 100, model: 'gpt-4o-mini' } };
+
+      it('a verified assistant answer is charged the flat fee once, keyed on the chat-copilot message id', async () => {
+        req.body = body;
 
         await reportTokenUsage(req as Request, res as Response, next);
 
+        expect(tokenVerificationService.confirmAssistantMessage).toHaveBeenCalledWith('external-chat-id', 'external-message-id', 'user-uuid-123');
+        expect(tokenTrackingService.chargeFee).toHaveBeenCalledTimes(1);
+        expect(tokenTrackingService.chargeFee).toHaveBeenCalledWith('user-uuid-123', expect.objectContaining({
+          feeType: 'chat_fee',
+          usdMicros: 20_000,
+          idempotencyKey: 'external-message-id',
+          chatSessionId: 'internal-session-id',
+          modelId: 'gpt-4o-mini',
+          actualTokensUsed: 100,
+        }));
         expect(res.json).toHaveBeenCalledWith({
           status: 'success',
-          data: expect.objectContaining({
-            originalEstimate: 100,
-            actualUsage: 100,
-            adjustmentApplied: false,
-          }),
+          data: { charged: true, outcome: 'charged', fee_usd: '0.02', balance_usd: '4.98', balanceUsdMicros: 4_980_000 },
         });
         expect(next).not.toHaveBeenCalled();
       });
 
-      it('should use server-side verification', async () => {
-        req.body = {
-          messageId: 'external-message-id',
-          chatSessionId: 'external-chat-id',
-          tokenUsage: { totalTokens: 100 },
-        };
+      it('a repeat report of the same answer charges nothing (the service finds the earlier fee)', async () => {
+        (tokenTrackingService.chargeFee as MockFn).mockResolvedValue({ outcome: 'already_charged', usdMicros: 0, balanceUsdMicros: 4_980_000, tokenTransactionId: 'tt-fee' });
+        req.body = body;
 
         await reportTokenUsage(req as Request, res as Response, next);
 
-        expect(tokenVerificationService.verifyTokenUsage).toHaveBeenCalledWith(
-          'external-chat-id', // External chat ID from session
-          'external-message-id',
-          { totalTokens: 100 },
-          'user-uuid-123'
-        );
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ charged: false, outcome: 'already_charged', fee_usd: '0.00' }) }));
       });
 
-      it('should use authoritative token usage from verification service', async () => {
-        const serverTokenUsage = { totalTokens: 150 };
-        (tokenVerificationService.getAuthoritativeTokenUsage as MockFn).mockReturnValue(serverTokenUsage);
-
-        req.body = {
-          messageId: 'external-message-id',
-          chatSessionId: 'external-chat-id',
-          tokenUsage: { totalTokens: 100 }, // Client says 100
-        };
+      it('a user (non-assistant) message is not charged', async () => {
+        (tokenVerificationService.confirmAssistantMessage as MockFn).mockResolvedValue({ confirmed: false, reason: 'message author role is 0, not the bot' });
+        req.body = body;
 
         await reportTokenUsage(req as Request, res as Response, next);
 
-        // Should call reconcile with server's authoritative value
-        expect(tokenTrackingService.reconcileTokenUsage).toHaveBeenCalledWith(
-          'user-uuid-123',
-          'internal-message-id',
-          'internal-session-id',
-          serverTokenUsage
-        );
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
+        expect(res.json).toHaveBeenCalledWith({ status: 'success', data: { charged: false, outcome: 'not_confirmed', fee_usd: '0.00' } });
+      });
+
+      it('the chat-copilot fetch failing charges nothing', async () => {
+        (tokenVerificationService.confirmAssistantMessage as MockFn).mockResolvedValue({ confirmed: false, reason: 'message not found in chat-copilot, or chat-copilot unavailable' });
+        req.body = body;
+
+        await reportTokenUsage(req as Request, res as Response, next);
+
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
+        expect(next).not.toHaveBeenCalled();
+      });
+
+      it('a short balance at charge time debits nothing (the answer was already delivered)', async () => {
+        (tokenTrackingService.chargeFee as MockFn).mockResolvedValue({ outcome: 'short_balance', usdMicros: 0, balanceUsdMicros: 10_000, tokenTransactionId: null });
+        req.body = body;
+
+        await reportTokenUsage(req as Request, res as Response, next);
+
+        expect(res.json).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({ charged: false, outcome: 'short_balance', balance_usd: '0.01' }) }));
+      });
+
+      it("records the SERVER's token usage, not a manipulated client value", async () => {
+        (tokenVerificationService.confirmAssistantMessage as MockFn).mockResolvedValue({ confirmed: true, serverTokenUsage: { totalTokens: 1000 } });
+        req.body = { ...body, tokenUsage: { totalTokens: 1 } };
+
+        await reportTokenUsage(req as Request, res as Response, next);
+
+        expect(ChatMessage.update).toHaveBeenCalledWith({ tokenUsage: { totalTokens: 1000 } }, { where: { id: 'internal-message-id' } });
+        expect(tokenTrackingService.chargeFee).toHaveBeenCalledWith('user-uuid-123', expect.objectContaining({ usdMicros: 20_000, actualTokensUsed: 1000 }));
+      });
+
+      it('follows PRICE_QUERY_USD', async () => {
+        process.env.PRICE_QUERY_USD = '0.05';
+        req.body = body;
+        await reportTokenUsage(req as Request, res as Response, next);
+        expect(tokenTrackingService.chargeFee).toHaveBeenCalledWith('user-uuid-123', expect.objectContaining({ usdMicros: 50_000 }));
+        delete process.env.PRICE_QUERY_USD;
       });
     });
 
@@ -297,6 +313,9 @@ describe('chatMessageController', () => {
             statusCode: 404,
           })
         );
+        // A message of another user is not found (the lookup is scoped to this user): no charge
+        expect(tokenVerificationService.confirmAssistantMessage).not.toHaveBeenCalled();
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
       });
 
       it('should reject if session ID does not match', async () => {
@@ -324,6 +343,7 @@ describe('chatMessageController', () => {
             statusCode: 400,
           })
         );
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
       });
     });
 
@@ -342,7 +362,7 @@ describe('chatMessageController', () => {
             statusCode: 400,
           })
         );
-        expect(tokenTrackingService.reconcileTokenUsage).not.toHaveBeenCalled();
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
       });
 
       it('should reject attacker trying to submit extremely large tokens (DoS)', async () => {
@@ -359,38 +379,7 @@ describe('chatMessageController', () => {
             statusCode: 400,
           })
         );
-        expect(tokenTrackingService.reconcileTokenUsage).not.toHaveBeenCalled();
-      });
-
-      it('should use server token usage when client submits manipulated low value', async () => {
-        // Attacker submits 1 token but server says 1000
-        const serverTokenUsage = { totalTokens: 1000 };
-        (tokenVerificationService.verifyTokenUsage as MockFn).mockResolvedValue({
-          verified: false,
-          clientTokenUsage: { totalTokens: 1 },
-          serverTokenUsage,
-          discrepancy: 999,
-          discrepancyPercent: 0.999,
-          useFallback: false,
-          error: 'Token usage discrepancy of 99.9% exceeds threshold',
-        });
-        (tokenVerificationService.getAuthoritativeTokenUsage as MockFn).mockReturnValue(serverTokenUsage);
-
-        req.body = {
-          messageId: 'external-message-id',
-          chatSessionId: 'external-chat-id',
-          tokenUsage: { totalTokens: 1 }, // Attacker submits very low value
-        };
-
-        await reportTokenUsage(req as Request, res as Response, next);
-
-        // Should use server's authoritative value (1000), not client's (1)
-        expect(tokenTrackingService.reconcileTokenUsage).toHaveBeenCalledWith(
-          expect.anything(),
-          expect.anything(),
-          expect.anything(),
-          serverTokenUsage
-        );
+        expect(tokenTrackingService.chargeFee).not.toHaveBeenCalled();
       });
     });
   });

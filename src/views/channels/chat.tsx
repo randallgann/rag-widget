@@ -108,9 +108,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
   // Token state
   const [tokenError, setTokenError] = useState<string | null>(null);
 
-  // Token balance state - separate from user to enable real-time updates
-  const [tokenBalance, setTokenBalance] = useState<number>(initialUser?.tokenBalance ?? 0);
-  const [trialTokensRemaining, setTrialTokensRemaining] = useState<number>(initialUser?.trialTokensRemaining ?? 0);
+  // Wallet balance in USD micros (Issue #34) - separate from user to enable real-time updates
+  const [tokenBalance, setTokenBalance] = useState<number>(initialUser?.balanceUsdMicros ?? 0);
   const [subscriptionStatus, setSubscriptionStatus] = useState<string>(initialUser?.subscriptionStatus ?? 'none');
 
   // Ref to avoid stale closure in cleanup
@@ -123,13 +122,9 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
 
   // Token tracking hook - extracts all token-related logic
   const {
-    estimatedTokens,
-    setEstimatedTokens,
-    lastEstimatedTokensRef,
     capturedTokenUsageRef,
     reportTokenUsage,
-    extractTokenUsage,
-    estimateTokenConsumption
+    extractTokenUsage
   } = useTokenTracking({ authenticatedFetch, logger });
 
   // Telemetry tracking for response time measurement
@@ -253,8 +248,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       if (response.ok) {
         const data = await response.json();
         if (data.data) {
-          setTokenBalance(data.data.tokenBalance ?? 0);
-          setTrialTokensRemaining(data.data.trialTokensRemaining ?? 0);
+          setTokenBalance(data.data.balanceUsdMicros ?? 0);
           setSubscriptionStatus(data.data.subscriptionStatus ?? 'none');
           logger.debug('Token balance refreshed:', data.data);
         }
@@ -872,7 +866,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                 // Get the persistent session ID for reporting
                 const persistentSessionId = currentSessionRef.current?.persistentSessionId || message.chatId;
                 logger.debug('Reporting to persistentSessionId:', persistentSessionId);
-                await reportTokenUsage(message.id, persistentSessionId, tokenUsage);
+                const balanceAfter = await reportTokenUsage(message.id, persistentSessionId, tokenUsage);
+                if (balanceAfter !== null) setTokenBalance(balanceAfter);
 
                 // Clean up the captured tokenUsage
                 delete capturedTokenUsageRef.current[messageId];
@@ -943,8 +938,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     };
   }, [chatSession, subscribe, scrollToBottom]); // Re-subscribe when chat session changes
 
-  // Note: reportTokenUsage, extractTokenUsage, and estimateTokenConsumption
-  // are provided by useTokenTracking hook
+  // Note: reportTokenUsage and extractTokenUsage are provided by useTokenTracking hook
 
   // Wrapper for reportTokenUsageImmediately that handles session lookup
   const handleReportTokenUsageImmediately = async (
@@ -966,7 +960,8 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         const persistentSessionId = currentSessionRef.current?.persistentSessionId || chatId;
         logger.debug('Reporting to persistentSessionId:', persistentSessionId);
 
-        await reportTokenUsage(messageId, persistentSessionId, tokenUsage);
+        const balanceAfter = await reportTokenUsage(messageId, persistentSessionId, tokenUsage);
+        if (balanceAfter !== null) setTokenBalance(balanceAfter);
         logger.debug('Token usage reported successfully');
 
         // Mark as already reported so the timeout doesn't report again
@@ -979,15 +974,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     }
     logger.debug('=== END IMMEDIATE TOKEN USAGE REPORTING ===');
   };
-
-  // Update token estimate when input changes
-  useEffect(() => {
-    if (inputValue.trim()) {
-      setEstimatedTokens(estimateTokenConsumption(inputValue));
-    } else {
-      setEstimatedTokens(0);
-    }
-  }, [inputValue, estimateTokenConsumption, setEstimatedTokens]);
 
   // Function to send a message using the HTTP API
   const handleSendMessage = async () => {
@@ -1027,13 +1013,13 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
     try {
       // Save the message content before any processing
       const messageContent = inputValue;
-      const estimatedTokensForMessage = estimateTokenConsumption(messageContent);
-      
-      // Clear any previous token errors
+
+      // Clear any previous balance errors
       setTokenError(null);
-      
-      // Process message through billing system first
-      logger.debug('Processing token consumption for message');
+
+      // Pre-flight (Issue #34 R5): checks the balance covers an answer; debits nothing. The fee is
+      // charged per answer when it is reported (POST /api/chat/usage).
+      logger.debug('Checking the balance before sending');
       const billingResponse = await authenticatedFetch('/api/billing/process-chat-message', {
         method: 'POST',
         headers: {
@@ -1041,8 +1027,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         },
         body: JSON.stringify({ 
           message: messageContent,
-          chatSessionId: chatSession.persistentSessionId || chatSession.id,
-          estimatedTokens: estimatedTokensForMessage
+          chatSessionId: chatSession.persistentSessionId || chatSession.id
         }),
       });
       
@@ -1050,25 +1035,21 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
         const billingError = await billingResponse.json();
         
         if (billingResponse.status === 402) {
-          // Insufficient tokens - show error and redirect to billing
-          setTokenError(billingError.message || 'Insufficient tokens to send message. Please subscribe to continue.');
+          // Insufficient balance - show the D1 copy and a link to add funds
+          setTokenError(billingError.message || 'Insufficient balance. Add funds to continue.');
           return;
         } else {
-          throw new Error(billingError.message || 'Failed to process token consumption');
+          throw new Error(billingError.message || 'Failed to check the balance');
         }
       }
       
       const billingData = await billingResponse.json();
-      logger.debug('Token consumption processed successfully:', billingData);
+      logger.debug('Balance pre-flight passed:', billingData);
 
-      // Update token balance from billing response for real-time display
+      // Update the balance for real-time display
       if (billingData.data) {
-        setTokenBalance(billingData.data.remainingBalance ?? tokenBalance);
-        setTrialTokensRemaining(billingData.data.remainingTrialTokens ?? trialTokensRemaining);
+        setTokenBalance(billingData.data.balanceUsdMicros ?? tokenBalance);
       }
-
-      // Store the estimated tokens for reconciliation when actual usage arrives via SignalR
-      lastEstimatedTokensRef.current = estimatedTokensForMessage;
 
       // Create message object with a temporary ID
       const messageId = Math.random().toString(36).substring(2, 9);
@@ -1082,7 +1063,6 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       // Add to UI immediately (optimistic update)
       setMessages(prev => [...prev, userMessage]);
       setInputValue(''); // Clear input right away
-      setEstimatedTokens(0); // Reset estimate
       
       // Show typing indicator while waiting for response
       setIsTyping(true);
@@ -1143,7 +1123,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
       } else if (errorMessage.includes('401')) {
         setError('Authentication error sending message. Please refresh the page and try again.');
         setTimeout(() => setError(null), 5000);
-      } else if (errorMessage.includes('Insufficient tokens')) {
+      } else if (errorMessage.includes('Insufficient balance')) {
         setTokenError(errorMessage);
         setTimeout(() => setTokenError(null), 10000);
       } else if (errorMessage.includes('500')) {
@@ -1223,8 +1203,7 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
           </div>
         </div>
         <TokenBalance
-          balance={tokenBalance}
-          trialTokens={trialTokensRemaining}
+          balanceUsdMicros={tokenBalance}
           subscriptionStatus={subscriptionStatus}
           showAddButton={false}
         />
@@ -1389,15 +1368,15 @@ const ChannelChat: React.FC<ChannelChatProps> = ({ authenticatedFetch, user: ini
                 href="/settings/billing"
                 className="text-red-600 hover:text-red-800 underline text-sm"
               >
-                Subscribe to continue
+                Add funds
               </a>
             </div>
           )}
           
-          {/* Token estimate display */}
-          {estimatedTokens > 0 && (
+          {/* The flat price of an answer (Issue #34 D5) */}
+          {inputValue.trim() && (
             <div className="mb-2 text-xs text-center text-gray-500 dark:text-gray-400">
-              Estimated tokens: ~{estimatedTokens.toLocaleString()}
+              Each answer costs $0.02
             </div>
           )}
           

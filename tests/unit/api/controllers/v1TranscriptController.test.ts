@@ -175,7 +175,7 @@ it('formatTimestamp', () => {
 describe('by collection token (T3)', () => {
   const tokenPrincipal = {
     authMode: 'x402', keyId: 'ct', publicKeyId: 'ct', ownerUserId: 'u-1', scopes: ['read'],
-    allChannels: false, allowedChannelIds: ['coll-1'], rateLimitPerMinute: 60, tokenBudgetPeriod: null,
+    allChannels: false, allowedChannelIds: ['coll-1'], rateLimitPerMinute: 60, budgetUsdMicrosPeriod: null,
   };
   async function callAs(principal: unknown, query: Record<string, unknown>): Promise<Result> {
     const result: Result = { status: 200, headers: {} };

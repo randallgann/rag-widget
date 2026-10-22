@@ -405,7 +405,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
       
       const data = await response.json();
       logger.debug('Token balance data received');
-      return data.data.tokenBalance || 0;
+      return data.data.balanceUsdMicros || 0;
     } catch (error) {
       logger.error('Error fetching token balance:', error);
       // Return 0 on error - non-critical for dashboard
@@ -525,8 +525,7 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
         <Heading level={1}>Dashboard</Heading>
         <div className="flex items-center gap-4">
           <TokenBalance
-            balance={tokenBalance}
-            trialTokens={trialStatus?.trialTokensRemaining || 0}
+            balanceUsdMicros={tokenBalance}
             subscriptionStatus={trialStatus?.subscriptionStatus || 'active'}
             showAddButton={true}
             onAddTokensClick={() => window.location.href = '/settings/billing'}

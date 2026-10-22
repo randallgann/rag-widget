@@ -3,6 +3,7 @@ import { UserProfileResponse, LoginHistoryEntry } from '../../types/api';
 import { createLogger } from '../../utils/logger';
 import DeveloperApiKeys from './components/DeveloperApiKeys';
 import { Avatar } from '../../components/avatar';
+import { formatBalanceUsd } from '../../components/token-balance';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
@@ -29,17 +30,6 @@ interface MyAccountPageProps {
   user?: UserProfileResponse['user'] | null;
 }
 
-interface SubscriptionPlan {
-  id: string;
-  name: string;
-  description: string;
-  priceMonthly: number;
-  tokensIncluded: number;
-  widgetsIncluded: number;
-  features: string[];
-  stripePriceId: string;
-}
-
 interface SubscriptionObject {
   id: string;
   status: string;
@@ -61,10 +51,9 @@ interface SubscriptionDetails {
 interface BillingData {
   hasSubscription: boolean;
   subscriptionStatus: string;
-  tokenBalance: number;
-  trialTokensRemaining: number;
+  /** The prepaid wallet in USD micros (Issue #34). */
+  balanceUsdMicros: number;
   planName: string | null;
-  tokensIncluded: number | null;
 }
 
 // Helper function to format dates
@@ -169,45 +158,30 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
     setBillingLoading(true);
     setBillingError(null);
     try {
-      const [balanceResult, subResult, plansResult] = await Promise.all([
+      const [balanceResult, subResult] = await Promise.all([
         authenticatedFetch('/api/billing/balance').then(r => {
-          if (!r.ok) throw new Error('Failed to fetch token balance');
+          if (!r.ok) throw new Error('Failed to fetch balance');
           return r.json();
         }),
         authenticatedFetch('/api/billing/subscription').then(r => {
           if (!r.ok) throw new Error('Failed to fetch subscription details');
-          return r.json();
-        }),
-        authenticatedFetch('/api/billing/plans').then(r => {
-          if (!r.ok) return { data: { plans: [] } };
           return r.json();
         })
       ]);
 
       const balanceData = balanceResult.data;
       const subDetails: SubscriptionDetails = subResult.data;
-      const plans: SubscriptionPlan[] = plansResult.data?.plans || [];
 
-      // Determine plan allowance for subscribed users
-      let tokensIncluded: number | null = null;
-      let planName: string | null = null;
-      if (subDetails?.hasSubscription && subDetails.subscription) {
-        planName = subDetails.subscription.planName;
-        const activePlan = plans.find(
-          (p: SubscriptionPlan) => p.priceMonthly === subDetails.subscription!.priceMonthly
-        );
-        if (activePlan) {
-          tokensIncluded = activePlan.tokensIncluded;
-        }
-      }
+      // The plan name for subscribed users (its allowance is credited to the dollar balance)
+      const planName: string | null = subDetails?.hasSubscription && subDetails.subscription
+        ? subDetails.subscription.planName
+        : null;
 
       setBillingData({
         hasSubscription: subDetails?.hasSubscription || false,
         subscriptionStatus: subDetails?.subscription?.status || balanceData?.subscriptionStatus || 'none',
-        tokenBalance: balanceData?.tokenBalance || 0,
-        trialTokensRemaining: balanceData?.trialTokensRemaining || 0,
-        planName,
-        tokensIncluded
+        balanceUsdMicros: balanceData?.balanceUsdMicros || 0,
+        planName
       });
     } catch (err: any) {
       logger.error('Error loading billing data', err);
@@ -432,11 +406,9 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
               <div className="flex items-center space-x-3">
                 <SparklesIconSolid className="size-5 text-zinc-500" />
                 <div>
-                  <Text className="font-medium">Token Balance</Text>
+                  <Text className="font-medium">Balance</Text>
                   <Text className="text-sm font-mono font-semibold text-green-600 dark:text-green-400">
-                    {billingData.tokensIncluded
-                      ? `${billingData.tokenBalance.toLocaleString()} / ${billingData.tokensIncluded.toLocaleString()}`
-                      : `${billingData.tokenBalance.toLocaleString()} tokens`}
+                    ${formatBalanceUsd(billingData.balanceUsdMicros)}
                   </Text>
                 </div>
               </div>
@@ -452,16 +424,16 @@ const MyAccountPage: React.FC<MyAccountPageProps> = ({ authenticatedFetch, user:
               <div className="flex items-center space-x-3">
                 <GiftIcon className="size-5 text-zinc-500" />
                 <div>
-                  <Text className="font-medium">Trial Tokens</Text>
+                  <Text className="font-medium">Balance</Text>
                   <Text color="subtle" className="text-sm font-mono">
-                    {(billingData?.trialTokensRemaining ?? 0).toLocaleString()} Trial Tokens remaining
+                    ${formatBalanceUsd(billingData?.balanceUsdMicros ?? 0)}
                   </Text>
                 </div>
               </div>
 
               <div className="pt-4 border-t border-zinc-200 dark:border-zinc-700">
                 <Button color="indigo" onClick={() => { window.location.href = '/settings/billing'; }}>
-                  Subscribe
+                  Add funds
                 </Button>
               </div>
             </div>

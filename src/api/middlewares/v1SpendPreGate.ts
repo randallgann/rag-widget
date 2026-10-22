@@ -1,5 +1,5 @@
 import { Request, Response, NextFunction } from 'express';
-import { checkQueryBudget } from '../../services/programmaticApiKey/costGovernance';
+import { budgetDenialProblem, checkQueryBudget, preGatePriceUsdMicros } from '../../services/programmaticApiKey/costGovernance';
 import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../services/v1/publicAllowance';
 import { problems } from './problemDetails';
 
@@ -35,9 +35,9 @@ export const v1SpendPreGate = async (req: Request, _res: Response, next: NextFun
       return next();
     }
 
-    const budget = await checkQueryBudget(principal);
+    const budget = await checkQueryBudget(principal, preGatePriceUsdMicros(req.method, req.path));
     if (!budget.allowed) {
-      throw problems.paymentRequired(budget.detail || 'Spend cap exceeded.');
+      throw budgetDenialProblem(budget);
     }
 
     next();

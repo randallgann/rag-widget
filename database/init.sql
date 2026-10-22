@@ -1423,3 +1423,118 @@ CREATE INDEX IF NOT EXISTS idx_collection_query_events_ip_hash ON collection_que
 
 COMMENT ON TABLE collection_query_events IS
     'One row per public-collection query outcome (TC1): caller (key | payer | anon), free or paid, the fee. Private collections write nothing. ip_hash = sha256 hex of the client IP (pseudonymous).';
+
+-- ============================================================================
+-- One prepaid wallet in USD micros (migration 020, Issue #34 P1)
+-- ============================================================================
+--
+-- These are the SAME idempotent statements as database/migrations/020_wallet_usd_micros.sql
+-- (schema and backfill) - keep them in sync. On a fresh database the backfill converts the
+-- seeded demo account like any existing user (it is excluded from the $5 top-up).
+
+-- ---------------------------------------------------------------------------
+-- Schema
+-- ---------------------------------------------------------------------------
+
+ALTER TABLE users ADD COLUMN IF NOT EXISTS balance_usd_micros BIGINT NOT NULL DEFAULT 0
+    CONSTRAINT users_balance_usd_micros_check CHECK (balance_usd_micros >= 0);
+
+COMMENT ON COLUMN users.balance_usd_micros IS
+    'The prepaid wallet in USD micros (1 USD = 1,000,000), Issue #34. token_balance and trial_tokens_remaining are no longer read.';
+
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS amount_usd_micros BIGINT;
+ALTER TABLE token_transactions ALTER COLUMN tokens DROP NOT NULL;
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS widget_id UUID
+    REFERENCES widgets(id) ON DELETE SET NULL;
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS stripe_checkout_session_id VARCHAR(255);
+ALTER TABLE token_transactions ADD COLUMN IF NOT EXISTS idempotency_key VARCHAR(255);
+
+ALTER TABLE token_transactions DROP CONSTRAINT IF EXISTS token_transactions_transaction_type_check;
+ALTER TABLE token_transactions ADD CONSTRAINT token_transactions_transaction_type_check
+    CHECK (transaction_type IN ('purchase', 'consumption', 'refund', 'trial_grant', 'adjustment',
+                                'adjustment_shortfall', 'subscription_grant', 'subscription_renewal',
+                                'ingest', 'x402_credit',
+                                'signup_credit', 'topup', 'chat_fee', 'widget_fee', 'balance_conversion'));
+
+CREATE UNIQUE INDEX IF NOT EXISTS uq_token_transactions_stripe_checkout_session
+    ON token_transactions(stripe_checkout_session_id)
+    WHERE stripe_checkout_session_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_token_transactions_idempotency_key
+    ON token_transactions(transaction_type, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_token_transactions_widget
+    ON token_transactions(widget_id, created_at)
+    WHERE widget_id IS NOT NULL;
+
+COMMENT ON COLUMN token_transactions.amount_usd_micros IS
+    'Signed amount in USD micros: credits positive, debits negative (Issue #34). Rows before 020 are backfilled as tokens * 316.';
+COMMENT ON COLUMN token_transactions.idempotency_key IS
+    'One row per (transaction_type, key), e.g. a chat_fee per chat-copilot message id (Issue #34 R5). NULL when the row needs none.';
+
+ALTER TABLE programmatic_api_keys ADD COLUMN IF NOT EXISTS budget_usd_micros_period BIGINT
+    CONSTRAINT programmatic_api_keys_budget_usd_micros_period_check
+        CHECK (budget_usd_micros_period IS NULL OR budget_usd_micros_period > 0);
+
+COMMENT ON COLUMN programmatic_api_keys.budget_usd_micros_period IS
+    'Per-key spend cap for the billing period in USD micros; NULL = no key-level cap (Issue #34). Replaces token_budget_period.';
+
+ALTER TABLE widgets ADD COLUMN IF NOT EXISTS daily_cap_usd_micros BIGINT
+    CONSTRAINT widgets_daily_cap_usd_micros_check
+        CHECK (daily_cap_usd_micros IS NULL OR daily_cap_usd_micros > 0);
+
+COMMENT ON COLUMN widgets.daily_cap_usd_micros IS
+    'Daily (UTC) spend cap for this widget''s visitor chats in USD micros; NULL = the default (Issue #34 P3).';
+
+-- ---------------------------------------------------------------------------
+-- Backfill (fills NULLs only; reruns change nothing)
+-- ---------------------------------------------------------------------------
+
+UPDATE token_transactions
+   SET amount_usd_micros = tokens::bigint * 316
+ WHERE amount_usd_micros IS NULL
+   AND tokens IS NOT NULL;
+
+UPDATE programmatic_api_keys
+   SET budget_usd_micros_period = token_budget_period::bigint * 316
+ WHERE budget_usd_micros_period IS NULL
+   AND token_budget_period IS NOT NULL;
+
+WITH todo AS (
+    SELECT u.id,
+           (u.token_balance::bigint + u.trial_tokens_remaining::bigint)       AS tokens,
+           (u.token_balance::bigint + u.trial_tokens_remaining::bigint) * 316 AS converted,
+           (u.user_kind <> 'x402_payer'
+            AND u.id <> '00000000-0000-0000-0000-000000000001')               AS eligible
+      FROM users u
+     WHERE NOT EXISTS (
+               SELECT 1 FROM token_transactions t
+                WHERE t.user_id = u.id
+                  AND t.transaction_type IN ('balance_conversion', 'signup_credit'))
+),
+plan AS (
+    SELECT id, tokens, converted,
+           CASE WHEN eligible AND converted < 5000000 THEN 5000000 - converted ELSE 0 END AS top_up
+      FROM todo
+),
+conversion_rows AS (
+    INSERT INTO token_transactions (user_id, transaction_type, tokens, amount_usd_micros, description)
+    SELECT id, 'balance_conversion', tokens, converted,
+           'Balance converted to dollars at $0.316 per 1,000 tokens (Issue #34)'
+      FROM plan
+    RETURNING user_id
+),
+credit_rows AS (
+    INSERT INTO token_transactions (user_id, transaction_type, tokens, amount_usd_micros, description)
+    SELECT id, 'signup_credit', NULL, top_up, 'Starting balance topped up to $5.00 (Issue #34)'
+      FROM plan
+     WHERE top_up > 0
+    RETURNING user_id
+)
+UPDATE users u
+   SET balance_usd_micros = p.converted + p.top_up,
+       subscription_status = CASE
+           WHEN p.converted + p.top_up > 0 AND u.subscription_status = 'payment_required' THEN 'none'
+           ELSE u.subscription_status
+       END
+  FROM plan p
+ WHERE u.id = p.id;

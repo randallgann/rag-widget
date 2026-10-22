@@ -22,12 +22,10 @@ export interface UserProfileResponse {
     createdAt: string;
     // Product surface tier (FLAG-02 / FLAG-03)
     productSurface?: 'creator' | 'studio';
-    // Token & Billing fields
+    // Wallet & billing fields (Issue #34: one prepaid dollar balance)
     stripeCustomerId: string | null;
-    tokenBalance: number;
+    balanceUsdMicros: number;
     subscriptionStatus: string;
-    trialTokensRemaining: number;
-    trialExpiresAt: string | null;
   };
 }
 

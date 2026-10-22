@@ -4,7 +4,7 @@ import type Video from '../../db/models/Video';
 import Widget from '../../db/models/Widget';
 import { widgetService } from '../widget/widgetService';
 import sequelize from '../../config/db';
-import { tokenTrackingService, InsufficientTokensError } from '../billing/tokenTrackingService';
+import { tokenTrackingService, InsufficientBalanceError } from '../billing/tokenTrackingService';
 import { recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, publicQueryFee, queryFee } from '../pricing/pricingService';
 import { logger } from '../../config/logger';
@@ -364,12 +364,12 @@ class V1QueryService {
         'consumption'
       ));
       if (principal.authMode !== 'x402') {
-        recordSpendInRedis(principal.keyId, debit.tokens).catch(() => undefined);
+        recordSpendInRedis(principal.keyId, debit.usdMicros).catch(() => undefined);
       }
       tokenTrackingService.broadcastBalanceUpdate(billToUserId).catch(() => undefined);
       return fee;
     } catch (error: unknown) {
-      if (error instanceof InsufficientTokensError) {
+      if (error instanceof InsufficientBalanceError) {
         logger.warn(`v1 query answered but the flat fee could not be charged for key ${principal.keyId}: ${error.message}`);
       } else {
         logger.error(`v1 query fee capture error for key ${principal.keyId}: ${error instanceof Error ? error.message : error}`);

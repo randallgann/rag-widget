@@ -18,7 +18,7 @@ const principal = (overrides: Partial<ProgrammaticPrincipal> = {}): Programmatic
   allChannels: false,
   allowedChannelIds: ['chan-allowed'],
   rateLimitPerMinute: 60,
-  tokenBudgetPeriod: null,
+  budgetUsdMicrosPeriod: null,
   ...overrides
 });
 

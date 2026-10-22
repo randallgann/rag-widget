@@ -2,6 +2,7 @@ import { Request, Response, NextFunction } from 'express';
 import { AppError } from '../middlewares/errorHandler';
 import { programmaticApiKeyService } from '../../services/programmaticApiKey/programmaticApiKeyService';
 import { createLogger } from '../../utils/logger';
+import { microsToUsdString, usdToMicros } from '../../services/pricing/pricingService';
 
 const logger = createLogger('PROGRAMMATIC KEYS');
 
@@ -22,10 +23,20 @@ export const createKey = async (req: Request, res: Response, next: NextFunction)
       scopes,
       allChannels,
       channelIds,
-      tokenBudgetPeriod,
+      budgetUsd,
       rateLimitPerMinute,
       expiresAt
     } = req.body || {};
+
+    // The per-key period cap is set in dollars (Issue #34: no customer-facing tokens).
+    let budgetUsdMicrosPeriod: number | null = null;
+    if (budgetUsd !== undefined && budgetUsd !== null && budgetUsd !== '') {
+      try {
+        budgetUsdMicrosPeriod = usdToMicros(String(budgetUsd), 'budgetUsd');
+      } catch (error: any) {
+        throw new AppError(error.message, 400);
+      }
+    }
 
     let parsedExpiresAt: Date | null = null;
     if (expiresAt !== undefined && expiresAt !== null) {
@@ -44,7 +55,7 @@ export const createKey = async (req: Request, res: Response, next: NextFunction)
       scopes,
       allChannels: allChannels === true,
       channelIds: Array.isArray(channelIds) ? channelIds : [],
-      tokenBudgetPeriod: tokenBudgetPeriod ?? null,
+      budgetUsdMicrosPeriod,
       rateLimitPerMinute: rateLimitPerMinute ?? 60,
       expiresAt: parsedExpiresAt,
       ip: req.ip
@@ -64,7 +75,7 @@ export const createKey = async (req: Request, res: Response, next: NextFunction)
           scopes: result.apiKey.scopes,
           allChannels: result.apiKey.allChannels,
           channelIds: result.channelIds,
-          tokenBudgetPeriod: result.apiKey.tokenBudgetPeriod,
+          budgetUsd: result.apiKey.budgetUsdMicrosPeriod === null ? null : microsToUsdString(result.apiKey.budgetUsdMicrosPeriod),
           rateLimitPerMinute: result.apiKey.rateLimitPerMinute,
           isActive: result.apiKey.isActive,
           expiresAt: result.apiKey.expiresAt,
