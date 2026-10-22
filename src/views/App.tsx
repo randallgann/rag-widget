@@ -899,9 +899,6 @@ const App: React.FC = () => {
                 return <PageLoader message="Redirecting..." />;
               }
 
-              // Derive admin status for route guards
-              const isAdmin = authState.user?.role === 'admin';
-
               // Render authenticated routes within DashboardLayout
               return (
                 <DashboardLayout user={authState.user} onLogout={handleLogout}>
@@ -996,9 +993,8 @@ const App: React.FC = () => {
                       );
                     }} />
 
-                    {/* Upload & Library Routes */}
+                    {/* Upload & Library Routes: every account (Issue #43; documents only for now) */}
                     <Route exact path="/upload" render={(props) => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load upload page">
                           <React.Suspense fallback={<PageLoader message="Loading upload..." />}>
@@ -1013,7 +1009,6 @@ const App: React.FC = () => {
                     }} />
 
                     <Route exact path="/library" render={(props) => {
-                      if (!isAdmin) return <Redirect to="/dashboard" />;
                       return (
                         <ErrorBoundary fallbackMessage="Failed to load library">
                           <React.Suspense fallback={<LibrarySkeleton />}>

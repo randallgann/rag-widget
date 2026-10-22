@@ -43,16 +43,25 @@ import {
 // Knowledge (/knowledge) is the orientation page — the ownership tree (channels + their
 // widgets + standalone widgets). Visible to ALL users: everyone has a knowledge
 // estate, so it is deliberately NOT adminOnly.
+// Upload and Library (/upload, /library) are open to every account since Issue #43 (documents only for now).
 // API Transcriptions (/collections) lists the collections created through the Transcription API (issue #14),
 // kept apart from YouTube channels. Read-only; visible to ALL users.
-const navigationItems = [
+interface NavigationItem {
+  href: string;
+  label: string;
+  icon: typeof HomeIcon;
+  exact?: boolean;
+  adminOnly?: boolean;
+}
+
+const navigationItems: NavigationItem[] = [
   { href: '/dashboard', label: 'Dashboard', icon: HomeIcon, exact: true },
   { href: '/knowledge', label: 'Knowledge', icon: RectangleStackIcon },
   { href: '/channels', label: 'YouTube', icon: VideoCameraIcon },
   { href: '/collections', label: 'API Transcriptions', icon: Square3Stack3DIcon },
   { href: '/widgets', label: 'Widgets', icon: CodeBracketIcon },
-  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon, adminOnly: true },
-  { href: '/library', label: 'Library', icon: FolderIcon, adminOnly: true },
+  { href: '/upload', label: 'Upload', icon: CloudArrowUpIcon },
+  { href: '/library', label: 'Library', icon: FolderIcon },
   { href: '/user-api-keys', label: 'AI Provider Keys', icon: KeyIcon },
   { href: '/settings/billing', label: 'Billing', icon: TicketIcon },
   { href: '/settings/account', label: 'Settings', icon: Cog6ToothIcon },

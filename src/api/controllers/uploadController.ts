@@ -5,6 +5,7 @@ import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
 import { removeTempUpload } from '../../services/uploads/uploadLimits';
+import { assertDocumentFormat } from '../../services/uploads/documentOnly';
 import {
   quoteUpload,
   UploadDurationUnreadable,
@@ -205,10 +206,13 @@ export const startProcessing = async (req: Request, res: Response, next: NextFun
 
     // Verify user owns the upload
     const upload = await uploadService.getUploadById(id, user.id);
+    // Issue #43: documents only for now; refused before any lock or debit (the service checks again).
+    assertDocumentFormat(upload.format);
 
     // Start processing
     const updatedUpload = await uploadService.startProcessing({
       uploadId: upload.id,
+      userId: user.id,
       quoteId,
       modelType,
       speakerDiarization,
@@ -242,6 +246,8 @@ export const quoteProcessing = async (req: Request, res: Response, next: NextFun
       throw new AppError('User not found', 404);
     }
     const upload = await uploadService.getUploadById(req.params.id, user.id);
+    // Issue #43: documents only for now; a media upload gets no price (415).
+    assertDocumentFormat(upload.format);
     const quote = await quoteUpload(user.id, upload, req.body?.modelType);
     return res.status(200).json({ success: true, data: quote });
   } catch (error) {

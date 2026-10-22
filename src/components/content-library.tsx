@@ -422,7 +422,8 @@ export const ContentLibrary: React.FC<ContentLibraryProps> = ({
                     key={`${item.type}-${item.id}`}
                     item={item}
                     viewMode={viewMode}
-                    onDelete={onDeleteContent}
+                    // Issue #43: YouTube videos are managed from Channels; there is no delete-video route.
+                    onDelete={item.type === 'upload' ? onDeleteContent : undefined}
                     onViewTranscript={onViewTranscript}
                     onShare={onShareContent}
                     formatFileSize={formatFileSize}

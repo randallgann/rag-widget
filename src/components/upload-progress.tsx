@@ -498,22 +498,25 @@ export const UploadProgress: React.FC<UploadProgressProps> = ({
                 </Select>
               </Field>
 
-              <Field>
-                <Label>Transcription Model</Label>
-                <Select
-                  value={metadata[metadataDialogJob]?.modelType || 'fast'}
-                  onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setMetadata(prev => ({
-                    ...prev,
-                    [metadataDialogJob]: {
-                      ...prev[metadataDialogJob],
-                      modelType: e.target.value as 'fast' | 'accurate'
-                    }
-                  }))}
-                >
-                  <option value="fast">Fast (Lower cost, faster processing)</option>
-                  <option value="accurate">Accurate (Higher quality, slower)</option>
-                </Select>
-              </Field>
+              {/* Issue #43: documents only for now; the model choice applies to audio and video (#44). */}
+              {!isDocumentFile(uploadJobs.find(j => j.id === metadataDialogJob)?.filename || '') && (
+                <Field>
+                  <Label>Transcription Model</Label>
+                  <Select
+                    value={metadata[metadataDialogJob]?.modelType || 'fast'}
+                    onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setMetadata(prev => ({
+                      ...prev,
+                      [metadataDialogJob]: {
+                        ...prev[metadataDialogJob],
+                        modelType: e.target.value as 'fast' | 'accurate'
+                      }
+                    }))}
+                  >
+                    <option value="fast">Fast (Lower cost, faster processing)</option>
+                    <option value="accurate">Accurate (Higher quality, slower)</option>
+                  </Select>
+                </Field>
+              )}
 
               <Field>
                 <Label>Collection</Label>

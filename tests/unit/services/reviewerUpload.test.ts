@@ -88,6 +88,9 @@ jest.mock('../../../src/services/uploads/uploadBilling', () => ({
   refundUploadAttempt: (...a: unknown[]) => mockRefund(...a),
 }));
 
+// Issue #43 R1: this suite proves the media charging path kept for #44, so the documents-only gate is opened here only.
+jest.mock('../../../src/services/uploads/documentOnly', () => ({ __esModule: true, assertDocumentFormat: () => undefined, assertDocumentFilename: () => undefined, mediaUploadUnavailable: () => new Error('unused') }));
+
 import { uploadService } from '../../../src/services/uploadService';
 
 function uploadRow(format: string) {

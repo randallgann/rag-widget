@@ -9,6 +9,7 @@ import User from '../../db/models/User';
 import { InsufficientBalanceError, tokenTrackingService } from '../billing/tokenTrackingService';
 import { getQuote, newQuoteId, putQuote, quoteTtlSeconds, restoreSpentQuote, spendQuote } from '../ingest/quoteStore';
 import { IngestQuality, loadPricingConfig, microsToUsdString, PricingConfig, priceIngest } from '../pricing/pricingService';
+import { DOCUMENT_FORMATS } from './uploadLimits';
 
 /**
  * Media upload charging (Issue #34 P3-R6). A media upload is transcribed at the dashboard ingest
@@ -22,7 +23,8 @@ import { IngestQuality, loadPricingConfig, microsToUsdString, PricingConfig, pri
  * so reprocessing charges again and a repeated failure report refunds nothing more.
  */
 
-export const DOCUMENT_FORMATS = ['pdf', 'docx', 'txt'];
+// One list for what is a document (Issue #43): uploadLimits.
+export { DOCUMENT_FORMATS };
 
 export const UNREADABLE_DURATION_MESSAGE = "We couldn't read this file's length. Try MP3, M4A, MP4 or MOV.";
 

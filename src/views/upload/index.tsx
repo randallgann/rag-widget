@@ -9,7 +9,7 @@ import { useUpload } from '@/contexts/UploadContext';
 import { createLogger } from '../../utils/logger';
 import { PriceConfirmDialog } from '../../components/price-confirm-dialog';
 import { formatBalanceUsd } from '../../components/token-balance';
-import { UploadQuote } from '../../contexts/UploadContext';
+import { formatUploadLimit, UploadQuote, useUploadLimits } from '../../contexts/UploadContext';
 
 /** "Transcribe “Talk” (12 min, Whisper) for $0.36." — the price rounded UP to the cent. */
 export function uploadPriceSummary(title: string, quote: UploadQuote) {
@@ -51,6 +51,8 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
   } = useUpload();
   
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | undefined>(undefined);
+  // Issue #43: the document cap the server enforces (GET /api/config).
+  const { maxDocumentBytes } = useUploadLimits();
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -106,9 +108,9 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
     <>
       {/* Page Header */}
       <div className="mb-6">
-        <Heading level={1}>Upload & Transcribe</Heading>
+        <Heading level={1}>Upload documents</Heading>
         <Text color="subtle" className="mt-1">
-          Upload audio or video files to generate AI-powered transcripts and make them searchable.
+          PDF, DOCX or TXT, up to {formatUploadLimit(maxDocumentBytes)}. Uploaded documents become searchable knowledge you can add to a widget.
         </Text>
       </div>
 

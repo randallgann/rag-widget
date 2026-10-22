@@ -12,6 +12,7 @@ import crypto from 'crypto';
 import { pipeline } from 'stream/promises';
 import { probeMediaDuration } from './uploads/mediaDurationProbe';
 import { formatBytes, maxDocumentBytes, maxMediaBytes } from './uploads/uploadLimits';
+import { assertDocumentFilename, assertDocumentFormat } from './uploads/documentOnly';
 import { chargeUploadAttempt, isDocumentUpload, refundUploadAttempt } from './uploads/uploadBilling';
 
 // GCS Configuration
@@ -57,6 +58,8 @@ export interface UploadFileOptions {
 
 export interface ProcessUploadOptions {
   uploadId: string;
+  /** The caller (Issue #43, defence in depth): when given, another account's upload is a 404. */
+  userId?: string;
   /** The binding quote for a media upload (Issue #34 P3-R6); documents need none. */
   quoteId?: string;
   modelType?: 'fast' | 'accurate';
@@ -78,6 +81,9 @@ class UploadService {
     if (!SUPPORTED_FORMATS.includes(ext)) {
       throw new AppError(`Unsupported file format. Supported formats: ${SUPPORTED_FORMATS.join(', ')}`, 400);
     }
+
+    // Issue #43: documents only for now (audio and video: 415 "coming soon", see documentOnly).
+    assertDocumentFilename(file.originalname);
 
     // Check file size based on type
     const maxSize = getMaxFileSize(ext);
@@ -315,7 +321,7 @@ class UploadService {
    * Start processing an upload
    */
   async startProcessing(options: ProcessUploadOptions): Promise<Upload> {
-    const { uploadId, quoteId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
+    const { uploadId, userId, quoteId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
     
     // Issue #34 R20b: one transaction locks the upload, refuses it if it is already processing (or
     // another start holds it),
@@ -330,10 +336,16 @@ class UploadService {
       // once, never a wait); a row that isn't there at all is a 404.
       const locked = await Upload.findByPk(uploadId, { transaction, lock: transaction.LOCK.UPDATE, skipLocked: true });
       if (!locked) {
-        const exists = await Upload.findByPk(uploadId, { attributes: ['id'], transaction });
-        throw exists ? new AppError('Upload is already being processed', 409) : new AppError('Upload not found', 404);
+        const exists = await Upload.findByPk(uploadId, { attributes: ['id', 'userId'], transaction });
+        const visible = exists && (!userId || exists.userId === userId);
+        throw visible ? new AppError('Upload is already being processed', 409) : new AppError('Upload not found', 404);
+      }
+      if (userId && locked.userId !== userId) {
+        throw new AppError('Upload not found', 404);
       }
       upload = locked;
+      // Issue #43: documents only for now; refused here, before the debit, and rolled back.
+      assertDocumentFormat(upload.format);
       if (upload.processingStatus === 'processing') {
         throw new AppError('Upload is already being processed', 409);
       }

@@ -21,6 +21,35 @@ import { logger } from '../../config/logger';
  */
 
 const MB = 1024 * 1024;
+
+/**
+ * What can be uploaded (Issue #43, owner option B): documents only, for every account. Audio and
+ * video uploads have no processor yet (#44), so they are refused everywhere, before any charge,
+ * with MEDIA_UPLOAD_UNAVAILABLE_MESSAGE (415). The server's lists and the dashboard's (served by
+ * GET /api/config) are these.
+ */
+export const DOCUMENT_FORMATS = ['pdf', 'docx', 'txt'];
+export const DOCUMENT_EXTENSIONS = DOCUMENT_FORMATS.map(format => `.${format}`);
+export const DOCUMENT_MIME_TYPES = [
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+];
+/** Audio and video the product will take once #44 lands: recognised only to say "coming soon". */
+export const MEDIA_EXTENSIONS = [
+  '.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma',
+  '.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v',
+];
+export const MEDIA_UPLOAD_UNAVAILABLE_MESSAGE = 'Audio and video upload is coming soon. You can upload PDF, DOCX or TXT files.';
+
+/** A document format ('pdf', '.PDF'), case- and dot-insensitive. */
+export function isDocumentFormat(format: string | null | undefined): boolean {
+  return DOCUMENT_FORMATS.includes((format || '').toLowerCase().replace(/^\./, ''));
+}
+
+export function isMediaExtension(ext: string | null | undefined): boolean {
+  return MEDIA_EXTENSIONS.includes((ext || '').toLowerCase());
+}
 export const DEFAULT_MAX_MEDIA_BYTES = 100 * MB;
 export const DEFAULT_MAX_DOCUMENT_BYTES = 100 * MB;
 

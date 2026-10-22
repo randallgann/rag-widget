@@ -242,28 +242,26 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
     });
 
     if (!uploadResponse.ok) {
-      throw new Error('Failed to upload file');
+      const failure = await uploadResponse.json().catch(() => null);
+      throw new Error(failure?.message || 'Failed to upload file');
     }
 
     const uploadResult = await uploadResponse.json();
-    const gcsPath = uploadResult.data?.filePath || uploadResult.data?.gcsPath || uploadResult.data?.path;
+    const uploadId = uploadResult.data?.id;
 
-    if (!gcsPath) {
-      throw new Error('Upload succeeded but no GCS path returned');
+    if (!uploadId) {
+      throw new Error('Upload succeeded but no upload id was returned');
     }
 
-    // Then create the content source
+    // Then create the content source from that upload (Issue #43: the server reads the file's
+    // path, type and format from the caller's own upload; the client sends only its id).
     const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/upload`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         title: data.title,
         description: data.description,
-        originalFilename: data.file.name,
-        fileSize: data.file.size,
-        mimeType: data.file.type,
-        format: data.file.name.split('.').pop()?.toLowerCase() || 'unknown',
-        gcsPath
+        uploadId
       })
     });
 

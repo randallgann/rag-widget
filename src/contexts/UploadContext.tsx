@@ -3,11 +3,13 @@ import React, { createContext, useContext, useState, useEffect, ReactNode, useCa
 // Storage key for localStorage
 const UPLOAD_STORAGE_KEY = 'rag-widget-uploads';
 
-// Supported file formats (from UI design document)
+// File formats. Issue #43: documents only for now (the server's list, uploadLimits.DOCUMENT_EXTENSIONS;
+// a test pins them equal). Audio and video are recognised only to say "coming soon" and for icons.
 export const SUPPORTED_AUDIO_FORMATS = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
 export const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', '.m4v'];
 export const SUPPORTED_DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
-export const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS, ...SUPPORTED_DOCUMENT_FORMATS];
+export const SUPPORTED_FORMATS = [...SUPPORTED_DOCUMENT_FORMATS];
+export const MEDIA_UPLOAD_UNAVAILABLE_MESSAGE = 'Audio and video upload is coming soon. You can upload PDF, DOCX or TXT files.';
 
 // File size limits. Issue #38: the server's caps come from GET /api/config (uploadLimits); these
 // are only the defaults shown while that loads (they match the server's defaults).
@@ -259,6 +261,9 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   const validateFile = useCallback((file: File): FileValidationResult => {
     const ext = file.name.toLowerCase().match(/\.[^.]*$/)?.[0];
 
+    if (ext && (SUPPORTED_AUDIO_FORMATS.includes(ext) || SUPPORTED_VIDEO_FORMATS.includes(ext))) {
+      return { valid: false, error: MEDIA_UPLOAD_UNAVAILABLE_MESSAGE };
+    }
     if (!ext || !SUPPORTED_FORMATS.includes(ext)) {
       return {
         valid: false,

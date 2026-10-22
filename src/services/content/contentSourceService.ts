@@ -5,6 +5,7 @@ import ContentSource from '../../db/models/ContentSource';
 import { kernelService } from '../kernel/kernelService';
 import { widgetService } from '../widget/widgetService';
 import { collectionNameForWidget } from '../context/knowledgeContextResolver';
+import { assertDocumentFormat, mediaUploadUnavailable } from '../uploads/documentOnly';
 import {
   ContentSourceType,
   ContentProcessingStatus,
@@ -131,6 +132,9 @@ class ContentSourceService {
     dto: CreateUploadContentDto,
     quoteId?: string
   ): Promise<ContentSource> {
+    // Issue #43: documents only for now (audio and video: 415, nothing created or charged).
+    assertDocumentFormat(dto.format);
+
     const widget = await this.validateWidgetAccess(widgetId, userId);
 
     // Ensure kernel is initialized
@@ -362,6 +366,10 @@ class ContentSourceService {
     // (Billing is imported lazily: a static import loads the models into suites that mock the db.)
     const { chargeContentAttempt, contentTarget } = await import('./contentBilling');
     const target = contentTarget(content);
+    // Issue #43: a media upload source isn't processed yet: refused before any charge.
+    if (target?.kind === 'upload') {
+      throw mediaUploadUnavailable();
+    }
     const paid = target
       ? await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId, 'failed')
       : null;
