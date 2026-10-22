@@ -14,6 +14,8 @@
  * - Dry run: per conference the talks, minutes, the exact quote (billed minutes, price,
  *   sufficient_funds) and the proxy estimate at the TC0 measurement (0.30 MB/min; 9.5 MB per talk
  *   as the high case), and the totals.
+ * - Every priced and ingested URL is built from the row's validated youtube_id (watchUrl); the
+ *   CSV's url column is never sent.
  * - --apply: one add-sources job per conference (≤500 videos each; explicit video URLs are never
  *   filtered), standard quality, in CSV (§3) order, each accepted at its quote and polled to
  *   completion before the next, with no pause or prompt between conferences (§10.5). It prints
@@ -119,11 +121,19 @@ export function planBatches(rows: TalkRow[], existing: Set<string>, conference?:
   return { batches, skipped };
 }
 
+/**
+ * The URL that is priced and ingested for a row: always the canonical watch URL built from its
+ * validated 11-character youtube_id. The CSV's `url` column is for the human review only; it is
+ * never sent, so an edited or mismatched URL (another video, a channel) can't change what is paid
+ * for, or slip past the already-ingested skip.
+ */
+export const watchUrl = (youtubeId: string) => `https://www.youtube.com/watch?v=${youtubeId}`;
+
 const minutes = (rows: TalkRow[]) => rows.reduce((sum, r) => sum + r.duration_seconds, 0) / 60;
 export const proxyMb = (rows: TalkRow[]) => ({ low: minutes(rows) * MB_PER_MINUTE, high: rows.length * MB_PER_TALK_HIGH });
 
 async function quote(http: Http, collection: string, batch: Batch) {
-  const res = await http('POST', '/quote', { urls: batch.rows.map(r => r.url), collection_id: collection, quality: 'standard' });
+  const res = await http('POST', '/quote', { urls: batch.rows.map(r => watchUrl(r.youtube_id)), collection_id: collection, quality: 'standard' });
   if (res.status !== 200) throw new Error(`${batch.slug}: quote failed: HTTP ${res.status} ${problem(res)}`);
   return res.body as { quote_id: string; videos_accepted: number; billed_minutes: number; price_usd: string; price_usd_micros: number; sufficient_funds?: boolean; wallet_usd?: string };
 }
@@ -173,7 +183,7 @@ export async function run(options: Options, http: Http, io: Io, readFile: (p: st
       return 1;
     }
     const accepted = await http('POST', `/collections/${options.collection}/sources`,
-      { urls: batch.rows.map(r => r.url), quality: 'standard', quote_id: q.quote_id },
+      { urls: batch.rows.map(r => watchUrl(r.youtube_id)), quality: 'standard', quote_id: q.quote_id },
       { 'Idempotency-Key': `talks-${batch.slug}-${q.quote_id}` });
     if (accepted.status !== 202) {
       io.log(`STOPPED at ${batch.slug}: the job was refused, HTTP ${accepted.status} ${problem(accepted)}`);

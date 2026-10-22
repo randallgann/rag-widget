@@ -170,3 +170,13 @@ describe('args and the key', () => {
     expect(res.body.detail).toBe('bad key [key]');
   });
 });
+
+describe('what is priced and ingested (review MF1)', () => {
+  it('the dry-run quote also uses the canonical watch URL of the validated id, never the CSV url', async () => {
+    const reviewed = id('review', 2);
+    const { http, calls } = fakeV1();
+    await run(options(), http, io().io, () => toCsv([row(reviewed, 'pycon-us', { url: 'https://www.youtube.com/playlist?list=PLnotreviewed' })]));
+    const quotes = calls.filter(c => c.path === '/quote');
+    expect(quotes.map(c => (c.body as { urls: string[] }).urls)).toEqual([[`https://www.youtube.com/watch?v=${reviewed}`]]);
+  });
+});
