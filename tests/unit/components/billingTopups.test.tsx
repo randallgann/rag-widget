@@ -7,6 +7,7 @@
  *   C. back from Stripe, a credited session says how much was added and refreshes the balance
  *   D. still not credited after ~10 polls: "Your payment is processing"
  *   E. a cancelled checkout says nothing was charged
+ *   F. a slow initial load never overwrites the credited balance a later refresh showed (review repro)
  */
 import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import React from 'react';
@@ -110,5 +111,31 @@ describe('Billing page top-ups (Issue #34 P2)', () => {
 
     expect(await screen.findByText('Top-up cancelled. Nothing was charged.')).toBeInTheDocument();
     expect(calls.some(c => c.url.startsWith('/api/billing/topup/status'))).toBe(false);
+  });
+
+  // The reviewer's repro (docs/review/issue-34-p2/01-reviewer-return-race.test.tsx.txt).
+  it('F. never replaces a confirmed credited balance with the initial pre-credit snapshot', async () => {
+    setUrl('?topup=success&session_id=cs_test_1');
+    let balanceReads = 0;
+    let transactionReads = 0;
+    let releaseInitial: (() => void) | undefined;
+    const initialTransactions = new Promise<Response>(resolve => {
+      releaseInitial = () => resolve({ ok: true, status: 200, json: async () => ({ data: { transactions: [], pagination: null } }) } as Response);
+    });
+    const raceFetch = (url: string) => {
+      if (url === '/api/billing/balance') return json(200, { data: { balanceUsdMicros: ++balanceReads === 1 ? 4_980_000 : 29_980_000, subscriptionStatus: 'none' } });
+      if (url === '/api/billing/trial-status') return json(200, { data: { status: 'funded', balanceUsdMicros: 29_980_000, subscriptionStatus: 'none' } });
+      if (url.startsWith('/api/billing/transactions')) return ++transactionReads === 1 ? initialTransactions : json(200, { data: { transactions: [], pagination: null } });
+      if (url.startsWith('/api/billing/topup/status')) return json(200, { data: { credited: true, amountUsd: '25.00' } });
+      return json(200, { data: { user: { id: 'u1' } } });
+    };
+
+    render(<BillingSettings authenticatedFetch={raceFetch} user={{ id: 'u1' } as never} pollIntervalMs={0} redirect={redirect} />);
+    await screen.findByText('$25.00 has been added to your balance.');
+    releaseInitial!();
+
+    await waitFor(() => expect(screen.getByTestId('billing-balance')).toHaveTextContent('$29.98'));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(screen.getByTestId('billing-balance')).toHaveTextContent('$29.98');
   });
 });

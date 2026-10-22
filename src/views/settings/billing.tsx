@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
@@ -38,6 +38,10 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser,
   const [balanceUsdMicros, setBalanceUsdMicros] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
+
+  // Each wallet refresh takes a generation number; only the newest one may write its results, so a
+  // slow initial load can't overwrite the credited balance a later refresh already showed.
+  const walletGeneration = useRef(0);
 
   // Top-up state
   const [topupLoading, setTopupLoading] = useState<number | null>(null);
@@ -94,11 +98,13 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser,
   };
 
   const refreshWallet = async () => {
+    const generation = ++walletGeneration.current;
     const [balanceData, trialData, transactionsData] = await Promise.all([
       fetchBalance(),
       fetchTrialStatus(),
       fetchTransactions()
     ]);
+    if (generation !== walletGeneration.current) return; // a newer refresh owns the page
     setBalanceUsdMicros(balanceData?.balanceUsdMicros || 0);
     setTrialStatus(trialData);
     setTransactions(transactionsData || { transactions: [], pagination: null });
