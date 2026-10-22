@@ -2,79 +2,58 @@ import React, { useState, useEffect } from 'react';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
-import { Badge } from '../../components/badge';
 import { TransactionHistory } from '../../components/transaction-history';
 import { TrialStatus } from '../../components/trial-status';
 import { formatBalanceUsd } from '../../components/token-balance';
-
-/** Legacy plans list a token allowance; it is credited at 316 micros per token (Issue #34). */
-const LEGACY_MICROS_PER_TOKEN = 316;
 import { UserProfileResponse } from '../../types/api';
 import { createLogger } from '../../utils/logger';
 
 const logger = createLogger('BILLING');
 
+/** One-time top-ups (Issue #34 P2). The server maps the tier to the amount. */
+export const TOPUP_TIERS = [10, 25, 100] as const;
+
+/** After Stripe sends the user back, wait this long for the webhook's credit before saying "processing". */
+const TOPUP_POLL_ATTEMPTS = 10;
+const TOPUP_POLL_INTERVAL_MS = 1000;
+
 interface BillingSettingsProps {
   authenticatedFetch: (url: string, options?: RequestInit) => Promise<Response>;
   user?: UserProfileResponse['user'] | null;
+  /** Test seams: the poll delay, and the navigation to Stripe Checkout. */
+  pollIntervalMs?: number;
+  redirect?: (url: string) => void;
 }
 
-interface SubscriptionPlan {
-  id: string;
-  name: string;
-  description: string;
-  priceMonthly: number;
-  tokensIncluded: number;
-  widgetsIncluded: number;
-  features: string[];
-  stripePriceId: string;
-}
+type Notice = { type: 'success' | 'error' | 'info'; text: string };
 
-interface SubscriptionObject {
-  id: string;
-  status: string;
-  planName: string;
-  priceMonthly: number;
-  currentPeriodStart: string;
-  currentPeriodEnd: string;
-  cancelAtPeriodEnd: boolean;
-}
+const goTo = (url: string) => { window.location.href = url; };
 
-interface SubscriptionDetails {
-  hasSubscription: boolean;
-  isNewUser: boolean;
-  source: 'stripe' | 'cache';
-  subscriptions: SubscriptionObject[] | null;
-  subscription: SubscriptionObject | null;
-}
-
-export default function BillingSettings({ authenticatedFetch, user: initialUser }: BillingSettingsProps) {
+export default function BillingSettings({ authenticatedFetch, user: initialUser, pollIntervalMs = TOPUP_POLL_INTERVAL_MS, redirect = goTo }: BillingSettingsProps) {
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
   // Billing data state
-  const [tokenBalance, setTokenBalance] = useState<number>(0);
+  const [balanceUsdMicros, setBalanceUsdMicros] = useState<number>(0);
   const [trialStatus, setTrialStatus] = useState<any>(null);
   const [transactions, setTransactions] = useState<any>({ transactions: [], pagination: null });
 
-  // Subscription state
-  const [subscriptionPlans, setSubscriptionPlans] = useState<SubscriptionPlan[]>([]);
-  const [subscriptionDetails, setSubscriptionDetails] = useState<SubscriptionDetails | null>(null);
-  const [checkoutLoading, setCheckoutLoading] = useState<string | null>(null);
-  const [checkoutMessage, setCheckoutMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  // Top-up state
+  const [topupLoading, setTopupLoading] = useState<number | null>(null);
+  const [notice, setNotice] = useState<Notice | null>(null);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
     try {
       const response = await authenticatedFetch('/api/auth/profile');
-      
+
       if (!response.ok) {
         throw new Error(`Failed to fetch user profile: ${response.status} ${response.statusText}`);
       }
-      
+
       const data = await response.json();
-      
+
       // Handle different response formats from profile endpoint
       if (data.data && data.data.user) {
         return data.data.user;
@@ -92,153 +71,86 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     }
   };
 
-  // API fetch functions - following Dashboard pattern
-  const fetchTokenBalance = async () => {
-    try {
-      const response = await authenticatedFetch('/api/billing/balance');
-      if (!response.ok) throw new Error('Failed to fetch token balance');
-      const data = await response.json();
-      return data.data;
-    } catch (error) {
-      logger.error('Error fetching token balance', error);
-      throw error;
-    }
+  const fetchBalance = async () => {
+    const response = await authenticatedFetch('/api/billing/balance');
+    if (!response.ok) throw new Error('Failed to fetch balance');
+    const data = await response.json();
+    return data.data;
   };
 
   const fetchTrialStatus = async () => {
-    try {
-      const response = await authenticatedFetch('/api/billing/trial-status');
-      if (!response.ok) throw new Error('Failed to fetch trial status');
-      const data = await response.json();
-      return data.data;
-    } catch (error) {
-      logger.error('Error fetching trial status', error);
-      throw error;
-    }
+    const response = await authenticatedFetch('/api/billing/trial-status');
+    if (!response.ok) throw new Error('Failed to fetch balance status');
+    const data = await response.json();
+    return data.data;
   };
 
   const fetchTransactions = async (page = 1, limit = 10) => {
-    try {
-      const params = new URLSearchParams({
-        page: page.toString(),
-        limit: limit.toString()
-      });
-      const response = await authenticatedFetch(`/api/billing/transactions?${params}`);
-      if (!response.ok) throw new Error('Failed to fetch transactions');
-      const data = await response.json();
-      return data.data;
-    } catch (error) {
-      logger.error('Error fetching transactions', error);
-      throw error;
-    }
+    const params = new URLSearchParams({ page: page.toString(), limit: limit.toString() });
+    const response = await authenticatedFetch(`/api/billing/transactions?${params}`);
+    if (!response.ok) throw new Error('Failed to fetch transactions');
+    const data = await response.json();
+    return data.data;
   };
 
-  const fetchSubscriptionPlans = async () => {
-    try {
-      const response = await authenticatedFetch('/api/billing/plans');
-      if (!response.ok) throw new Error('Failed to fetch subscription plans');
-      const data = await response.json();
-      return data.data?.plans || [];
-    } catch (error) {
-      logger.error('Error fetching subscription plans', error);
-      return [];
-    }
+  const refreshWallet = async () => {
+    const [balanceData, trialData, transactionsData] = await Promise.all([
+      fetchBalance(),
+      fetchTrialStatus(),
+      fetchTransactions()
+    ]);
+    setBalanceUsdMicros(balanceData?.balanceUsdMicros || 0);
+    setTrialStatus(trialData);
+    setTransactions(transactionsData || { transactions: [], pagination: null });
   };
 
-  const fetchSubscriptionDetails = async () => {
+  const handleTopup = async (tier: number) => {
+    setTopupLoading(tier);
+    setNotice(null);
     try {
-      const response = await authenticatedFetch('/api/billing/subscription');
-      if (!response.ok) throw new Error('Failed to fetch subscription details');
-      const data = await response.json();
-      return data.data;
-    } catch (error) {
-      logger.error('Error fetching subscription details', error);
-      return null;
-    }
-  };
-
-  const handleSubscribe = async (priceId: string, planName: string) => {
-    if (!priceId) {
-      setCheckoutMessage({ type: 'error', text: `No Stripe price ID configured for ${planName}. Please contact support.` });
-      return;
-    }
-
-    setCheckoutLoading(priceId);
-    setCheckoutMessage(null);
-    try {
-      const response = await authenticatedFetch('/api/billing/create-checkout-session', {
+      const response = await authenticatedFetch('/api/billing/topup', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ priceId }),
+        body: JSON.stringify({ tier }),
       });
-
       const result = await response.json();
-
-      if (result.status === 'success' && result.data.url) {
-        window.location.href = result.data.url;
-      } else {
-        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to create checkout session' });
+      if (response.ok && result.status === 'success' && result.data?.url) {
+        redirect(result.data.url);
+        return;
       }
+      setNotice({ type: 'error', text: result.message || 'Could not start the top-up. Nothing was charged.' });
     } catch (err) {
-      setCheckoutMessage({ type: 'error', text: 'Failed to create checkout session' });
-    } finally {
-      setCheckoutLoading(null);
+      logger.error('Error starting a top-up', err);
+      setNotice({ type: 'error', text: 'Could not start the top-up. Nothing was charged.' });
     }
+    setTopupLoading(null);
   };
 
-  const handleManageSubscription = async () => {
-    try {
-      const response = await authenticatedFetch('/api/billing/create-portal-session', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-      });
-
-      const result = await response.json();
-
-      if (result.status === 'success' && result.data.url) {
-        window.location.href = result.data.url;
-      } else {
-        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to open subscription portal' });
-      }
-    } catch (err) {
-      setCheckoutMessage({ type: 'error', text: 'Failed to open subscription portal' });
-    }
-  };
-
-  const pollForSubscription = async (maxAttempts = 5, intervalMs = 2000): Promise<SubscriptionDetails | null> => {
-    for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-      const subDetails = await fetchSubscriptionDetails();
-      if (subDetails?.hasSubscription) {
-        return subDetails;
-      }
-      if (attempt < maxAttempts) {
-        await new Promise<void>(resolve => setTimeout(resolve, intervalMs));
-      }
-    }
-    return null;
-  };
-
-  const verifyCheckoutSuccess = async (sessionId: string) => {
-    try {
-      const response = await authenticatedFetch(`/api/billing/checkout-success?session_id=${sessionId}`);
-      const result = await response.json();
-
-      if (result.status === 'success') {
-        const activatedDetails = await pollForSubscription();
-        if (activatedDetails) {
-          setSubscriptionDetails(activatedDetails);
-          const balanceData = await fetchTokenBalance();
-          setTokenBalance(balanceData.balanceUsdMicros || 0);
-          setCheckoutMessage({ type: 'success', text: 'Your subscription is now active! Its credit has been added to your balance.' });
-        } else {
-          setCheckoutMessage({ type: 'success', text: 'Payment received! Your subscription should activate within a moment. Refresh the page if plan details don\'t appear.' });
+  /**
+   * Back from Stripe: the credit arrives by webhook, usually within a second or two. Ask whether
+   * this session is credited yet for up to ~10 s, then say the payment is processing.
+   */
+  const awaitTopupCredit = async (sessionId: string) => {
+    setNotice({ type: 'info', text: 'Confirming your payment…' });
+    for (let attempt = 1; attempt <= TOPUP_POLL_ATTEMPTS; attempt++) {
+      try {
+        const response = await authenticatedFetch(`/api/billing/topup/status?session_id=${encodeURIComponent(sessionId)}`);
+        if (response.ok) {
+          const result = await response.json();
+          if (result.data?.credited) {
+            await refreshWallet();
+            setNotice({ type: 'success', text: `$${result.data.amountUsd} has been added to your balance.` });
+            return;
+          }
         }
-      } else {
-        setCheckoutMessage({ type: 'error', text: result.message || 'Failed to verify checkout' });
+      } catch (err) {
+        logger.error('Error checking the top-up status', err);
       }
-    } catch (err) {
-      setCheckoutMessage({ type: 'error', text: 'Failed to verify checkout session' });
+      if (attempt < TOPUP_POLL_ATTEMPTS) {
+        await new Promise<void>(resolve => setTimeout(resolve, pollIntervalMs));
+      }
     }
+    setNotice({ type: 'info', text: 'Your payment is processing. Your balance will update shortly; refresh this page in a minute.' });
   };
 
   // Fetch user profile if not available
@@ -254,26 +166,12 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
     }
   }, []);
 
-  // Single useEffect to fetch all billing data - following Dashboard pattern
+  // Load the balance, its notice and the ledger
   useEffect(() => {
-    const fetchAllBillingData = async () => {
+    const load = async () => {
       setLoading(true);
       try {
-        // Fetch all billing data in parallel
-        const [balanceData, trialData, transactionsData, subPlans, subDetails] = await Promise.all([
-          fetchTokenBalance(),
-          fetchTrialStatus(),
-          fetchTransactions(),
-          fetchSubscriptionPlans(),
-          fetchSubscriptionDetails()
-        ]);
-
-        // Update state once with all data
-        setTokenBalance(balanceData.balanceUsdMicros || 0);
-        setTrialStatus(trialData);
-        setTransactions(transactionsData || { transactions: [], pagination: null });
-        setSubscriptionPlans(subPlans || []);
-        setSubscriptionDetails(subDetails);
+        await refreshWallet();
         setError(null);
       } catch (err: any) {
         logger.error('Error loading billing data', err);
@@ -283,30 +181,46 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
       }
     };
 
-    fetchAllBillingData();
+    load();
   }, [authenticatedFetch]); // authenticatedFetch is stable from App.tsx
 
-  // Handle checkout success redirect
+  // Return from Stripe Checkout: ?topup=success&session_id=… or ?topup=cancelled
   useEffect(() => {
-    const urlParams = new URLSearchParams(window.location.search);
-    const sessionId = urlParams.get('session_id');
+    const url = new URL(window.location.href);
+    const topup = url.searchParams.get('topup');
+    const sessionId = url.searchParams.get('session_id');
+    if (!topup && !sessionId) return;
 
-    if (sessionId) {
-      verifyCheckoutSuccess(sessionId);
-      // Clean up URL
-      const url = new URL(window.location.href);
-      url.searchParams.delete('session_id');
-      window.history.replaceState({}, document.title, url.toString());
+    url.searchParams.delete('topup');
+    url.searchParams.delete('session_id');
+    window.history.replaceState({}, document.title, url.toString());
+
+    if (topup === 'cancelled') {
+      setNotice({ type: 'info', text: 'Top-up cancelled. Nothing was charged.' });
+    } else if (sessionId) {
+      awaitTopupCredit(sessionId);
     }
   }, []);
+
+  const noticeClass = notice?.type === 'success'
+    ? 'bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30 text-green-800 dark:text-green-400'
+    : notice?.type === 'error'
+      ? 'bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30 text-red-800 dark:text-red-400'
+      : 'bg-blue-50 dark:bg-blue-500/10 border border-blue-200 dark:border-blue-500/30 text-blue-800 dark:text-blue-300';
 
   return (
     <>
         {/* Page Header */}
         <div className="mb-8">
           <Heading>Billing & Usage</Heading>
-          <Text className="mt-2">Your prepaid balance, its history, and payment methods</Text>
+          <Text className="mt-2">Your prepaid balance, top-ups and history</Text>
         </div>
+
+        {notice && (
+          <div className={`mb-6 p-4 rounded-lg ${noticeClass}`} role="status" data-testid="billing-notice">
+            <p>{notice.text}</p>
+          </div>
+        )}
 
         {loading ? (
           <div className="flex items-center justify-center py-12">
@@ -321,102 +235,15 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
           </div>
         ) : (
           <>
-            {/* Checkout Success/Error Message */}
-            {checkoutMessage && (
-              <div className={`mb-6 p-4 rounded-lg ${checkoutMessage.type === 'success' ? 'bg-green-50 dark:bg-green-500/10 border border-green-200 dark:border-green-500/30' : 'bg-red-50 dark:bg-red-500/10 border border-red-200 dark:border-red-500/30'}`}>
-                <div className="flex items-center">
-                  {checkoutMessage.type === 'success' ? (
-                    <svg className="w-5 h-5 text-green-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                    </svg>
-                  ) : (
-                    <svg className="w-5 h-5 text-red-500 mr-2" fill="currentColor" viewBox="0 0 20 20">
-                      <path fillRule="evenodd" d="M10 18a8 8 0 100-16 8 8 0 000 16zM8.707 7.293a1 1 0 00-1.414 1.414L8.586 10l-1.293 1.293a1 1 0 101.414 1.414L10 11.414l1.293 1.293a1 1 0 001.414-1.414L11.414 10l1.293-1.293a1 1 0 00-1.414-1.414L10 8.586 8.707 7.293z" clipRule="evenodd" />
-                    </svg>
-                  )}
-                  <p className={checkoutMessage.type === 'success' ? 'text-green-800 dark:text-green-400' : 'text-red-800 dark:text-red-400'}>
-                    {checkoutMessage.text}
-                  </p>
-                </div>
-              </div>
-            )}
-
             {/* Balance (Issue #34: one prepaid dollar balance) */}
             <div className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm" data-testid="billing-balance">
               <p className="text-sm text-gray-500 dark:text-gray-400">Balance</p>
-              <p className="mt-1 text-3xl font-bold text-gray-900 dark:text-white">${formatBalanceUsd(tokenBalance)}</p>
+              <p className="mt-1 text-3xl font-bold text-gray-900 dark:text-white">${formatBalanceUsd(balanceUsdMicros)}</p>
+              <p className="mt-1 text-sm font-medium text-gray-700 dark:text-gray-300">Balance never expires.</p>
               <p className="mt-2 text-sm text-gray-600 dark:text-gray-400">
                 Chat answers cost $0.02 each. Transcription costs $0.01 per minute (Whisper $0.03), with a 1-minute minimum per video.
               </p>
             </div>
-
-            {/* Current Subscription Status */}
-            {subscriptionDetails?.hasSubscription && subscriptionDetails.subscription && (
-              <div className="mb-8 p-6 bg-white dark:bg-gray-800 border border-gray-200 dark:border-gray-700 rounded-lg shadow-sm">
-                <div className="flex items-center justify-between mb-4">
-                  <h2 className="text-lg font-semibold text-gray-900 dark:text-white">
-                    Current Subscription
-                  </h2>
-                  <Badge color={subscriptionDetails.subscription.status === 'active' ? 'green' : 'yellow'}>
-                    {subscriptionDetails.subscription.status}
-                  </Badge>
-                </div>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4 mb-4">
-                  <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Plan</p>
-                    <p className="font-medium text-gray-900 dark:text-white">{subscriptionDetails.subscription.planName}</p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Current Period</p>
-                    <p className="font-medium text-gray-900 dark:text-white">
-                      {new Date(subscriptionDetails.subscription.currentPeriodStart).toLocaleDateString()} - {new Date(subscriptionDetails.subscription.currentPeriodEnd).toLocaleDateString()}
-                    </p>
-                  </div>
-                  <div>
-                    <p className="text-sm text-gray-500 dark:text-gray-400">Renews</p>
-                    <p className="font-medium text-gray-900 dark:text-white">
-                      {subscriptionDetails.subscription.cancelAtPeriodEnd ? 'Cancels at period end' : new Date(subscriptionDetails.subscription.currentPeriodEnd).toLocaleDateString()}
-                    </p>
-                  </div>
-                </div>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  ${subscriptionDetails.subscription.priceMonthly}/month
-                </p>
-                {/* Tier Comparison List */}
-                {(() => {
-                  const currentPrice = subscriptionDetails.subscription!.priceMonthly;
-                  const otherPlans = subscriptionPlans.filter(p => p.priceMonthly !== currentPrice);
-                  if (otherPlans.length === 0) return null;
-                  return (
-                    <div className="mb-4">
-                      <p className="text-sm font-medium text-gray-700 dark:text-gray-300 mb-2">Other Plans</p>
-                      <div className="space-y-2">
-                        {otherPlans.map(plan => (
-                          <div key={plan.id} className="flex items-center justify-between py-2 px-3 bg-gray-50 dark:bg-gray-700 rounded-md">
-                            <div className="flex items-center gap-3">
-                              <span className="font-medium text-gray-900 dark:text-white text-sm">{plan.name}</span>
-                              <span className="text-gray-500 dark:text-gray-400 text-sm">${plan.priceMonthly}/mo</span>
-                              <span className="text-xs text-gray-400 dark:text-gray-500">
-                                adds ${formatBalanceUsd(plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN)}/mo
-                              </span>
-                            </div>
-                            <Badge color={plan.priceMonthly > currentPrice ? 'indigo' : 'zinc'}>
-                              {plan.priceMonthly > currentPrice ? 'Upgrade' : 'Downgrade'}
-                            </Badge>
-                          </div>
-                        ))}
-                      </div>
-                      <p className="text-xs text-gray-500 dark:text-gray-400 mt-2">
-                        To switch plans, use the Manage Subscription button below.
-                      </p>
-                    </div>
-                  );
-                })()}
-                <Button color="zinc" onClick={handleManageSubscription}>
-                  Manage Subscription
-                </Button>
-              </div>
-            )}
 
             {/* Balance notice: low, empty or needs a top-up */}
             {trialStatus && (
@@ -427,74 +254,26 @@ export default function BillingSettings({ authenticatedFetch, user: initialUser 
               </div>
             )}
 
-            {/* Subscription Plans */}
-            {!subscriptionDetails?.hasSubscription && subscriptionPlans.length > 0 && (
-              <div className="mb-8">
-                <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-2">
-                  Choose a Subscription Plan
-                </h2>
-                <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
-                  Subscribe to add credit to your balance every month
-                </p>
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                  {subscriptionPlans.map((plan) => (
-                    <div
-                      key={plan.id}
-                      className={`relative rounded-lg border-2 p-6 transition-all duration-200 ${plan.name === 'Pro' ? 'border-indigo-500 bg-indigo-50 dark:border-primary dark:bg-primary/10' : 'border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-800'} shadow-sm hover:shadow-md`}
-                    >
-                      {plan.name === 'Pro' && (
-                        <div className="absolute -top-3 left-1/2 transform -translate-x-1/2">
-                          <Badge color="indigo">Most Popular</Badge>
-                        </div>
-                      )}
-                      <div className="flex flex-col h-full">
-                        <h3 className="text-lg font-semibold text-gray-900 dark:text-white mb-1">
-                          {plan.name}
-                        </h3>
-                        <p className="text-sm text-gray-500 dark:text-gray-400 mb-4 min-h-[40px]">
-                          {plan.description}
-                        </p>
-                        <div className="mb-4">
-                          <span className="text-3xl font-bold text-gray-900 dark:text-white">
-                            ${plan.priceMonthly}
-                          </span>
-                          <span className="text-gray-500 dark:text-gray-400">/month</span>
-                        </div>
-                        <div className="mb-4 text-sm">
-                          <p className="font-medium text-gray-900 dark:text-white">
-                            Adds ${formatBalanceUsd(plan.tokensIncluded * LEGACY_MICROS_PER_TOKEN)} of credit each month
-                          </p>
-                          <p className="text-gray-500 dark:text-gray-400">
-                            {plan.widgetsIncluded} widgets included
-                          </p>
-                        </div>
-                        <ul className="flex-1 space-y-2 mb-6">
-                          {plan.features.map((feature, idx) => (
-                            <li key={idx} className="flex items-center text-sm text-gray-600 dark:text-gray-300">
-                              <svg className="w-4 h-4 text-green-500 mr-2 flex-shrink-0" fill="currentColor" viewBox="0 0 20 20">
-                                <path fillRule="evenodd" d="M16.707 5.293a1 1 0 010 1.414l-8 8a1 1 0 01-1.414 0l-4-4a1 1 0 011.414-1.414L8 12.586l7.293-7.293a1 1 0 011.414 0z" clipRule="evenodd" />
-                              </svg>
-                              {feature}
-                            </li>
-                          ))}
-                        </ul>
-                        <Button
-                          color={plan.name === 'Pro' ? 'indigo' : 'zinc'}
-                          onClick={() => handleSubscribe(plan.stripePriceId, plan.name)}
-                          disabled={checkoutLoading === plan.stripePriceId}
-                          className="w-full"
-                        >
-                          {checkoutLoading === plan.stripePriceId ? 'Redirecting...' : 'Subscribe'}
-                        </Button>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <p className="mt-4 text-sm text-gray-500 dark:text-gray-400 text-center">
-                  All plans are billed monthly. Cancel anytime from your subscription settings.
-                </p>
+            {/* Top-ups (Issue #34 P2) */}
+            <div className="mb-8" id="add-funds" data-testid="billing-topups">
+              <h2 className="text-lg font-semibold text-gray-900 dark:text-white mb-1">Add funds</h2>
+              <p className="text-sm text-gray-600 dark:text-gray-400 mb-4">
+                A one-time card payment through Stripe. No subscription; nothing renews.
+              </p>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                {TOPUP_TIERS.map(tier => (
+                  <Button
+                    key={tier}
+                    color={tier === 25 ? 'indigo' : 'zinc'}
+                    onClick={() => handleTopup(tier)}
+                    disabled={topupLoading !== null}
+                    className="w-full !py-4 text-lg"
+                  >
+                    {topupLoading === tier ? 'Redirecting…' : `Add $${tier}`}
+                  </Button>
+                ))}
               </div>
-            )}
+            </div>
 
             {/* Transaction History */}
             <div className="mb-8">

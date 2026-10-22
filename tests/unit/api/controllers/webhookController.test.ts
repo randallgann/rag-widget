@@ -74,191 +74,155 @@ const mockPlanFindOne = SubscriptionPlan.findOne as MockFn;
 const mockPlanFindByPk = SubscriptionPlan.findByPk as MockFn;
 const mockConstructEvent = stripeService.constructWebhookEvent as MockFn;
 
-describe('webhookController - product_surface integration (Phase 16 Plan 02)', () => {
+const makeRes = () => ({
+  status: jest.fn().mockReturnThis(),
+  json: jest.fn().mockReturnThis(),
+  send: jest.fn().mockReturnThis(),
+});
+
+describe('webhookController - Issue #34 R2: no product-surface flips', () => {
   let req: any;
   let res: any;
 
   beforeEach(() => {
     jest.clearAllMocks();
     req = { headers: { 'stripe-signature': 'sig_test' }, body: Buffer.from('raw') };
-    res = {
-      status: jest.fn().mockReturnThis(),
-      json: jest.fn().mockReturnThis(),
-      send: jest.fn().mockReturnThis(),
-    };
+    res = makeRes();
   });
 
-  // ------- checkout.session.completed -------
-
-  it('writes productSurface=creator on checkout.session.completed for Creator plan', async () => {
+  it('a subscription-mode checkout.session.completed for a Creator plan writes no productSurface (it only records the customer)', async () => {
     const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
-    const fakeUser = {
-      id: 'user-1',
-      stripeCustomerId: null,
-      productSurface: 'studio',
-      update: userUpdate,
-    };
-    mockUserFindByPk.mockResolvedValue(fakeUser);
+    mockUserFindByPk.mockResolvedValue({ id: 'user-1', stripeCustomerId: null, productSurface: 'studio', update: userUpdate });
     mockPlanFindOne.mockResolvedValue({ id: 'plan-creator', productSurface: 'creator', stripePriceId: 'price_creator' });
-
     mockConstructEvent.mockReturnValue({
       type: 'checkout.session.completed',
-      data: {
-        object: {
-          id: 'cs_test_1',
-          customer: 'cus_1',
-          metadata: { userId: 'user-1', priceId: 'price_creator' },
-        },
-      },
+      data: { object: { id: 'cs_test_1', mode: 'subscription', customer: 'cus_1', metadata: { userId: 'user-1', priceId: 'price_creator' } } },
     });
 
     await handleStripeWebhook(req, res);
 
-    expect(mockPlanFindOne).toHaveBeenCalledWith(expect.objectContaining({
-      where: expect.objectContaining({ stripePriceId: 'price_creator' })
-    }));
-    const surfaceCall = userUpdate.mock.calls.find((args: any[]) => args[0] && args[0].productSurface === 'creator');
-    expect(surfaceCall).toBeTruthy();
+    expect(userUpdate).toHaveBeenCalledWith({ stripeCustomerId: 'cus_1' });
+    expect(userUpdate.mock.calls.some((args: any[]) => args[0] && 'productSurface' in args[0])).toBe(false);
+    expect(mockPlanFindOne).not.toHaveBeenCalled();
+    expect(tokenTrackingService.creditBalance).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ received: true });
   });
 
-  it('does NOT write productSurface when checkout maps to legacy plan with productSurface=null', async () => {
+  it('customer.subscription.updated to a Studio plan writes no productSurface', async () => {
     const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
-    const fakeUser = {
-      id: 'user-2',
-      stripeCustomerId: 'cus_existing',
-      productSurface: 'studio',
-      update: userUpdate,
-    };
-    mockUserFindByPk.mockResolvedValue(fakeUser);
-    mockPlanFindOne.mockResolvedValue({ id: 'plan-legacy', productSurface: null, stripePriceId: 'price_legacy' });
-
-    mockConstructEvent.mockReturnValue({
-      type: 'checkout.session.completed',
-      data: {
-        object: {
-          id: 'cs_test_2',
-          customer: 'cus_existing',
-          metadata: { userId: 'user-2', priceId: 'price_legacy' },
-        },
-      },
-    });
-
-    await handleStripeWebhook(req, res);
-
-    const surfaceCall = userUpdate.mock.calls.find((args: any[]) => args[0] && 'productSurface' in args[0]);
-    expect(surfaceCall).toBeFalsy();
-  });
-
-  it('is idempotent: when user.productSurface already equals plan.productSurface, no surface update', async () => {
-    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
-    const fakeUser = {
-      id: 'user-3',
-      stripeCustomerId: 'cus_3',
-      productSurface: 'creator',
-      update: userUpdate,
-    };
-    mockUserFindByPk.mockResolvedValue(fakeUser);
-    mockPlanFindOne.mockResolvedValue({ id: 'plan-creator', productSurface: 'creator', stripePriceId: 'price_creator' });
-
-    mockConstructEvent.mockReturnValue({
-      type: 'checkout.session.completed',
-      data: {
-        object: {
-          id: 'cs_test_3',
-          customer: 'cus_3',
-          metadata: { userId: 'user-3', priceId: 'price_creator' },
-        },
-      },
-    });
-
-    await handleStripeWebhook(req, res);
-
-    const surfaceCall = userUpdate.mock.calls.find((args: any[]) => args[0] && 'productSurface' in args[0]);
-    expect(surfaceCall).toBeFalsy();
-  });
-
-  // ------- customer.subscription.updated -------
-
-  it('writes productSurface=studio in updateData on customer.subscription.updated for Studio plan', async () => {
-    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
-    const fakeUser = {
-      id: 'user-4',
-      subscriptionPlanId: 'plan-existing',
-      tokenBalance: 0,
-      update: userUpdate,
-    };
-    mockUserFindOne.mockResolvedValue(fakeUser);
+    mockUserFindOne.mockResolvedValue({ id: 'user-4', subscriptionPlanId: 'plan-existing', update: userUpdate });
     mockPlanFindOne.mockResolvedValue({ id: 'plan-studio', productSurface: 'studio', stripePriceId: 'price_studio', tokensIncluded: 1000, name: 'Studio' });
     mockPlanFindByPk.mockResolvedValue({ id: 'plan-existing', tokensIncluded: 1000, name: 'Existing' });
-
     mockConstructEvent.mockReturnValue({
       type: 'customer.subscription.updated',
       data: {
         object: {
-          id: 'sub_test_4',
-          status: 'active',
-          cancel_at_period_end: false,
-          start_date: 1700000000,
-          billing_cycle_anchor: 1702678400,
+          id: 'sub_test_4', status: 'active', cancel_at_period_end: false, start_date: 1700000000, billing_cycle_anchor: 1702678400,
           metadata: { userId: 'user-4' },
-          items: {
-            data: [{
-              id: 'si_test',
-              current_period_start: 1700000000,
-              current_period_end: 1702678400,
-              price: { id: 'price_studio' },
-            }],
-          },
+          items: { data: [{ id: 'si_test', current_period_start: 1700000000, current_period_end: 1702678400, price: { id: 'price_studio' } }] },
         },
       },
     });
 
     await handleStripeWebhook(req, res);
 
-    expect(userUpdate).toHaveBeenCalled();
     const updateData = userUpdate.mock.calls[0][0] as Record<string, unknown>;
-    expect(updateData.productSurface).toBe('studio');
+    expect(updateData.subscriptionPlanId).toBe('plan-studio');
+    expect('productSurface' in updateData).toBe(false);
+  });
+});
+
+describe('webhookController - Issue #34 P2: top-ups', () => {
+  let req: any;
+  let res: any;
+  const mockCredit = tokenTrackingService.creditBalance as MockFn;
+  const paidSession = (overrides: Record<string, unknown> = {}) => ({
+    id: 'cs_test_topup',
+    mode: 'payment',
+    payment_status: 'paid',
+    amount_total: 1_000,
+    customer: 'cus_1',
+    metadata: { user_id: 'user-7', tier: '10', amount_usd_micros: '10000000' },
+    ...overrides,
+  });
+  const deliver = async (session: unknown) => {
+    mockConstructEvent.mockReturnValue({ type: 'checkout.session.completed', data: { object: session } });
+    await handleStripeWebhook(req, res);
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    req = { headers: { 'stripe-signature': 'sig_test' }, body: Buffer.from('raw') };
+    res = makeRes();
+    mockUserFindByPk.mockResolvedValue({ id: 'user-7' });
+    mockCredit.mockResolvedValue({ usdMicros: 10_000_000, alreadyCredited: false, balanceUsdMicros: 10_000_000, tokenTransactionId: 'tt-1' });
   });
 
-  it('does NOT include productSurface in updateData on customer.subscription.updated for legacy plan', async () => {
-    const userUpdate = jest.fn<any>().mockResolvedValue(undefined);
-    const fakeUser = {
-      id: 'user-5',
-      subscriptionPlanId: 'plan-existing',
-      tokenBalance: 0,
-      update: userUpdate,
-    };
-    mockUserFindOne.mockResolvedValue(fakeUser);
-    mockPlanFindOne.mockResolvedValue({ id: 'plan-legacy', productSurface: null, stripePriceId: 'price_legacy', tokensIncluded: 1000, name: 'Legacy' });
-    mockPlanFindByPk.mockResolvedValue({ id: 'plan-existing', tokensIncluded: 1000, name: 'Existing' });
+  it('a paid top-up credits amount_total in micros as a topup row keyed on the Checkout session', async () => {
+    await deliver(paidSession());
 
+    expect(mockCredit).toHaveBeenCalledTimes(1);
+    expect(mockCredit).toHaveBeenCalledWith('user-7', 10_000_000, 'topup', 'Top-up: $10.00', { stripeCheckoutSessionId: 'cs_test_topup' });
+    expect(res.json).toHaveBeenCalledWith({ received: true });
+  });
+
+  it('a duplicate event is acknowledged 200 and credits nothing more (creditBalance finds the session row)', async () => {
+    await deliver(paidSession());
+    mockCredit.mockResolvedValueOnce({ usdMicros: 10_000_000, alreadyCredited: true, balanceUsdMicros: 10_000_000, tokenTransactionId: 'tt-1' });
+    await deliver(paidSession());
+
+    expect(mockCredit).toHaveBeenCalledTimes(2);
+    expect(mockCredit.mock.calls[1]).toEqual(mockCredit.mock.calls[0]);
+    expect(res.status).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledTimes(2);
+  });
+
+  it('the amount is Stripe amount_total, never the metadata; a mismatch is logged', async () => {
+    const { logger } = jest.requireMock('@/config/logger') as { logger: { warn: MockFn } };
+    await deliver(paidSession({ amount_total: 2_500, metadata: { user_id: 'user-7', tier: '100', amount_usd_micros: '100000000' } }));
+
+    expect(mockCredit).toHaveBeenCalledWith('user-7', 25_000_000, 'topup', 'Top-up: $25.00', { stripeCheckoutSessionId: 'cs_test_topup' });
+    expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('differs from metadata amount_usd_micros=100000000'));
+  });
+
+  it.each(['unpaid', 'no_payment_required'])('a session with payment_status %s credits nothing', async (payment_status) => {
+    await deliver(paidSession({ payment_status }));
+    expect(mockCredit).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ received: true });
+  });
+
+  it.each([
+    ['no metadata.user_id', { metadata: { tier: '10' } }],
+    ['amount_total 0', { amount_total: 0 }],
+    ['amount_total null', { amount_total: null }],
+  ])('%s credits nothing and is logged for reconciliation', async (_label, overrides) => {
+    const { logger } = jest.requireMock('@/config/logger') as { logger: { error: MockFn } };
+    await deliver(paidSession(overrides));
+    expect(mockCredit).not.toHaveBeenCalled();
+    expect(logger.error).toHaveBeenCalledWith(expect.stringContaining('reconcile by hand'));
+  });
+
+  it('an unknown user credits nothing and is logged (a retry would not help)', async () => {
+    mockUserFindByPk.mockResolvedValue(null);
+    await deliver(paidSession());
+    expect(mockCredit).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ received: true });
+  });
+
+  it('a failed credit answers 500 so Stripe retries', async () => {
+    mockCredit.mockRejectedValue(new Error('db down'));
+    await deliver(paidSession());
+    expect(res.status).toHaveBeenCalledWith(500);
+  });
+
+  it('payment_intent.succeeded (fired for every top-up) is no longer handled: nothing is credited from it', async () => {
     mockConstructEvent.mockReturnValue({
-      type: 'customer.subscription.updated',
-      data: {
-        object: {
-          id: 'sub_test_5',
-          status: 'active',
-          cancel_at_period_end: false,
-          start_date: 1700000000,
-          billing_cycle_anchor: 1702678400,
-          metadata: { userId: 'user-5' },
-          items: {
-            data: [{
-              id: 'si_test',
-              current_period_start: 1700000000,
-              current_period_end: 1702678400,
-              price: { id: 'price_legacy' },
-            }],
-          },
-        },
-      },
+      type: 'payment_intent.succeeded',
+      data: { object: { id: 'pi_1', metadata: { user_id: 'user-7', tokens_to_credit: '1000' } } },
     });
-
     await handleStripeWebhook(req, res);
-
-    expect(userUpdate).toHaveBeenCalled();
-    const updateData = userUpdate.mock.calls[0][0] as Record<string, unknown>;
-    expect('productSurface' in updateData).toBe(false);
+    expect(mockCredit).not.toHaveBeenCalled();
+    expect(res.json).toHaveBeenCalledWith({ received: true });
   });
 });
 

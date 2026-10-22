@@ -146,9 +146,19 @@ The old `users.token_balance` / `trial_tokens_remaining` / `token_transactions.t
 them at 316 micros per token).
 
 - **Credits** (`tokenTrackingService.creditBalance` / `creditUsd`): `signup_credit` ($5 for a new
-  account, D4, once), `topup` (P2), `x402_credit`, legacy `subscription_grant` /
+  account, D4, once), `topup`, `x402_credit`, legacy `subscription_grant` /
   `subscription_renewal` (ADDED, never set), `refund`. Each is idempotent on its handle (Checkout
   session, charge id, payment id or `idempotency_key`).
+- **Top-ups** (P2, the only way to add money; subscriptions are retired): `POST /api/billing/topup
+  {tier: 10|25|100}`. The server maps the tier (`services/billing/topups.ts`) and creates a
+  card-only, one-time Checkout session with inline `price_data` (no Stripe Price objects) and
+  metadata `user_id`/`tier`/`amount_usd_micros`. `checkout.session.completed` with
+  `mode=payment` and `payment_status=paid` credits Stripe's `amount_total` x 10,000 micros as a
+  `topup` row, once per `stripe_checkout_session_id` (the user row is locked; a Stripe retry finds
+  the row and adds nothing), and clears `payment_required`. `GET /api/billing/topup/status` tells
+  the Billing page when its session is credited. `create-checkout-session` answers 410.
+- **One kind of account** (R2): there is no Creator/Studio split. `users.product_surface` stays in
+  the schema, unread.
 - **Debits**: `ingest` and `consumption` (`debitUsd`, throws `InsufficientBalanceError` -> 402),
   and the per-answer fees `chat_fee` / `widget_fee` (`chargeFee`): idempotent per answer, never
   below zero (a short balance debits nothing and is logged).

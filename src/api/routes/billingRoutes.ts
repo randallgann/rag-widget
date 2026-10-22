@@ -13,10 +13,25 @@ router.get('/config', billingController.getStripeConfig);
 
 /**
  * @route   POST /api/billing/create-checkout-session
- * @desc    Create a Stripe Checkout session for subscription
+ * @desc    Retired (Issue #34 P2): answers 410 Gone, pointing to top-ups
  * @access  Private
  */
 router.post('/create-checkout-session', validateAuth0Token, requireAuth, billingController.createCheckoutSession);
+
+/**
+ * @route   POST /api/billing/topup
+ * @desc    Start a one-time $10/$25/$100 top-up (Stripe Checkout, card); body {tier}
+ * @access  Private
+ */
+router.post('/topup', validateAuth0Token, requireAuth, billingController.createTopup);
+
+/**
+ * @route   GET /api/billing/topup/status
+ * @desc    Whether the caller's top-up Checkout session has been credited yet
+ * @access  Private
+ * @query   session_id
+ */
+router.get('/topup/status', validateAuth0Token, requireAuth, billingController.getTopupStatus);
 
 /**
  * @route   POST /api/billing/create-portal-session

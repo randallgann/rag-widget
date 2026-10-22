@@ -6,7 +6,6 @@ import { StatusChangeEvent, useVideoProcessing } from '../../contexts/VideoProce
 import { VideoProcessingStatus } from '../../components/video-processing-status';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
 import { ModelSelector } from '../../components/model-selector';
-import { useSurface } from '../hooks/useSurface';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
@@ -111,7 +110,6 @@ interface VideoStats {
 const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetch, user: initialUser }) => {
   const { channelId } = useParams<{ channelId: string }>();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
-  const { isStudio } = useSurface(user);
   const [channel, setChannel] = useState<ChannelResponse | null>(null);
   const [videos, setVideos] = useState<VideoResponse[]>([]);
   const [selectedVideos, setSelectedVideos] = useState<Set<string>>(new Set());
@@ -1220,8 +1218,7 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         />
       </div>
 
-      {/* AI Model Selection — hidden for Creator-surface users (FLAG-02) */}
-      {isStudio && (
+      {/* AI Model Selection (every account; Issue #34 R2) */}
       <div className="mb-6">
         <ModelSelector
           contextId={channel?.folder?.slug || channelId!}
@@ -1230,7 +1227,6 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           userName={user?.email}
         />
       </div>
-      )}
 
       {/* Video Management Controls */}
       <div className="mb-4 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">

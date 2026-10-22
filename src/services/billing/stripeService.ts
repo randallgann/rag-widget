@@ -2,17 +2,7 @@ import Stripe from 'stripe';
 import User from '../../db/models/User';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
 import { logger } from '../../config/logger';
-
-// Get allowed price IDs from database - prevents price tampering
-const getAllowedPriceIdsFromDb = async (): Promise<string[]> => {
-  const plans = await SubscriptionPlan.findAll({
-    where: { isActive: true },
-    attributes: ['stripePriceId']
-  });
-  return plans
-    .map(plan => plan.stripePriceId)
-    .filter((id): id is string => Boolean(id));
-};
+import { TOPUP_PRODUCT_NAME, TopupAmount } from './topups';
 
 export class StripeService {
   private stripe: Stripe;
@@ -29,84 +19,49 @@ export class StripeService {
   }
 
   /**
-   * Validate that a price ID is in the allowed list (from database)
+   * Create a one-time Checkout session for a balance top-up (Issue #34 P2). Card only, so the
+   * payment is settled when checkout.session.completed arrives (no async payment methods). The
+   * amount comes from the server's tier table; the webhook credits Stripe's amount_total and
+   * reads the user from metadata.user_id. Subscriptions are retired: there is no subscription
+   * Checkout any more.
    */
-  async validatePriceId(priceId: string): Promise<boolean> {
-    const allowedPriceIds = await getAllowedPriceIdsFromDb();
-    return allowedPriceIds.includes(priceId);
-  }
-
-  /**
-   * Create a checkout session for subscription
-   */
-  async createCheckoutSession(
+  async createTopupSession(
     userId: string,
-    priceId: string,
+    amount: TopupAmount,
     successUrl: string,
     cancelUrl: string
   ): Promise<{ sessionId: string; url: string }> {
-    try {
-      // Validate price ID
-      if (!await this.validatePriceId(priceId)) {
-        throw new Error('Invalid price ID');
-      }
+    const customerId = await this.createCustomer(userId);
 
-      const user = await User.findByPk(userId);
-      if (!user) {
-        throw new Error('User not found');
-      }
-
-      // Ensure Stripe customer exists
-      let customerId = user.stripeCustomerId;
-      if (!customerId) {
-        const customer = await this.stripe.customers.create({
-          email: user.email,
-          name: user.name,
-          metadata: {
-            auth0_id: user.auth0Id,
-            user_id: userId
-          }
-        });
-        customerId = customer.id;
-        await user.update({ stripeCustomerId: customerId });
-      }
-
-      const session = await this.stripe.checkout.sessions.create({
-        customer: customerId,
-        mode: 'subscription',
-        line_items: [
-          {
-            price: priceId,
-            quantity: 1,
-          },
-        ],
-        success_url: `${successUrl}?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: cancelUrl,
-        // No trial_period_days - we use token-based trials
-        subscription_data: {
-          metadata: {
-            userId,
+    const session = await this.stripe.checkout.sessions.create({
+      customer: customerId,
+      mode: 'payment',
+      payment_method_types: ['card'],
+      line_items: [
+        {
+          quantity: 1,
+          price_data: {
+            currency: 'usd',
+            unit_amount: amount.amountCents,
+            product_data: { name: TOPUP_PRODUCT_NAME },
           },
         },
-        metadata: {
-          userId,
-        },
-      });
+      ],
+      success_url: `${successUrl}?topup=success&session_id={CHECKOUT_SESSION_ID}`,
+      cancel_url: `${cancelUrl}?topup=cancelled`,
+      metadata: {
+        user_id: userId,
+        tier: String(amount.tier),
+        amount_usd_micros: String(amount.usdMicros),
+      },
+    });
 
-      if (!session.url) {
-        throw new Error('Failed to create checkout session URL');
-      }
-
-      logger.info(`Created checkout session ${session.id} for user ${userId}`);
-
-      return {
-        sessionId: session.id,
-        url: session.url,
-      };
-    } catch (error: any) {
-      logger.error('Error creating checkout session:', error);
-      throw error;
+    if (!session.url) {
+      throw new Error('Failed to create checkout session URL');
     }
+
+    logger.info(`Created top-up checkout session ${session.id} for user ${userId} ($${amount.tier})`);
+    return { sessionId: session.id, url: session.url };
   }
 
   /**

@@ -18,8 +18,7 @@ jest.mock('@/services/billing/stripeService', () => ({
   __esModule: true,
   stripeService: {
     listSubscriptionsForCustomer: jest.fn(),
-    validatePriceId: jest.fn(),
-    createCheckoutSession: jest.fn(),
+    createTopupSession: jest.fn(),
     createPortalSession: jest.fn(),
     retrieveSubscription: jest.fn(),
     cancelSubscriptionAtPeriodEnd: jest.fn(),
@@ -54,7 +53,7 @@ jest.mock('@/db/models/SubscriptionPlan', () => ({
 
 jest.mock('@/db/models/TokenTransaction', () => ({
   __esModule: true,
-  default: { findAndCountAll: jest.fn(), create: jest.fn(), init: jest.fn() }
+  default: { findAndCountAll: jest.fn(), findOne: jest.fn(), create: jest.fn(), init: jest.fn() }
 }));
 
 jest.mock('@/db/models/ModelPricing', () => ({
@@ -90,7 +89,7 @@ jest.mock('@/config/environment', () => ({
 }));
 
 // Now import after mocks are set up
-import { getSubscriptionDetails, getTokenBalance, getTransactionHistory, getTrialStatus, initializeTrial, processChatMessage } from '@/api/controllers/billingController';
+import { createCheckoutSession, createTopup, getSubscriptionDetails, getTokenBalance, getTopupStatus, getTransactionHistory, getTrialStatus, initializeTrial, processChatMessage } from '@/api/controllers/billingController';
 import { tokenTrackingService } from '@/services/billing/tokenTrackingService';
 import TokenTransaction from '@/db/models/TokenTransaction';
 import { stripeService } from '@/services/billing/stripeService';
@@ -431,5 +430,94 @@ describe('Billing Controller - the dollar wallet (Issue #34)', () => {
     await initializeTrial(req, res, next);
     expect(res.status).toHaveBeenCalledWith(200);
     expect(firstJson().data).toMatchObject({ balanceUsd: '5.00' });
+  });
+});
+
+describe('Billing Controller - top-ups (Issue #34 P2)', () => {
+  let req: any;
+  let res: any;
+  let next: any;
+  const mockCreateTopupSession = stripeService.createTopupSession as MockFn;
+  const mockGetBalance = tokenTrackingService.getBalance as MockFn;
+  const mockTtFindOne = TokenTransaction.findOne as MockFn;
+  type JsonBody = { status: string; code?: string; message?: string; data: Record<string, unknown> };
+  const firstJson = () => (res.json as MockFn).mock.calls[0][0] as JsonBody;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    delete process.env.APP_BASE_URL;
+    req = { user: { userId: 'auth0|test-user-123' }, body: {}, query: {}, protocol: 'https', get: () => 'app.test' };
+    res = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
+    next = jest.fn();
+    mockGetUserByAuth0Id.mockResolvedValue({ id: 'user-1' });
+    mockCreateTopupSession.mockResolvedValue({ sessionId: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1' });
+  });
+
+  it.each([
+    [10, 1_000, 10_000_000],
+    [25, 2_500, 25_000_000],
+    [100, 10_000, 100_000_000],
+  ])('tier %p maps on the server to %p cents', async (tier, amountCents, usdMicros) => {
+    req.body = { tier };
+    await createTopup(req, res, next);
+
+    expect(mockCreateTopupSession).toHaveBeenCalledWith('user-1', { tier, amountCents, usdMicros },
+      'https://app.test/settings/billing', 'https://app.test/settings/billing');
+    expect(res.status).toHaveBeenCalledWith(200);
+    expect(firstJson().data).toMatchObject({ sessionId: 'cs_test_1', url: 'https://checkout.stripe.test/cs_test_1', tier });
+  });
+
+  it('an amount sent by the client is ignored: the price comes from the tier', async () => {
+    req.body = { tier: 10, amount: 1, amountCents: 1, unit_amount: 1, usdMicros: 1, price_data: { unit_amount: 1 } };
+    await createTopup(req, res, next);
+    expect(mockCreateTopupSession).toHaveBeenCalledWith('user-1', { tier: 10, amountCents: 1_000, usdMicros: 10_000_000 }, expect.any(String), expect.any(String));
+  });
+
+  it.each([undefined, 0, 5, 50, 1000, -10, 10.5, 'ten', '10.00', null])('tier %p is a 400 and no session is created', async (tier) => {
+    req.body = tier === undefined ? {} : { tier };
+    await createTopup(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(firstJson()).toMatchObject({ code: 'INVALID_TOPUP_TIER', message: 'Choose a top-up of $10, $25, $100.' });
+    expect(mockCreateTopupSession).not.toHaveBeenCalled();
+  });
+
+  it('the retired subscription checkout answers 410 and points to top-ups', async () => {
+    req.body = { surface: 'creator', priceId: 'price_creator' };
+    await createCheckoutSession(req, res);
+    expect(res.status).toHaveBeenCalledWith(410);
+    expect(firstJson()).toMatchObject({ code: 'SUBSCRIPTIONS_RETIRED' });
+    expect(firstJson().message).toContain('POST /api/billing/topup');
+    expect(mockCreateTopupSession).not.toHaveBeenCalled();
+  });
+
+  it('GET /topup/status: credited once the webhook wrote the row for this user and session', async () => {
+    req.query = { session_id: 'cs_test_1' };
+    mockTtFindOne.mockResolvedValue({ amountUsdMicros: 25_000_000 });
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 30_000_000, subscriptionStatus: 'none' });
+
+    await getTopupStatus(req, res, next);
+
+    expect(mockTtFindOne).toHaveBeenCalledWith({
+      where: { userId: 'user-1', transactionType: 'topup', stripeCheckoutSessionId: 'cs_test_1' },
+      attributes: ['amountUsdMicros'],
+    });
+    expect(firstJson().data).toMatchObject({ credited: true, amountUsd: '25.00', balanceUsd: '30.00' });
+  });
+
+  it('GET /topup/status: not yet credited (or another user\'s session) reads as not credited', async () => {
+    req.query = { session_id: 'cs_test_other' };
+    mockTtFindOne.mockResolvedValue(null);
+    mockGetBalance.mockResolvedValue({ balanceUsdMicros: 5_000_000, subscriptionStatus: 'none' });
+
+    await getTopupStatus(req, res, next);
+
+    expect(firstJson().data).toMatchObject({ credited: false, amountUsd: null, balanceUsd: '5.00' });
+  });
+
+  it.each([undefined, '', 'pi_123', 'cs_bad id', ['cs_a', 'cs_b']])('GET /topup/status: session_id %p is a 400', async (session_id) => {
+    req.query = { session_id };
+    await getTopupStatus(req, res, next);
+    expect(res.status).toHaveBeenCalledWith(400);
+    expect(mockTtFindOne).not.toHaveBeenCalled();
   });
 });

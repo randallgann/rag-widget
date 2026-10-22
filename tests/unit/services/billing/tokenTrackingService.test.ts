@@ -372,6 +372,28 @@ describe('TokenTrackingService credits (Issue #34: signup, top-ups, subscription
     expect(tx.commit).not.toHaveBeenCalled();
   });
 
+  it('P2: a top-up credits once per Checkout session (a Stripe retry finds the row and adds nothing)', async () => {
+    const user = wallet(0, 'payment_required');
+    ttFindOne.mockResolvedValueOnce(null);
+
+    const first = await service.creditBalance('u1', 10_000_000, 'topup', 'Top-up: $10.00', { stripeCheckoutSessionId: 'cs_test_1' });
+
+    expect(ttFindOne).toHaveBeenCalledWith({ where: { stripeCheckoutSessionId: 'cs_test_1' }, transaction: tx });
+    expect(first).toMatchObject({ alreadyCredited: false, usdMicros: 10_000_000, balanceUsdMicros: 10_000_000 });
+    expect(user.subscriptionStatus).toBe('none');
+    expect(ttCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ transactionType: 'topup', amountUsdMicros: 10_000_000, stripeCheckoutSessionId: 'cs_test_1', tokens: null }),
+      { transaction: tx }
+    );
+
+    ttFindOne.mockResolvedValueOnce({ id: 'tt-credit', amountUsdMicros: 10_000_000 });
+    const retry = await service.creditBalance('u1', 10_000_000, 'topup', 'Top-up: $10.00', { stripeCheckoutSessionId: 'cs_test_1' });
+
+    expect(retry).toMatchObject({ alreadyCredited: true, balanceUsdMicros: 10_000_000 });
+    expect(user.balanceUsdMicros).toBe(10_000_000);
+    expect(ttCreate).toHaveBeenCalledTimes(1);
+  });
+
   it('a credit is ADDED to the balance, never set (a subscription grant keeps the leftover)', async () => {
     const user = wallet(1_234_567, 'active');
     ttFindOne.mockResolvedValue(null);

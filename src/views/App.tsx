@@ -15,7 +15,7 @@ import { LibrarySkeleton } from '../components/loading/skeletons/LibrarySkeleton
 import { TableSkeleton } from '../components/loading/skeletons/TableSkeleton';
 import Dashboard from './dashboard';
 import AddChannelButton from './channelOnboarding';
-import { getLandingPageUrl } from '../utils/urlUtils';
+import { getLandingPageUrl, withoutRetiredCheckoutIntent } from '../utils/urlUtils';
 
 // Route-level code splitting. Defined once at module scope: creating React.lazy inside a
 // render callback makes a new component type on every App re-render, which remounts the
@@ -244,51 +244,11 @@ const App: React.FC = () => {
             setAccessToken(data.accessToken);
             logger.debug('Successfully exchanged state token for access token');
 
-            // Phase 16 D-P3: check for post-login checkout intent. Whitelist plan to
-            // 'creator' | 'studio' on the client too (defense-in-depth; server enforces).
-            const intent = urlParams.get('intent');
-            const planKey = urlParams.get('plan');
-            if (intent === 'checkout' && (planKey === 'creator' || planKey === 'studio')) {
-              logger.debug('Checkout intent detected after token exchange', { plan: planKey });
-              try {
-                const checkoutResp = await fetch('/api/billing/create-checkout-session', {
-                  method: 'POST',
-                  headers: {
-                    'Content-Type': 'application/json',
-                    'Authorization': `Bearer ${data.accessToken}`
-                  },
-                  credentials: 'include',
-                  body: JSON.stringify({ surface: planKey })
-                });
-
-                if (!checkoutResp.ok) {
-                  throw new Error(`Checkout session creation failed: ${checkoutResp.status}`);
-                }
-
-                const checkoutData = await checkoutResp.json();
-                const checkoutUrl = checkoutData?.data?.url || checkoutData?.url;
-                if (!checkoutUrl) {
-                  throw new Error('No checkout URL returned from server');
-                }
-
-                // Scrub intent/plan from the URL before redirecting so a back-button
-                // navigation does not retrigger checkout.
-                const scrubUrl = new URL(window.location.href);
-                scrubUrl.searchParams.delete('intent');
-                scrubUrl.searchParams.delete('plan');
-                window.history.replaceState({}, document.title, scrubUrl.toString());
-
-                window.location.href = checkoutUrl;
-                return; // navigation imminent
-              } catch (checkoutError) {
-                logger.error('Failed to start checkout after login:', checkoutError);
-                alert('Unable to start checkout. Please try again — your account has not been charged.');
-                // Scrub URL params even on failure to avoid retrigger loops
-                const scrubUrl = new URL(window.location.href);
-                scrubUrl.searchParams.delete('intent');
-                scrubUrl.searchParams.delete('plan');
-                window.history.replaceState({}, document.title, scrubUrl.toString());
-              }
+            // Issue #34 P2 (R2): subscriptions are retired, so a login carrying the old
+            // `intent=checkout&plan=…` lands on the dashboard; no checkout starts. Scrub the params.
+            const scrubbed = withoutRetiredCheckoutIntent(window.location.href);
+            if (scrubbed) {
+              window.history.replaceState({}, document.title, scrubbed);
             }
           }
           

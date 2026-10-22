@@ -5,7 +5,8 @@ import Channel from '../../db/models/Channel';
 import PaymentIntent from '../../db/models/PaymentIntent';
 import User from '../../db/models/User';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
-import { LEGACY_MICROS_PER_TOKEN } from '../../services/pricing/pricingService';
+import { LEGACY_MICROS_PER_TOKEN, microsToUsdString } from '../../services/pricing/pricingService';
+import { MICROS_PER_CENT } from '../../services/billing/topups';
 import sequelize from '../../config/db';
 import { stripeService } from '../../services/billing/stripeService';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
@@ -109,10 +110,6 @@ export const handleStripeWebhook = async (req: Request, res: Response): Promise<
   
   try {
     switch (event.type) {
-      case 'payment_intent.succeeded':
-        await handleSuccessfulPayment(event.data.object as Stripe.PaymentIntent);
-        break;
-
       case 'payment_intent.payment_failed':
         await handleFailedPayment(event.data.object as Stripe.PaymentIntent);
         break;
@@ -153,45 +150,6 @@ export const handleStripeWebhook = async (req: Request, res: Response): Promise<
   } catch (error: any) {
     logger.error('Error processing webhook:', error);
     return res.status(500).send('Webhook processing failed');
-  }
-};
-
-/**
- * Handle successful payment
- */
-const handleSuccessfulPayment = async (paymentIntent: Stripe.PaymentIntent): Promise<void> => {
-  try {
-    const userId = paymentIntent.metadata.user_id;
-    const tokensToCredit = parseInt(paymentIntent.metadata.tokens_to_credit);
-    
-    if (!userId || !tokensToCredit) {
-      logger.error('Missing required metadata in payment intent:', paymentIntent.id);
-      return;
-    }
-    
-    // Update payment intent status in database
-    await PaymentIntent.update(
-      { 
-        status: 'succeeded', 
-        completedAt: new Date(),
-        metadata: paymentIntent.metadata 
-      },
-      { where: { stripePaymentIntentId: paymentIntent.id } }
-    );
-    
-    // Legacy token pack (dead path, removed in Issue #34 P2): credited in dollars at the old rate.
-    await tokenTrackingService.creditBalance(
-      userId,
-      tokensToCredit * LEGACY_MICROS_PER_TOKEN,
-      'purchase',
-      `Purchase: ${paymentIntent.id}`,
-      { stripeChargeId: paymentIntent.id }
-    );
-
-    logger.info(`Credited payment ${paymentIntent.id} to user ${userId}`);
-  } catch (error: any) {
-    logger.error('Error handling successful payment:', error);
-    throw error;
   }
 };
 
@@ -249,10 +207,24 @@ const handleCanceledPayment = async (paymentIntent: Stripe.PaymentIntent): Promi
 };
 
 /**
- * Handle checkout.session.completed - user completed checkout
+ * Handle checkout.session.completed.
+ *
+ * A top-up (Issue #34 P2: mode 'payment', paid) credits the dollar balance once per Checkout
+ * session: creditBalance locks the user row, returns early when a ledger row already carries this
+ * stripe_checkout_session_id (a Stripe retry), and otherwise adds the money, writes the 'topup' row
+ * and clears payment_required, all in one transaction. The amount is Stripe's amount_total (what
+ * was actually charged), never the metadata.
+ *
+ * A subscription-mode session (retired; only a stray late event) keeps its old handling minus the
+ * product-surface flip (R2): it records the Stripe customer id.
  */
 const handleCheckoutCompleted = async (session: Stripe.Checkout.Session): Promise<void> => {
   try {
+    if (session.mode === 'payment') {
+      await handleTopupCompleted(session);
+      return;
+    }
+
     const userId = session.metadata?.userId;
     if (!userId) {
       logger.error('No userId in checkout session metadata:', session.id);
@@ -271,33 +243,55 @@ const handleCheckoutCompleted = async (session: Stripe.Checkout.Session): Promis
       await user.update({ stripeCustomerId: customerId });
     }
 
-    // Resolve priceId for product_surface lookup (Phase 16 D-M1)
-    // Prefer expanded line items, fall back to metadata.priceId set by createCheckoutSession
-    const priceId = (session as any).line_items?.data?.[0]?.price?.id
-      || session.metadata?.priceId
-      || null;
-
-    if (priceId) {
-      const plan = await SubscriptionPlan.findOne({
-        where: { stripePriceId: priceId }
-      });
-
-      // Only flip surface when the plan row carries a non-null productSurface (D-M2/D-L1)
-      // Idempotency: skip the write when the user's current surface already matches (D-M1)
-      if (plan && plan.productSurface !== null && user.productSurface !== plan.productSurface) {
-        await user.update({ productSurface: plan.productSurface });
-        logger.info(`Updated user ${userId} productSurface to ${plan.productSurface} from checkout session ${session.id}`);
-      } else if (plan && plan.productSurface === null) {
-        logger.info(`Checkout for legacy plan (productSurface=null); leaving user ${userId} surface untouched`);
-      }
-    } else {
-      logger.warn(`No priceId resolvable from checkout session ${session.id}; skipping surface update`);
-    }
-
     logger.info(`Checkout completed for user ${userId}, session ${session.id}`);
   } catch (error: any) {
     logger.error('Error handling checkout completed:', error);
     throw error;
+  }
+};
+
+const handleTopupCompleted = async (session: Stripe.Checkout.Session): Promise<void> => {
+  if (session.payment_status !== 'paid') {
+    logger.info(`Top-up session ${session.id} completed with payment_status=${session.payment_status}; nothing credited`);
+    return;
+  }
+
+  const userId = session.metadata?.user_id;
+  if (!userId) {
+    logger.error(`Paid top-up session ${session.id} has no metadata.user_id; nothing credited (reconcile by hand)`);
+    return;
+  }
+
+  const amountCents = session.amount_total;
+  if (!amountCents || amountCents <= 0) {
+    logger.error(`Paid top-up session ${session.id} has amount_total=${amountCents}; nothing credited (reconcile by hand)`);
+    return;
+  }
+  const usdMicros = amountCents * MICROS_PER_CENT;
+
+  const expected = Number(session.metadata?.amount_usd_micros);
+  if (expected !== usdMicros) {
+    logger.warn(`Top-up session ${session.id}: amount_total ${amountCents} cents (${usdMicros} micros) differs from metadata amount_usd_micros=${session.metadata?.amount_usd_micros}; crediting amount_total`);
+  }
+
+  const user = await User.findByPk(userId);
+  if (!user) {
+    logger.error(`Paid top-up session ${session.id} names user ${userId}, who does not exist; nothing credited (reconcile by hand)`);
+    return;
+  }
+
+  const result = await tokenTrackingService.creditBalance(
+    userId,
+    usdMicros,
+    'topup',
+    `Top-up: $${microsToUsdString(usdMicros)}`,
+    { stripeCheckoutSessionId: session.id }
+  );
+
+  if (result.alreadyCredited) {
+    logger.info(`Top-up session ${session.id} was already credited to user ${userId}; nothing added`);
+  } else {
+    logger.info(`Top-up session ${session.id}: credited ${usdMicros} USD micros to user ${userId}`);
   }
 };
 
@@ -445,11 +439,6 @@ const handleSubscriptionUpdateForUser = async (user: User, subscription: Stripe.
 
     if (plan) {
       updateData.subscriptionPlanId = plan.id;
-      // Phase 16 D-M2: only write surface when the plan row carries a non-null productSurface.
-      // Legacy plans (Starter/Pro/Business) have productSurface=null and must not flip user surface.
-      if (plan.productSurface !== null) {
-        updateData.productSurface = plan.productSurface;
-      }
     }
 
     // Handle upgrade: immediately add token difference

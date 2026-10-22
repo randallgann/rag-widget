@@ -5,6 +5,7 @@ import { tokenTrackingService } from '../../services/billing/tokenTrackingServic
 import { loadPricingConfig, microsToUsdString, queryFee } from '../../services/pricing/pricingService';
 import { insufficientBalanceBody, signedUsd, walletView } from '../../services/billing/walletDisplay';
 import { userService } from '../../services/userService';
+import { TOPUP_TIERS, topupAmountForTier } from '../../services/billing/topups';
 import SubscriptionPlan from '../../db/models/SubscriptionPlan';
 import TokenTransaction from '../../db/models/TokenTransaction';
 import User from '../../db/models/User';
@@ -356,100 +357,94 @@ export const processChatMessage = async (req: Request, res: Response, next: Next
 };
 
 /**
- * Create a checkout session for subscription
+ * Subscriptions are retired (Issue #34 P2): money comes in only as one-time top-ups.
  * @route POST /api/billing/create-checkout-session
  */
-export const createCheckoutSession = async (req: Request, res: Response, next: NextFunction) => {
+export const createCheckoutSession = async (_req: Request, res: Response) => {
+  return res.status(410).json({
+    status: 'error',
+    code: 'SUBSCRIPTIONS_RETIRED',
+    message: 'Subscriptions are no longer offered. Add funds with a one-time top-up: POST /api/billing/topup with {"tier": 10 | 25 | 100}.'
+  });
+};
+
+/**
+ * Start a one-time top-up (Issue #34 P2): $10, $25 or $100 through Stripe Checkout. The server
+ * maps the tier to the amount; any amount the client sends is ignored.
+ * @route POST /api/billing/topup
+ */
+export const createTopup = async (req: Request, res: Response, next: NextFunction) => {
   try {
     const auth0Id = (req as any).user?.userId;
     if (!auth0Id) {
-      return res.status(401).json({
+      return res.status(401).json({ status: 'error', message: 'User authentication required' });
+    }
+
+    const amount = topupAmountForTier((req.body as { tier?: unknown } | undefined)?.tier);
+    if (!amount) {
+      return res.status(400).json({
         status: 'error',
-        message: 'User authentication required'
+        code: 'INVALID_TOPUP_TIER',
+        message: `Choose a top-up of ${TOPUP_TIERS.map(t => `$${t}`).join(', ')}.`
       });
     }
 
-    // Get user from our database
     const user = await userService.getUserByAuth0Id(auth0Id);
     if (!user) {
-      return res.status(404).json({
-        status: 'error',
-        message: 'User not found'
-      });
+      return res.status(404).json({ status: 'error', message: 'User not found' });
     }
 
-    // Phase 16: accept either { surface: 'creator' | 'studio' } (preferred) or legacy { priceId }.
-    // When surface is provided, resolve the priceId server-side via SubscriptionPlan lookup so
-    // clients never send raw priceIds (T-16-11).
-    const { surface, priceId: bodyPriceId } = req.body as {
-      surface?: string;
-      priceId?: string;
-    };
-
-    let priceId: string | undefined;
-
-    if (surface !== undefined) {
-      // Whitelist to 'creator' | 'studio'
-      if (surface !== 'creator' && surface !== 'studio') {
-        return res.status(400).json({
-          status: 'error',
-          message: 'Invalid surface. Must be "creator" or "studio".'
-        });
-      }
-
-      const plan = await SubscriptionPlan.findOne({
-        where: { productSurface: surface, isActive: true }
-      });
-
-      if (!plan || !plan.stripePriceId) {
-        return res.status(400).json({
-          status: 'error',
-          message: 'No active plan available for this surface'
-        });
-      }
-
-      priceId = plan.stripePriceId;
-    } else if (bodyPriceId) {
-      // Backward compatibility: legacy callers may still send priceId directly.
-      priceId = bodyPriceId;
-    } else {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Missing surface or priceId in request body'
-      });
-    }
-
-    // Validate price ID
-    if (!await stripeService.validatePriceId(priceId)) {
-      return res.status(400).json({
-        status: 'error',
-        message: 'Invalid price ID'
-      });
-    }
-
-    // Get success/cancel URLs from environment or request
     const baseUrl = process.env.APP_BASE_URL || `${req.protocol}://${req.get('host')}`;
-    const successUrl = `${baseUrl}/settings/billing`;
-    const cancelUrl = `${baseUrl}/settings/billing`;
+    const returnUrl = `${baseUrl}/settings/billing`;
+    const result = await stripeService.createTopupSession(user.id, amount, returnUrl, returnUrl);
 
-    const result = await stripeService.createCheckoutSession(
-      user.id,
-      priceId,
-      successUrl,
-      cancelUrl
-    );
+    return res.status(200).json({
+      status: 'success',
+      data: { sessionId: result.sessionId, url: result.url, tier: amount.tier, amountUsd: microsToUsdString(amount.usdMicros) }
+    });
+  } catch (error: any) {
+    logger.error('Error creating top-up checkout session:', error);
+    next(error);
+  }
+};
 
-    logger.info(`Checkout session created for user ${user.id}: ${result.sessionId}`);
+/**
+ * Whether a top-up Checkout session has been credited yet (the webhook is asynchronous). Only the
+ * session's own user sees it; any other session reads as not credited.
+ * @route GET /api/billing/topup/status?session_id=cs_...
+ */
+export const getTopupStatus = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const auth0Id = (req as any).user?.userId;
+    if (!auth0Id) {
+      return res.status(401).json({ status: 'error', message: 'User authentication required' });
+    }
+    const sessionId = req.query.session_id;
+    if (typeof sessionId !== 'string' || !/^cs_[A-Za-z0-9_]{1,255}$/.test(sessionId)) {
+      return res.status(400).json({ status: 'error', message: 'A valid session_id is required' });
+    }
+
+    const user = await userService.getUserByAuth0Id(auth0Id);
+    if (!user) {
+      return res.status(404).json({ status: 'error', message: 'User not found' });
+    }
+
+    const row = await TokenTransaction.findOne({
+      where: { userId: user.id, transactionType: 'topup', stripeCheckoutSessionId: sessionId },
+      attributes: ['amountUsdMicros']
+    });
+    const balance = await tokenTrackingService.getBalance(user.id);
 
     return res.status(200).json({
       status: 'success',
       data: {
-        sessionId: result.sessionId,
-        url: result.url
+        credited: Boolean(row),
+        amountUsd: row ? microsToUsdString(row.amountUsdMicros ?? 0) : null,
+        ...(balance ? walletView(balance.balanceUsdMicros, balance.subscriptionStatus) : {})
       }
     });
   } catch (error: any) {
-    logger.error('Error creating checkout session:', error);
+    logger.error('Error reading top-up status:', error);
     next(error);
   }
 };

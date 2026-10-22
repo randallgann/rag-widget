@@ -42,3 +42,19 @@ export const handleLogout = async (authenticatedFetch: (url: string, options?: R
     window.location.href = getLandingPageUrl();
   }
 };
+
+/**
+ * The URL without a retired post-login checkout intent (`intent=checkout&plan=creator|studio`, from
+ * the landing page's old plan buttons), or null when there is none to remove. Subscriptions and
+ * the Creator/Studio split are gone (Issue #34 P2, R2): such a login lands on the dashboard, and no
+ * checkout starts.
+ */
+export const withoutRetiredCheckoutIntent = (href: string): string | null => {
+  const url = new URL(href);
+  if (!url.searchParams.has('intent') && !url.searchParams.has('plan')) {
+    return null;
+  }
+  url.searchParams.delete('intent');
+  url.searchParams.delete('plan');
+  return url.toString();
+};

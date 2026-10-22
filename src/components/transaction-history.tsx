@@ -216,14 +216,14 @@ export function TransactionHistory({
   return (
     <div className={className}>
       {/* Header */}
-      <div className="flex items-center justify-between mb-6">
+      <div className="flex flex-col gap-3 mb-6 sm:flex-row sm:items-center sm:justify-between">
         <h3 className="text-lg font-semibold text-gray-900 dark:text-white">
           Transaction History
         </h3>
         
         {showFilters && (
-          <div className="flex space-x-2 flex-wrap gap-1">
-            {['all', 'signup_credit', 'chat_fee', 'consumption', 'ingest', 'refund'].map((type) => (
+          <div className="flex flex-wrap gap-2">
+            {['all', 'topup', 'signup_credit', 'chat_fee', 'consumption', 'ingest', 'refund'].map((type) => (
               <Button
                 key={type}
                 color={selectedType === type ? 'indigo' : 'zinc'}
