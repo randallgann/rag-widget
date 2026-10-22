@@ -7,6 +7,20 @@ import { UploadProgress } from '@/components/upload-progress';
 import { FolderTree } from '@/components/folder-tree';
 import { useUpload } from '@/contexts/UploadContext';
 import { createLogger } from '../../utils/logger';
+import { PriceConfirmDialog } from '../../components/price-confirm-dialog';
+import { formatBalanceUsd } from '../../components/token-balance';
+import { UploadQuote } from '../../contexts/UploadContext';
+
+/** "Transcribe “Talk” (12 min, Whisper) for $0.36." — the price rounded UP to the cent. */
+export function uploadPriceSummary(title: string, quote: UploadQuote) {
+  const price = (Math.ceil(quote.price_usd_micros / 10_000) / 100).toFixed(2);
+  const tier = quote.quality === 'whisper' ? 'Whisper' : 'standard';
+  return {
+    summary: `Transcribe \u201c${title}\u201d (${quote.billed_minutes} min, ${tier}) for $${price}.`,
+    balanceUsd: formatBalanceUsd(quote.balance_usd_micros),
+    sufficientFunds: quote.sufficient_funds,
+  };
+}
 
 const logger = createLogger('UPLOAD');
 
@@ -30,7 +44,10 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
     getFileForJob,
     folders,
     createFolder,
-    deleteFolder
+    deleteFolder,
+    pendingPrice,
+    confirmPendingPrice,
+    cancelPendingPrice
   } = useUpload();
   
   const [selectedFolderId, setSelectedFolderId] = React.useState<string | undefined>(undefined);
@@ -135,6 +152,17 @@ const UploadPage: React.FC<UploadPageProps> = ({ authenticatedFetch, user: initi
           )}
         </div>
       </div>
+
+      <PriceConfirmDialog
+        open={pendingPrice !== null}
+        title="Transcribe this file"
+        quote={pendingPrice?.quote?.quote_id ? uploadPriceSummary(pendingPrice.title, pendingPrice.quote) : null}
+        notice={pendingPrice?.notice ?? null}
+        confirmLabel="Transcribe"
+        confirming={pendingPrice?.confirming ?? false}
+        onConfirm={confirmPendingPrice}
+        onClose={cancelPendingPrice}
+      />
     </>
   );
 };

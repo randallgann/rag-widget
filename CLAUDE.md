@@ -159,6 +159,23 @@ them at 316 micros per token).
   the Billing page when its session is credited. `create-checkout-session` answers 410.
 - **One kind of account** (R2): there is no Creator/Studio split. `users.product_surface` stays in
   the schema, unread.
+- **Paid work from the dashboard** (P3, D3): every transcription is priced first (a binding quote in
+  Redis, `dash:quote:` / `dash:upload-quote:` / `dash:content-quote:`, spent once with the
+  `quoteStore` Lua), confirmed in the price dialog, and debited before anything is queued; a
+  changed selection or expired quote answers 409 with a fresh quote, a short balance 402. Channel
+  videos: `POST /api/channels/:id/quote` then `/process {videoIds, quote_id}`
+  (`ingestJobService.acceptExisting`, a job with no API key; only pending/failed rows; NULL
+  durations re-fetched, live refused). Media uploads: probed at upload by `music-metadata` 12.2.3
+  in a worker thread (`services/uploads/mediaDurationWorker.mjs`, copied into dist by
+  `build:workers`); unreadable = refused + `upload_duration_unreadable`. Widget content (YouTube,
+  media) and its retries: `POST /api/widgets/:id/content/quote`. Each attempt is keyed
+  (`upload:<id>:<quote>`, `content:<id>:<quote>`) and refunded once on failure. Documents and URLs
+  are free. `add_source` (/v1, MCP) is charged through `accept()`.
+- **Widget answers** (D6): the owner pays $0.02 per delivered answer (`widget_fee`, keyed on the
+  assistant message), within the widget's daily cap (`widgets.daily_cap_usd_micros`, NULL = $1.00,
+  `GET/PUT /api/widgets/:id/billing`). The pre-flight runs before the guardrail; a visitor of a
+  paused widget gets 402 `assistant_unavailable` "This assistant is unavailable right now.";
+  guardrail rejections and demo widgets are free.
 - **Debits**: `ingest` and `consumption` (`debitUsd`, throws `InsufficientBalanceError` -> 402),
   and the per-answer fees `chat_fee` / `widget_fee` (`chargeFee`): idempotent per answer, never
   below zero (a short balance debits nothing and is logged).

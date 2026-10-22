@@ -293,6 +293,13 @@ export async function adoptDemoContent(
     const meta = contentSource.metadata as any;
     const youtubeUrl: string | undefined = meta?.youtubeUrl;
     if (youtubeUrl) {
+      // Issue #34 R14: adoption stays free (onboarding). Logged so its cost can be counted.
+      logger.info('demo_adoption_transcription', {
+        event: 'demo_adoption_transcription',
+        demoWidgetId,
+        userId: newUserId,
+        contentSourceId: contentSource.id,
+      });
       await transcriptionTriggerService.triggerTranscription(youtubeUrl, {
         modelType: 'openai',
         correlation: { content_source_id: contentSource.id },

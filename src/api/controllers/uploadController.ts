@@ -3,6 +3,35 @@ import { AppError } from '../middlewares/errorHandler';
 import { uploadService } from '../../services/uploadService';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
+import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
+import {
+  quoteUpload,
+  UploadDurationUnreadable,
+  UploadInsufficientBalance,
+  UploadQuoteConflict,
+} from '../../services/uploads/uploadBilling';
+
+/**
+ * Issue #34 P3-R6: the money answers of the upload processing endpoints. Nothing was charged in
+ * any of them: 422 the length can't be read, 409 a fresh price to confirm, 402 a short balance.
+ * Returns false for any other error (the caller passes it on).
+ */
+function sendUploadBillingError(res: Response, error: unknown): boolean {
+  if (error instanceof UploadDurationUnreadable) {
+    res.status(422).json({ success: false, code: 'DURATION_UNREADABLE', message: error.message });
+    return true;
+  }
+  if (error instanceof UploadQuoteConflict) {
+    res.status(409).json({ success: false, code: 'QUOTE_CHANGED', message: error.message, data: { quote: error.quote } });
+    return true;
+  }
+  if (error instanceof UploadInsufficientBalance) {
+    const body = insufficientBalanceBody(error.requiredUsdMicros, error.balanceUsdMicros, error.paymentRequired);
+    res.status(402).json({ ...body, success: false, data: { ...body.data, quote: error.quote } });
+    return true;
+  }
+  return false;
+}
 
 /**
  * Upload a file
@@ -161,7 +190,7 @@ export const startProcessing = async (req: Request, res: Response, next: NextFun
     }
 
     const { id } = req.params;
-    const { modelType, speakerDiarization, customVocabulary } = req.body;
+    const { modelType, speakerDiarization, customVocabulary, quote_id: quoteId } = req.body;
 
     // Get user from database
     const user = await userService.getUserByAuth0Id(req.user.userId);
@@ -175,6 +204,7 @@ export const startProcessing = async (req: Request, res: Response, next: NextFun
     // Start processing
     const updatedUpload = await uploadService.startProcessing({
       uploadId: upload.id,
+      quoteId,
       modelType,
       speakerDiarization,
       customVocabulary,
@@ -186,7 +216,32 @@ export const startProcessing = async (req: Request, res: Response, next: NextFun
       message: 'Processing started successfully',
     });
   } catch (error) {
+    if (sendUploadBillingError(res, error)) return;
     logger.error('Start processing error:', error);
+    next(error);
+  }
+};
+
+/**
+ * Price processing an upload with the chosen model (Issue #34 P3-R6): a binding quote for media,
+ * free for documents. Nothing is charged here.
+ * @route POST /api/uploads/:id/quote  body { modelType: 'fast' | 'accurate' }
+ */
+export const quoteProcessing = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    if (!req.user || !req.user.userId) {
+      throw new AppError('Unauthorized', 401);
+    }
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      throw new AppError('User not found', 404);
+    }
+    const upload = await uploadService.getUploadById(req.params.id, user.id);
+    const quote = await quoteUpload(user.id, upload, req.body?.modelType);
+    return res.status(200).json({ success: true, data: quote });
+  } catch (error) {
+    if (sendUploadBillingError(res, error)) return;
+    logger.error('Quote upload processing error:', error);
     next(error);
   }
 };

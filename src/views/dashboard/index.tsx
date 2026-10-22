@@ -6,7 +6,7 @@ import { ChannelOnboardingModal } from '@/views/channelOnboarding';
 import { Heading } from '@/components/heading';
 import { Text } from '@/components/text';
 import { Button } from '@/components/button';
-import { TokenBalance } from '../../components/token-balance';
+import { TokenBalance, formatBalanceUsd } from '../../components/token-balance';
 import { PageLoader } from '../../components/loading';
 import { createLogger } from '../../utils/logger';
 import {
@@ -134,6 +134,9 @@ const SetupGuide: React.FC<SetupGuideProps> = ({ onAddChannel }) => {
     </div>
   );
 };
+
+/** Under this balance the dashboard warns that widgets will stop answering (Issue #34 D6). */
+const LOW_BALANCE_WIDGET_WARNING_MICROS = 1_000_000;
 
 const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initialUser }) => {
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
@@ -518,6 +521,20 @@ const Dashboard: React.FC<DashboardProps> = ({ authenticatedFetch, user: initial
           </Button>
         </div>
       </div>
+
+      {/* Issue #34 D6: widget answers are paid from this balance; warn before it runs out */}
+      {!loading && widgets.length > 0 && tokenBalance < LOW_BALANCE_WIDGET_WARNING_MICROS && (
+        <div
+          className="mb-4 p-4 rounded-lg border border-amber-200 bg-amber-50 dark:border-amber-500/30 dark:bg-amber-500/10 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between"
+          role="status"
+          data-testid="widget-low-balance-banner"
+        >
+          <Text className="text-amber-800 dark:text-amber-300">
+            Your balance is ${formatBalanceUsd(tokenBalance)}. Your widgets stop answering at $0.00.
+          </Text>
+          <Button color="amber" href="/settings/billing#add-funds">Add funds</Button>
+        </div>
+      )}
 
       {/* Success Message */}
       {successMessage && (

@@ -9,6 +9,8 @@ import { ModelSelector } from '../../components/model-selector';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Button } from '../../components/button';
+import { PriceConfirmDialog } from '../../components/price-confirm-dialog';
+import { formatBalanceUsd } from '../../components/token-balance';
 import { Badge } from '../../components/badge';
 import { Table, TableHead, TableRow, TableHeader, TableBody, TableCell } from '../../components/table';
 import { Checkbox } from '../../components/checkbox';
@@ -105,6 +107,41 @@ interface VideoStats {
   processing: number;
   completed: number;
   failed: number;
+}
+
+/** POST /api/channels/:id/process's success body. */
+interface ProcessStarted {
+  data: { jobId: string; processingCount: number; videos?: Array<{ id: string }> };
+}
+
+/** POST /api/channels/:id/quote (Issue #34 P3): a binding price for processing the selection. */
+interface ProcessQuote {
+  quote_id: string | null;
+  videos: number;
+  billed_minutes: number;
+  price_usd_micros: number;
+  balance_usd_micros: number;
+  sufficient_funds: boolean;
+  not_processable: Array<{ video_id: string; title: string | null; reason: 'not_found' | 'completed' | 'in_progress' | 'live' }>;
+}
+
+const NOT_PROCESSABLE_LABELS: Record<ProcessQuote['not_processable'][number]['reason'], string> = {
+  completed: 'already processed',
+  in_progress: 'already processing',
+  live: 'live or upcoming: not available yet',
+  not_found: 'not found',
+};
+
+/** A price, rounded UP to the cent (never shown below what is charged). */
+const priceUsd = (micros: number) => (Math.ceil(micros / 10_000) / 100).toFixed(2);
+
+export function processQuoteSummary(quote: ProcessQuote) {
+  return {
+    summary: `Process ${quote.videos} video${quote.videos === 1 ? '' : 's'} (${quote.billed_minutes} min) for $${priceUsd(quote.price_usd_micros)}.`,
+    balanceUsd: formatBalanceUsd(quote.balance_usd_micros),
+    sufficientFunds: quote.sufficient_funds,
+    notes: quote.not_processable.map(n => `${n.title ?? 'A video'}: ${NOT_PROCESSABLE_LABELS[n.reason]}`),
+  };
 }
 
 const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetch, user: initialUser }) => {
@@ -869,9 +906,75 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
     logger.debug(`Registered ${processingVideos.length} videos that are already processing`);
   }, [videos]);
 
+  // Issue #34 P3: processing is paid. Every process request is priced first (a binding quote),
+  // confirmed in the dialog, then sent with its quote_id; the server debits exactly the quote.
+  const [processDialog, setProcessDialog] = useState<{
+    open: boolean; videoIds: string[]; quote: ProcessQuote | null; notice: string | null; confirming: boolean;
+  }>({ open: false, videoIds: [], quote: null, notice: null, confirming: false });
+  const processResolver = useRef<((result: ProcessStarted | null) => void) | null>(null);
+
+  const showProcessQuote = (videoIds: string[], quote: ProcessQuote | null, notice: string | null) => {
+    if (quote && quote.videos === 0) {
+      notice = notice ?? 'None of the selected videos can be processed.';
+    } else if (quote && !quote.quote_id) {
+      notice = 'Pricing is unavailable right now. Nothing was charged; try again in a moment.';
+    }
+    setProcessDialog({ open: true, videoIds, quote, notice, confirming: false });
+  };
+
+  /** Resolves with the process response once processing started, or null if the user cancelled. */
+  const confirmAndProcess = async (videoIds: string[]): Promise<ProcessStarted | null> => {
+    const response = await authenticatedFetch(`/api/channels/${channelId}/quote`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ videoIds })
+    });
+    const body = await response.json().catch(() => ({}));
+    if (!response.ok) {
+      throw new Error(body.message || `Failed to price the selection: ${response.status}`);
+    }
+    return new Promise(resolve => {
+      processResolver.current = resolve;
+      showProcessQuote(videoIds, body.data as ProcessQuote, null);
+    });
+  };
+
+  const closeProcessDialog = (result: ProcessStarted | null) => {
+    setProcessDialog(d => ({ ...d, open: false, confirming: false }));
+    processResolver.current?.(result);
+    processResolver.current = null;
+  };
+
+  const submitProcessDialog = async () => {
+    const { videoIds, quote } = processDialog;
+    if (!quote?.quote_id || quote.videos === 0) return;
+    setProcessDialog(d => ({ ...d, confirming: true }));
+    try {
+      const response = await authenticatedFetch(`/api/channels/${channelId}/process`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ videoIds, quote_id: quote.quote_id })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) {
+        closeProcessDialog(body);
+        return;
+      }
+      if ((response.status === 409 || response.status === 402) && body.data?.quote) {
+        // Nothing was charged: show the fresh price (409) or the short balance (402).
+        showProcessQuote(videoIds, body.data.quote as ProcessQuote, body.message ?? null);
+        return;
+      }
+      setProcessDialog(d => ({ ...d, confirming: false, notice: body.message || 'Could not start processing. Nothing was charged.' }));
+    } catch (error: unknown) {
+      logger.error('Error starting processing', error);
+      setProcessDialog(d => ({ ...d, confirming: false, notice: 'Could not start processing. Nothing was charged.' }));
+    }
+  };
+
   // Single source of truth for "can this video be queued for processing?".
-  // A failed video IS retryable — the backend (videoController.processChannelVideos)
-  // filters only by id/channel and never by processingStatus, so it accepts them.
+  // A failed video IS retryable (and charged again, Issue #34): the server processes pending and
+  // failed rows only.
   // This used to be duplicated as three separate `=== 'pending'` predicates (the
   // "N selected" label, the Process button's disabled state, and the submit handler),
   // which disagreed with the checkbox's own enabled/disabled rule: a user could tick a
@@ -902,15 +1005,8 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
 
       logger.debug(`Reprocessing video ${videoId} (current status: ${video.processingStatus})`);
 
-      const response = await authenticatedFetch(`/api/channels/${channelId}/process`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ videoIds: [videoId] })
-      });
-
-      if (!response.ok) {
-        throw new Error(`Failed to start reprocessing: ${response.status} ${response.statusText}`);
-      }
+      const started = await confirmAndProcess([videoId]);
+      if (!started) return;
 
       registerProcessingVideo(videoId, {
         videoId,
@@ -1014,20 +1110,9 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
         return;
       }
       
-      // Call the API to start processing
-      const response = await authenticatedFetch(`/api/channels/${channelId}/process`, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({ videoIds })
-      });
-      
-      if (!response.ok) {
-        throw new Error(`Failed to start processing: ${response.status} ${response.statusText}`);
-      }
-      
-      const data = await response.json();
+      // Price it, confirm it, then process it (Issue #34 P3: debited before anything is queued)
+      const data = await confirmAndProcess(videoIds);
+      if (!data) return;
       logger.debug('Processing started successfully', data);
       
       // Register started videos in the context
@@ -1548,6 +1633,17 @@ const ChannelDetailPage: React.FC<ChannelDetailPageProps> = ({ authenticatedFetc
           <Text color="subtle">Loading videos...</Text>
         </div>
       )}
+
+      <PriceConfirmDialog
+        open={processDialog.open}
+        title="Process videos"
+        quote={processDialog.quote && processDialog.quote.quote_id && processDialog.quote.videos > 0 ? processQuoteSummary(processDialog.quote) : null}
+        notice={processDialog.notice}
+        confirmLabel="Process"
+        confirming={processDialog.confirming}
+        onConfirm={submitProcessDialog}
+        onClose={() => closeProcessDialog(null)}
+      />
     </>
   );
 };

@@ -3,7 +3,6 @@ import { validateAuth0Token, requireAuth } from '../middlewares/auth';
 import {
   updateVideoSelection,
   updateBatchVideoSelection,
-  processChannelVideos,
   getVideoProcessingStatus,
   getBatchVideoProcessingStatus,
   getDetailedVideoProcessingStatus,
@@ -25,13 +24,6 @@ router.put('/:id/select', validateAuth0Token, requireAuth, updateVideoSelection)
  * @access  Private
  */
 router.put('/select-batch', validateAuth0Token, requireAuth, updateBatchVideoSelection);
-
-/**
- * @route   POST /api/channels/:channelId/process
- * @desc    Process selected videos in a channel
- * @access  Private
- */
-router.post('/channels/:channelId/process', validateAuth0Token, requireAuth, processChannelVideos);
 
 /**
  * @route   GET /api/videos/:id/status

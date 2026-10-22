@@ -47,6 +47,7 @@ interface StoredVideo {
   processingError: string | null;
   processingLastUpdated: Date | null;
   durationSeconds?: number;
+  ingestJobId?: string;
   createdAt: Date;
   destroy: () => Promise<void>;
 }
@@ -180,9 +181,11 @@ jest.mock('../../../../src/db/models/Video', () => ({
   __esModule: true,
   default: {
     findOne: jest.fn().mockImplementation((...args: unknown[]) => {
-      const options = args[0] as { where: { channelId: string; youtubeId: string } };
+      const options = args[0] as { where: { channelId?: string; ingestJobId?: string; youtubeId: string } };
+      const { where } = options;
       return Promise.resolve(videoStore.find(
-        v => v.channelId === options.where.channelId && v.youtubeId === options.where.youtubeId
+        v => v.youtubeId === where.youtubeId
+          && (where.ingestJobId ? v.ingestJobId === where.ingestJobId : v.channelId === where.channelId)
       ) || null);
     }),
     findByPk: jest.fn().mockImplementation((...args: unknown[]) =>
@@ -247,6 +250,34 @@ jest.mock('../../../../src/services/youtube/videoFetcher', () => {
     })
   };
 });
+
+// Issue #34 P3-R5: add_source is a charged ingest through ingestJobService.accept() (its pricing,
+// debit and refunds are unit-tested in ingestJobService.test.ts). Here accept() is a stand-in for
+// one video that keeps this suite about the HTTP contract: it creates the Source row, hands it to
+// the real pipeline entry point, and rejects what YouTube rejects, as the real one does.
+let jobCounter = 0;
+jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
+  __esModule: true,
+  ingestJobService: {
+    accept: jest.fn().mockImplementation(async (...args: unknown[]) => {
+      const [, channel, input] = args as [unknown, { id: string }, { url: string }];
+      const youtubeId = new URL(input.url).searchParams.get('v') as string;
+      jobCounter += 1;
+      const jobId = `job-${jobCounter}`;
+      if (youtubeId === UNKNOWN_YT_ID || youtubeId === PRIVATE_YT_ID) {
+        return { id: jobId, videosAccepted: 0, rejected: [{ videoId: youtubeId, reason: youtubeId === PRIVATE_YT_ID ? 'private' : 'not_found' }] };
+      }
+      const { default: VideoModel } = jest.requireMock('../../../../src/db/models/Video') as { default: { create: (a: object) => Promise<{ id: string }> } };
+      const video = await VideoModel.create({
+        youtubeId, channelId: channel.id, title: 'Never Gonna Give You Up', processingStatus: 'pending',
+        processingProgress: 0, processingError: null, durationSeconds: 213, ingestJobId: jobId,
+      });
+      const { videoProcessorService: processor } = jest.requireMock('../../../../src/services/processing/videoProcessor') as { videoProcessorService: { queueVideosForProcessing: (ids: string[]) => Promise<number> } };
+      await processor.queueVideosForProcessing([video.id]);
+      return { id: jobId, videosAccepted: 1, rejected: [] };
+    }),
+  },
+}));
 
 jest.mock('../../../../src/services/processing/videoProcessor', () => ({
   __esModule: true,

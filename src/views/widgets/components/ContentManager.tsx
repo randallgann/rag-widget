@@ -6,6 +6,8 @@ import { Button } from '../../../components/button';
 import { Badge } from '../../../components/badge';
 import { ContentList, ContentSourceItem } from './ContentList';
 import { AddContentModal, AddYouTubeData, AddDocumentData, AddUrlData } from './AddContentModal';
+import { PriceConfirmDialog } from '../../../components/price-confirm-dialog';
+import { formatBalanceUsd } from '../../../components/token-balance';
 import {
   PlusIcon,
   FunnelIcon,
@@ -37,6 +39,35 @@ interface ContentStats {
 }
 
 const logger = createLogger('CONTENT_MANAGER');
+
+/** POST /api/widgets/:id/content/quote (Issue #34 P3-R13). */
+interface ContentQuote {
+  quote_id: string | null;
+  free: boolean;
+  billed_minutes: number;
+  price_usd_micros: number;
+  balance_usd_micros: number;
+  sufficient_funds: boolean;
+}
+
+interface PendingContentPrice {
+  title: string;
+  quote: ContentQuote;
+  notice: string | null;
+  confirming: boolean;
+  run: (quoteId: string) => Promise<Response>;
+  resolve: (added: boolean) => void;
+}
+
+/** "Transcribe “Title” (12 min) for $0.12." — the price rounded UP to the cent. */
+export function contentPriceSummary(title: string, quote: ContentQuote) {
+  const price = (Math.ceil(quote.price_usd_micros / 10_000) / 100).toFixed(2);
+  return {
+    summary: `Transcribe \u201c${title}\u201d (${quote.billed_minutes} min) for $${price}.`,
+    balanceUsd: formatBalanceUsd(quote.balance_usd_micros),
+    sufficientFunds: quote.sufficient_funds,
+  };
+}
 
 /**
  * Main component for managing all content sources in a widget
@@ -112,19 +143,86 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
     return () => clearInterval(pollInterval);
   }, [content, fetchContent]);
 
-  /**
-   * Add YouTube video
-   */
-  const handleAddYouTube = async (data: AddYouTubeData) => {
-    const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/youtube`, {
+  // Issue #34 P3-R13: transcribing YouTube videos and media is paid. It is priced first (a
+  // binding quote), confirmed here, then sent with its quote_id. URLs and documents are free.
+  const [pendingPrice, setPendingPrice] = useState<PendingContentPrice | null>(null);
+
+  /** Price `quoteRequest`, confirm it if it costs anything, then run it. False if not confirmed. */
+  const priceAndRun = async (
+    quoteRequest: Record<string, unknown>,
+    title: string,
+    run: (quoteId: string | null) => Promise<Response>
+  ): Promise<boolean> => {
+    const quoteResponse = await authenticatedFetch(`/api/widgets/${widgetId}/content/quote`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data)
+      body: JSON.stringify(quoteRequest)
     });
+    const quoteBody = await quoteResponse.json().catch(() => ({}));
+    if (!quoteResponse.ok) {
+      throw new Error(quoteBody.message || 'Could not price this');
+    }
+    const quote = quoteBody.data as ContentQuote;
+    if (quote.free) {
+      const response = await run(null);
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.message || 'Request failed');
+      }
+      return true;
+    }
+    return new Promise<boolean>(resolve => {
+      setPendingPrice({
+        title, quote, run, resolve, confirming: false,
+        notice: quote.quote_id ? null : 'Pricing is unavailable right now. Nothing was charged; try again in a moment.',
+      });
+    });
+  };
 
-    if (!response.ok) {
-      const result = await response.json();
-      throw new Error(result.message || 'Failed to add YouTube video');
+  const confirmPendingPrice = async () => {
+    const pending = pendingPrice;
+    if (!pending?.quote.quote_id) return;
+    setPendingPrice({ ...pending, confirming: true });
+    try {
+      const response = await pending.run(pending.quote.quote_id);
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) {
+        setPendingPrice(null);
+        pending.resolve(true);
+        return;
+      }
+      if ((response.status === 409 || response.status === 402) && body.data?.quote) {
+        // Nothing was charged: show the fresh price (409) or the short balance (402)
+        setPendingPrice({ ...pending, quote: body.data.quote as ContentQuote, notice: body.message ?? null, confirming: false });
+        return;
+      }
+      setPendingPrice({ ...pending, notice: body.message || 'Could not start processing. Nothing was charged.', confirming: false });
+    } catch (err) {
+      logger.error('Error starting paid content', err);
+      setPendingPrice({ ...pending, notice: 'Could not start processing. Nothing was charged.', confirming: false });
+    }
+  };
+
+  const cancelPendingPrice = () => {
+    pendingPrice?.resolve(false);
+    setPendingPrice(null);
+  };
+
+  /**
+   * Add YouTube video (priced from YouTube's own duration, confirmed, then added)
+   */
+  const handleAddYouTube = async (data: AddYouTubeData) => {
+    const added = await priceAndRun(
+      { type: 'youtube', youtubeVideoId: data.youtubeVideoId },
+      data.title,
+      quoteId => authenticatedFetch(`/api/widgets/${widgetId}/content/youtube`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...data, quote_id: quoteId })
+      })
+    );
+    if (!added) {
+      throw new Error('Not added: the price was not confirmed. Nothing was charged.');
     }
 
     await fetchContent();
@@ -223,13 +321,18 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
    */
   const handleRetry = async (contentId: string) => {
     try {
-      const response = await authenticatedFetch(`/api/widgets/${widgetId}/content/${contentId}/retry`, {
-        method: 'POST'
-      });
-
-      if (!response.ok) {
-        throw new Error('Failed to retry processing');
-      }
+      // A YouTube or media retry is a new, paid attempt; a URL or document retry is free.
+      const title = content.find(c => c.id === contentId)?.title ?? 'this content';
+      const retried = await priceAndRun(
+        { contentId },
+        title,
+        quoteId => authenticatedFetch(`/api/widgets/${widgetId}/content/${contentId}/retry`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(quoteId ? { quote_id: quoteId } : {})
+        })
+      );
+      if (!retried) return;
 
       await fetchContent();
     } catch (err: any) {
@@ -337,6 +440,17 @@ export const ContentManager: React.FC<ContentManagerProps> = ({
         onAddYouTube={handleAddYouTube}
         onAddDocument={handleAddDocument}
         onAddUrl={handleAddUrl}
+      />
+
+      <PriceConfirmDialog
+        open={pendingPrice !== null}
+        title="Transcribe this content"
+        quote={pendingPrice?.quote.quote_id ? contentPriceSummary(pendingPrice.title, pendingPrice.quote) : null}
+        notice={pendingPrice?.notice ?? null}
+        confirmLabel="Transcribe"
+        confirming={pendingPrice?.confirming ?? false}
+        onConfirm={confirmPendingPrice}
+        onClose={cancelPendingPrice}
       />
     </div>
   );

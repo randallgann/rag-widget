@@ -5,6 +5,7 @@ import { UserProfileResponse } from '../../types/api';
 import { Heading } from '../../components/heading';
 import { Text } from '../../components/text';
 import { Badge } from '../../components/badge';
+import { WidgetPausedBadge, WidgetSpending, useWidgetBilling } from './components/WidgetSpending';
 import { Button } from '../../components/button';
 import { ModelSelector } from '../../components/model-selector';
 import { SystemDescriptionSettings } from '../../components/system-description-settings';
@@ -74,6 +75,8 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
   const { widgetId } = useParams<{ widgetId: string }>();
   const history = useHistory();
   const [user, setUser] = useState<UserProfileResponse['user'] | null>(initialUser || null);
+  // Issue #34 D6: what this widget spends of the owner's balance, and whether it is paused.
+  const { billing, setBilling } = useWidgetBilling(widgetId, authenticatedFetch);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [widget, setWidget] = useState<WidgetData | null>(null);
@@ -221,6 +224,7 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                   Kernel: {widget.kernelStatus}
                 </Badge>
               )}
+              <WidgetPausedBadge billing={billing} />
             </div>
             <Text className="text-gray-500">
               {widget.channel?.name ? `Channel: ${widget.channel.name}` : 'Widget-centric mode'}
@@ -469,6 +473,16 @@ const WidgetDetailPage: React.FC<WidgetDetailPageProps> = ({ authenticatedFetch,
                     <Text className="text-gray-600 dark:text-muted-foreground font-mono text-sm">{widget.qdrantCollectionName}</Text>
                   </div>
                 )}
+              </div>
+
+              {/* Spending: the daily cap and the paused state (Issue #34 D6) */}
+              <div className="mt-6 pt-6 border-t border-gray-200 dark:border-zinc-700">
+                <WidgetSpending
+                  widgetId={widgetId!}
+                  billing={billing}
+                  onChange={setBilling}
+                  authenticatedFetch={authenticatedFetch}
+                />
               </div>
 
               {/* AI Model Selection (every account; Issue #34 R2) */}

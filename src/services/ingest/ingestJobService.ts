@@ -12,6 +12,7 @@ import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmatic
 import { InsufficientBalanceError, tokenTrackingService } from '../billing/tokenTrackingService';
 import { budgetDenialProblem, checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { sourceList } from './sourceList';
+import { newQuoteId, restoreSpentQuote, spendQuote } from './quoteStore';
 import {
   billableMinutes,
   IngestQuality,
@@ -192,7 +193,6 @@ const LIMIT_DEFAULTS: IngestLimits = {
   quoteTtlSeconds: 900,
 };
 
-const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 
 
 function positiveInt(raw: string | undefined, fallback: number): number {
@@ -213,12 +213,8 @@ export function limits(env: NodeJS.ProcessEnv = process.env): IngestLimits {
   };
 }
 
-export function newQuoteId(): string {
-  const bytes = crypto.randomBytes(24);
-  let id = 'qt_';
-  for (let i = 0; i < 24; i++) id += BASE62[bytes[i] % 62];
-  return id;
-}
+// newQuoteId lives in quoteStore (shared with the dashboard, upload and widget-content quotes).
+export { newQuoteId };
 
 function quoteCacheKey(keyId: string, quoteId: string): string {
   return `v1:quote:${keyId}:${quoteId}`;
@@ -228,35 +224,6 @@ function quoteCacheKey(keyId: string, quoteId: string): string {
 function quoteUsedKey(keyId: string, quoteId: string): string {
   return `v1:quote-used:${keyId}:${quoteId}`;
 }
-
-/**
- * Spend a quote atomically: move it into its used marker, in one Redis script, so of any
- * number of concurrent callers exactly one gets 1. The marker holds `<claim>|<quote JSON>` and
- * keeps the quote's remaining TTL, so restoreQuote can give it back with its original expiry.
- */
-const CONSUME_QUOTE_LUA = `
-local quote = redis.call('GET', KEYS[1])
-if not quote then return 0 end
-local ttl = redis.call('PTTL', KEYS[1])
-if ttl < 1 then ttl = 1000 end
-redis.call('DEL', KEYS[1])
-redis.call('SET', KEYS[2], ARGV[1] .. '|' .. quote, 'PX', ttl)
-return 1`;
-
-/**
- * Give a spent quote back, only while its used marker still belongs to `claim`: an old
- * request can never reopen a quote another payment has since claimed, and a second restore
- * is a no-op. The quote returns with the marker's remaining TTL (its original expiry).
- */
-const RESTORE_QUOTE_LUA = `
-local marker = redis.call('GET', KEYS[2])
-local prefix = ARGV[1] .. '|'
-if not marker or string.sub(marker, 1, #prefix) ~= prefix then return 0 end
-local ttl = redis.call('PTTL', KEYS[2])
-redis.call('DEL', KEYS[2])
-if ttl < 1 then return 0 end
-redis.call('SET', KEYS[1], string.sub(marker, #prefix + 1), 'PX', ttl)
-return 1`;
 
 /**
  * A cached quote as accept() reads it: the x402 signed path (T3-P3) reads it once, BEFORE the
@@ -308,6 +275,94 @@ function validateInput(
   }
 
   return { sources: unique, perChannel, quality, excludeShorts: input.exclude_shorts ?? true, minDurationSeconds: minDuration };
+}
+
+/**
+ * Dashboard ingest (Issue #34 P3, D3). A creator's own channel rows are processed for the same
+ * price as /v1 ingest, at standard quality, from a binding quote held in a SESSION namespace
+ * (no API key): dash:quote:<userId>:<quoteId>. Processing debits exactly the quoted amount or
+ * answers 409 with a fresh quote; it never charges more than the dialog showed.
+ */
+export type NotProcessableReason = 'not_found' | 'completed' | 'in_progress' | 'live';
+
+export interface DashboardQuoteLine {
+  video_id: string;
+  youtube_id: string;
+  title: string;
+  duration_seconds: number | null;
+  billed_minutes: number;
+  price_usd: string;
+}
+
+export interface DashboardQuote {
+  quote_id: string | null;
+  quality: IngestQuality;
+  videos: number;
+  billed_minutes: number;
+  price_usd_micros: number;
+  price_usd: string;
+  lines: DashboardQuoteLine[];
+  not_processable: Array<{ video_id: string; title: string | null; reason: NotProcessableReason }>;
+  balance_usd: string;
+  balance_usd_micros: number;
+  sufficient_funds: boolean;
+  expires_at: string | null;
+}
+
+interface CachedDashboardQuote {
+  userId: string;
+  channelId: string;
+  /** The selection as the client sent it (sorted, distinct). process must present the same one. */
+  requestedIds: string[];
+  quality: IngestQuality;
+  pricing: PricingConfig;
+  priceUsdMicros: number;
+  billedMinutes: number;
+  videos: Array<{ id: string; youtubeId: string; durationSeconds: number | null }>;
+}
+
+/** process found the quote gone, spent, or no longer true: nothing was charged; show `quote`. */
+export class DashboardQuoteConflict extends Error {
+  constructor(public readonly quote: DashboardQuote, message: string) {
+    super(message);
+    this.name = 'DashboardQuoteConflict';
+  }
+}
+
+/** The wallet cannot cover the quote: nothing was charged. */
+export class DashboardInsufficientBalance extends Error {
+  constructor(
+    public readonly quote: DashboardQuote,
+    public readonly requiredUsdMicros: number,
+    public readonly balanceUsdMicros: number,
+    public readonly paymentRequired: boolean
+  ) {
+    super('insufficient balance');
+    this.name = 'DashboardInsufficientBalance';
+  }
+}
+
+/** The dashboard runs at standard quality: it has no Whisper choice (P3-R1). */
+export const DASHBOARD_QUALITY: IngestQuality = 'standard';
+
+const PROCESSABLE_STATUSES = ['pending', 'failed'] as const;
+
+/** The pending stage of a video waiting on another video's in-flight transcription (T2-P3). */
+const WAITING_CACHE_STAGE_NAME = 'waiting_cache';
+
+/** Internal: a quoted row left pending/failed between the check and the guarded update. */
+class DashboardRowsMoved extends Error {}
+
+function dashQuoteKey(userId: string, quoteId: string): string {
+  return `dash:quote:${userId}:${quoteId}`;
+}
+
+function dashQuoteUsedKey(userId: string, quoteId: string): string {
+  return `dash:quote-used:${userId}:${quoteId}`;
+}
+
+function distinctSorted(ids: string[]): string[] {
+  return Array.from(new Set(ids.filter(id => typeof id === 'string' && id.length > 0))).sort();
 }
 
 class IngestJobService {
@@ -624,12 +679,15 @@ class IngestJobService {
     if (!/^[A-Za-z0-9-]{1,64}$/.test(claim)) {
       throw new Error('quote claim must be an id');
     }
-    const spent = await redis.eval(
-      CONSUME_QUOTE_LUA, 2,
-      quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId),
-      claim
-    );
-    return Number(spent) === 1;
+    return this.spendQuoteKeys(quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId), claim);
+  }
+
+  private spendQuoteKeys(cacheKey: string, usedKey: string, claim: string): Promise<boolean> {
+    return spendQuote(cacheKey, usedKey, claim);
+  }
+
+  private restoreQuoteKeys(cacheKey: string, usedKey: string, claim: string): Promise<boolean> {
+    return restoreSpentQuote(cacheKey, usedKey, claim);
   }
 
   /**
@@ -639,16 +697,7 @@ class IngestJobService {
    * Never called for an unknown outcome or after a settle.
    */
   async restoreQuote(principal: ProgrammaticPrincipal, quoteId: string, claim: string): Promise<boolean> {
-    const redis = getRedisClient();
-    if (!redis) {
-      throw new Error('quote store unavailable');
-    }
-    const restored = await redis.eval(
-      RESTORE_QUOTE_LUA, 2,
-      quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId),
-      claim
-    );
-    return Number(restored) === 1;
+    return this.restoreQuoteKeys(quoteCacheKey(principal.keyId, quoteId), quoteUsedKey(principal.keyId, quoteId), claim);
   }
 
   /**
@@ -816,42 +865,7 @@ class IngestJobService {
       }
 
       if (createdVideoIds.length > 0) {
-        // Cosmetic (queued -> processing); a failure here must not stop the videos from
-        // being published, or committed, charged work would never run.
-        try {
-          await IngestJob.update({ status: 'processing' }, { where: { id: job.id, status: 'queued' } });
-        } catch (statusError: unknown) {
-          logger.warn(
-            `ingest job ${job.id}: could not mark processing; publishing anyway: ` +
-            `${statusError instanceof Error ? statusError.message : statusError}`
-          );
-        }
-        for (const videoId of createdVideoIds) {
-          let queued = 0;
-          let reason = 'not published';
-          try {
-            queued = await videoProcessorService.queueVideosForProcessing([videoId]);
-          } catch (error: unknown) {
-            reason = error instanceof Error ? error.message : String(error);
-          }
-          if (queued === 0) {
-            logger.error(`ingest job ${job.id}: failed to queue video ${videoId}: ${reason}`);
-            // The job is already committed and charged: never throw out of here, or the
-            // caller would see an error for a job that exists. Refund failures are logged.
-            try {
-              await Video.update(
-                { processingStatus: 'failed', processingError: `Failed to queue for processing: ${reason}` },
-                { where: { id: videoId } }
-              );
-              await this.onVideoTerminal(videoId, 'failed', `Failed to queue for processing: ${reason}`);
-            } catch (refundError: unknown) {
-              logger.error(
-                `ingest job ${job.id}: could not fail/refund unqueued video ${videoId}: ` +
-                `${refundError instanceof Error ? refundError.message : refundError}`
-              );
-            }
-          }
-        }
+        await this.publishJobVideos(job.id, createdVideoIds);
       }
     } catch (postCommitError: unknown) {
       logger.error(
@@ -868,6 +882,342 @@ class IngestJobService {
         `${readError instanceof Error ? readError.message : readError}`
       );
       return job;
+    }
+  }
+
+  /**
+   * Price the creator's selected channel rows (P3-R2, R3). Only pending or failed rows are
+   * processable; a completed or in-flight row is listed as not processable, so a mis-click can't
+   * pay twice. A NULL or 0 duration is re-fetched from YouTube first: still NULL bills the
+   * 1-minute minimum (as /v1); live or upcoming is refused. Cached for the quote TTL.
+   */
+  async dashboardQuote(userId: string, channel: Channel, videoIds: string[]): Promise<DashboardQuote> {
+    const requestedIds = distinctSorted(videoIds);
+    const rows = requestedIds.length
+      ? await Video.findAll({
+        where: { id: requestedIds, channelId: channel.id },
+        attributes: ['id', 'youtubeId', 'title', 'durationSeconds', 'processingStatus', 'processingStage'],
+      })
+      : [];
+    const byId = new Map(rows.map(r => [r.id, r]));
+    const notProcessable: DashboardQuote['not_processable'] = [];
+    const candidates: Video[] = [];
+    for (const id of requestedIds) {
+      const row = byId.get(id);
+      if (!row) {
+        notProcessable.push({ video_id: id, title: null, reason: 'not_found' });
+      } else if (row.processingStatus === 'completed') {
+        notProcessable.push({ video_id: id, title: row.title, reason: 'completed' });
+      } else if (row.processingStatus === 'processing' || row.processingStage === WAITING_CACHE_STAGE_NAME) {
+        notProcessable.push({ video_id: id, title: row.title, reason: 'in_progress' });
+      } else {
+        candidates.push(row);
+      }
+    }
+
+    const live = await this.refreshUnknownDurations(candidates);
+    const processable = candidates.filter(row => {
+      if (live.has(row.id)) {
+        notProcessable.push({ video_id: row.id, title: row.title, reason: 'live' });
+        return false;
+      }
+      return true;
+    });
+
+    const pricing = loadPricingConfig();
+    const priced = priceIngest(
+      processable.map(r => ({ youtubeId: r.id, durationSeconds: r.durationSeconds, alreadyInCollection: false })),
+      DASHBOARD_QUALITY,
+      pricing
+    );
+    const lim = limits();
+    const entry: CachedDashboardQuote = {
+      userId,
+      channelId: channel.id,
+      requestedIds,
+      quality: DASHBOARD_QUALITY,
+      pricing,
+      priceUsdMicros: priced.priceUsdMicros,
+      billedMinutes: priced.billedMinutes,
+      videos: processable.map(r => ({ id: r.id, youtubeId: r.youtubeId, durationSeconds: r.durationSeconds ?? null })),
+    };
+    const quoteId = processable.length > 0 ? await this.cacheDashboardQuote(entry, lim.quoteTtlSeconds) : null;
+    const { default: User } = await import('../../db/models/User');
+    const owner = await User.findByPk(userId, { attributes: ['id', 'balanceUsdMicros', 'subscriptionStatus'] });
+    const balance = owner?.balanceUsdMicros ?? 0;
+    const lineById = new Map(priced.lines.map(l => [l.youtubeId, l]));
+    return {
+      quote_id: quoteId,
+      quality: DASHBOARD_QUALITY,
+      videos: processable.length,
+      billed_minutes: priced.billedMinutes,
+      price_usd_micros: priced.priceUsdMicros,
+      price_usd: microsToUsdString(priced.priceUsdMicros),
+      lines: processable.map(r => {
+        const line = lineById.get(r.id);
+        return {
+          video_id: r.id,
+          youtube_id: r.youtubeId,
+          title: r.title,
+          duration_seconds: r.durationSeconds ?? null,
+          billed_minutes: line?.minutes ?? 1,
+          price_usd: microsToUsdString(line?.usdMicros ?? 0),
+        };
+      }),
+      not_processable: notProcessable,
+      balance_usd: microsToUsdString(balance),
+      balance_usd_micros: balance,
+      sufficient_funds: owner?.subscriptionStatus !== 'payment_required' && balance >= priced.priceUsdMicros,
+      expires_at: quoteId ? new Date(Date.now() + lim.quoteTtlSeconds * 1000).toISOString() : null,
+    };
+  }
+
+  /**
+   * Re-fetch the duration of rows that have none (NULL from the "basic" fallback import, or 0,
+   * which YouTube reports for live and upcoming videos), and store what YouTube now says.
+   * Returns the ids that are live or upcoming (still unprocessable). A row YouTube can't find
+   * keeps NULL and bills the minimum. A YouTube outage is a 503: pricing a long video at the
+   * minimum would under-quote it.
+   */
+  private async refreshUnknownDurations(rows: Video[]): Promise<Set<string>> {
+    const live = new Set<string>();
+    const unknown = rows.filter(r => r.durationSeconds === null || r.durationSeconds === undefined || r.durationSeconds === 0);
+    if (unknown.length === 0) return live;
+    let resolved: Awaited<ReturnType<typeof resolveVideos>>;
+    try {
+      resolved = await resolveVideos(unknown.map(r => r.youtubeId), { apiKey: config.youtube.apiKey });
+    } catch (error: unknown) {
+      if (error instanceof UrlResolveError && error.code === 'youtube_unavailable') {
+        throw youtubeUnavailable('Could not read the video lengths from YouTube. Try again in a moment.');
+      }
+      throw error;
+    }
+    const byYoutubeId = new Map(resolved.videos.map(v => [v.videoId, v]));
+    const liveYoutubeIds = new Set(resolved.rejected.filter(r => r.reason === 'live' || r.reason === 'upcoming').map(r => r.videoId));
+    for (const row of unknown) {
+      const found = byYoutubeId.get(row.youtubeId);
+      if (liveYoutubeIds.has(row.youtubeId) || (found && found.durationSeconds === 0) || (!found && row.durationSeconds === 0)) {
+        live.add(row.id);
+        continue;
+      }
+      if (found && found.durationSeconds > 0) {
+        await Video.update(
+          { durationSeconds: found.durationSeconds, duration: `PT${found.durationSeconds}S` },
+          { where: { id: row.id } }
+        );
+        row.durationSeconds = found.durationSeconds;
+      }
+    }
+    return live;
+  }
+
+  private async cacheDashboardQuote(entry: CachedDashboardQuote, ttlSeconds: number): Promise<string | null> {
+    const redis = getRedisClient();
+    if (!redis) return null;
+    const quoteId = newQuoteId();
+    try {
+      await redis.set(dashQuoteKey(entry.userId, quoteId), JSON.stringify(entry), 'EX', ttlSeconds);
+      return quoteId;
+    } catch (error: unknown) {
+      logger.warn(`dashboard quote cache unavailable; returning quote_id null: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  private async readDashboardQuote(userId: string, quoteId: string): Promise<CachedDashboardQuote | null> {
+    const redis = getRedisClient();
+    if (!redis || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) return null;
+    try {
+      const raw = await redis.get(dashQuoteKey(userId, quoteId));
+      if (!raw) return null;
+      const entry = JSON.parse(raw) as CachedDashboardQuote;
+      return entry.userId === userId && entry.pricing ? entry : null;
+    } catch (error: unknown) {
+      logger.warn(`dashboard quote cache read failed: ${error instanceof Error ? error.message : error}`);
+      return null;
+    }
+  }
+
+  /**
+   * Charge for and start processing the creator's own rows, from a binding dashboard quote
+   * (P3-R1, R2). In order:
+   *   1. the quote must exist, belong to this user and channel, and name the same selection;
+   *      every quoted row must still be pending or failed with the quoted duration. Otherwise
+   *      DashboardQuoteConflict with a fresh quote, and nothing is charged;
+   *   2. the quote is spent once (the /v1 Lua), so a double click can't charge twice;
+   *   3. ONE transaction: IngestJob (no API key) + debitUsd of exactly the quoted amount + the
+   *      rows linked to the job and reset to pending, guarded on their status. A short balance
+   *      gives the quote back and throws DashboardInsufficientBalance;
+   *   4. after commit, publishJobVideos (queue failures are failed and refunded).
+   * A reprocessed failed video is a new job and a new charge, as on /v1.
+   */
+  async acceptExisting(userId: string, channel: Channel, videoIds: string[], quoteId: string): Promise<IngestJob> {
+    if (channel.userId !== userId) {
+      throw problems.forbidden('That channel is not yours.');
+    }
+    const requestedIds = distinctSorted(videoIds);
+    const fresh = async (message: string) => new DashboardQuoteConflict(await this.dashboardQuote(userId, channel, requestedIds), message);
+
+    const entry = typeof quoteId === 'string' ? await this.readDashboardQuote(userId, quoteId) : null;
+    if (!entry) {
+      throw await fresh('The quote has expired. Review the new price.');
+    }
+    if (entry.channelId !== channel.id || entry.requestedIds.join(',') !== requestedIds.join(',')) {
+      throw await fresh('The selection changed since the quote. Review the new price.');
+    }
+    if (entry.videos.length === 0 || entry.priceUsdMicros <= 0) {
+      throw await fresh('Nothing in this selection can be processed.');
+    }
+
+    const quotedIds = entry.videos.map(v => v.id);
+    const current = await Video.findAll({
+      where: { id: quotedIds, channelId: channel.id },
+      attributes: ['id', 'durationSeconds', 'processingStatus', 'processingStage'],
+    });
+    const currentById = new Map(current.map(r => [r.id, r]));
+    const unchanged = entry.videos.every(v => {
+      const row = currentById.get(v.id);
+      return row
+        && (PROCESSABLE_STATUSES as readonly string[]).includes(row.processingStatus)
+        && row.processingStage !== WAITING_CACHE_STAGE_NAME
+        && (row.durationSeconds ?? null) === v.durationSeconds;
+    });
+    if (!unchanged) {
+      throw await fresh('Some videos changed since the quote. Review the new price.');
+    }
+
+    const claim = crypto.randomUUID();
+    const cacheKey = dashQuoteKey(userId, quoteId);
+    const usedKey = dashQuoteUsedKey(userId, quoteId);
+    if (!(await this.spendQuoteKeys(cacheKey, usedKey, claim))) {
+      throw await fresh('That quote was already used. Review the new price.');
+    }
+    const giveBack = async () => {
+      try {
+        await this.restoreQuoteKeys(cacheKey, usedKey, claim);
+      } catch (restoreError: unknown) {
+        logger.warn(`dashboard quote ${quoteId}: could not restore after a refusal: ${restoreError instanceof Error ? restoreError.message : restoreError}`);
+      }
+    };
+
+    const transaction = await sequelize.transaction();
+    let job: IngestJob;
+    try {
+      job = await IngestJob.create({
+        userId,
+        channelId: channel.id,
+        status: 'queued',
+        quality: entry.quality,
+        language: null,
+        videosRequested: entry.videos.length,
+        videosAccepted: entry.videos.length,
+        videosRejected: 0,
+        billedMinutes: entry.billedMinutes,
+        priceUsdMicros: entry.priceUsdMicros,
+        apiKeyId: null,
+        quoteId,
+        rejected: [],
+      }, { transaction });
+
+      await tokenTrackingService.debitUsd(
+        userId,
+        entry.priceUsdMicros,
+        `ingest:${job.id} (${entry.billedMinutes} min, ${entry.quality}, dashboard)`,
+        null,
+        job.id,
+        transaction
+      );
+
+      const [linked] = await Video.update(
+        {
+          ingestJobId: job.id,
+          processingStatus: 'pending',
+          processingProgress: 0,
+          processingError: null,
+          processingStage: null,
+          selectedForProcessing: true,
+        },
+        {
+          where: { id: quotedIds, channelId: channel.id, processingStatus: [...PROCESSABLE_STATUSES] },
+          transaction,
+        }
+      );
+      if (linked !== quotedIds.length) {
+        throw new DashboardRowsMoved();
+      }
+      await transaction.commit();
+    } catch (error: unknown) {
+      await transaction.rollback();
+      await giveBack();
+      if (error instanceof InsufficientBalanceError) {
+        throw new DashboardInsufficientBalance(
+          await this.dashboardQuote(userId, channel, requestedIds),
+          error.requiredUsdMicros,
+          error.balanceUsdMicros,
+          error.paymentRequired
+        );
+      }
+      if (error instanceof DashboardRowsMoved) {
+        throw await fresh('Some videos started processing since the quote. Review the new price.');
+      }
+      throw error;
+    }
+
+    try {
+      await tokenTrackingService.broadcastBalanceUpdate(userId);
+    } catch (broadcastError: unknown) {
+      logger.warn(`dashboard ingest ${job.id}: balance broadcast failed: ${broadcastError instanceof Error ? broadcastError.message : broadcastError}`);
+    }
+    await this.publishJobVideos(job.id, quotedIds);
+    try {
+      return (await IngestJob.findByPk(job.id)) || job;
+    } catch {
+      return job;
+    }
+  }
+
+  /**
+   * After a job's debit and rows are COMMITTED: mark it processing, then publish each video into
+   * the existing pipeline; a video that cannot be queued is failed and refunded through
+   * onVideoTerminal. Never throws (the caller's work is committed and charged). Shared by
+   * accept() and acceptExisting().
+   */
+  private async publishJobVideos(jobId: string, videoIds: string[]): Promise<void> {
+    // Cosmetic (queued -> processing); a failure here must not stop the videos from
+    // being published, or committed, charged work would never run.
+    try {
+      await IngestJob.update({ status: 'processing' }, { where: { id: jobId, status: 'queued' } });
+    } catch (statusError: unknown) {
+      logger.warn(
+        `ingest job ${jobId}: could not mark processing; publishing anyway: ` +
+        `${statusError instanceof Error ? statusError.message : statusError}`
+      );
+    }
+    for (const videoId of videoIds) {
+      let queued = 0;
+      let reason = 'not published';
+      try {
+        queued = await videoProcessorService.queueVideosForProcessing([videoId]);
+      } catch (error: unknown) {
+        reason = error instanceof Error ? error.message : String(error);
+      }
+      if (queued === 0) {
+        logger.error(`ingest job ${jobId}: failed to queue video ${videoId}: ${reason}`);
+        // The job is already committed and charged: never throw out of here, or the
+        // caller would see an error for a job that exists. Refund failures are logged.
+        try {
+          await Video.update(
+            { processingStatus: 'failed', processingError: `Failed to queue for processing: ${reason}` },
+            { where: { id: videoId } }
+          );
+          await this.onVideoTerminal(videoId, 'failed', `Failed to queue for processing: ${reason}`);
+        } catch (refundError: unknown) {
+          logger.error(
+            `ingest job ${jobId}: could not fail/refund unqueued video ${videoId}: ` +
+            `${refundError instanceof Error ? refundError.message : refundError}`
+          );
+        }
+      }
     }
   }
 

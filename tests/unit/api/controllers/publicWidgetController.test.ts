@@ -87,6 +87,15 @@ jest.mock('@/db/models/ChatSession', () => ({
   default: { update: mockFn() }
 }));
 
+// Issue #34 D6: the widget fee gate and charge (tested in publicWidgetController.billing.test.ts)
+jest.mock('@/services/billing/widgetBilling', () => ({
+  __esModule: true,
+  ASSISTANT_UNAVAILABLE: { status: 'error', code: 'assistant_unavailable', message: 'This assistant is unavailable right now.' },
+  isBillingExemptWidget: () => true,
+  widgetPreflight: () => Promise.resolve({ ok: true }),
+  chargeWidgetAnswer: () => Promise.resolve(null),
+}));
+
 // Now import after mocks are set up
 import { getWidgetConfig } from '@/api/controllers/publicWidgetController';
 import { uspService } from '@/services/usp';

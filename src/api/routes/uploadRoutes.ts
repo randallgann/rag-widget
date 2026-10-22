@@ -7,6 +7,7 @@ import {
   getUploadById,
   deleteUpload,
   startProcessing,
+  quoteProcessing,
   getProcessingStatus,
   searchUploads,
   getUploadStats,
@@ -65,10 +66,18 @@ router.get('/:id', validateAuth0Token, requireAuth, getUploadById);
 router.delete('/:id', validateAuth0Token, requireAuth, deleteUpload);
 
 /**
- * @route   POST /api/uploads/:id/process
- * @desc    Start processing an upload
+ * @route   POST /api/uploads/:id/quote
+ * @desc    Price processing an upload (Issue #34: media is charged by length; documents are free)
  * @access  Private
- * @body    modelType, speakerDiarization, customVocabulary
+ * @body    modelType
+ */
+router.post('/:id/quote', validateAuth0Token, requireAuth, quoteProcessing);
+
+/**
+ * @route   POST /api/uploads/:id/process
+ * @desc    Start processing an upload; media is debited the quoted price first
+ * @access  Private
+ * @body    modelType, speakerDiarization, customVocabulary, quote_id (media)
  */
 router.post('/:id/process', validateAuth0Token, requireAuth, startProcessing);
 

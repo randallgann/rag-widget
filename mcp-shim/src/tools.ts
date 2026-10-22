@@ -208,6 +208,8 @@ export const TOOLS: ToolDefinition[] = [
       'Add a source to a channel and begin background ingestion. Maps to ' +
       'POST /v1/channels/{channelId}/sources. Only `type: video` is processed today; ' +
       '`document` and `website` are reserved and return a 501 error until released. ' +
+      "Charged from the key owner's prepaid balance at the ingest rate: " + INGEST_PRICES + ' ' +
+      'A short balance returns a 402 error. ' +
       "Requires the key's `write` scope.",
     scope: 'write',
     readOnly: false,

@@ -84,7 +84,8 @@ class ContentSourceService {
   async createYouTubeContent(
     widgetId: string,
     userId: string,
-    dto: CreateYouTubeContentDto
+    dto: CreateYouTubeContentDto,
+    quoteId?: string
   ): Promise<ContentSource> {
     const widget = await this.validateWidgetAccess(widgetId, userId);
 
@@ -112,23 +113,10 @@ class ContentSourceService {
 
     logger.info(`Created YouTube content source ${contentSource.id} for widget ${widgetId}`);
 
-    // Publish processing job
-    // Include video_id for compatibility with YouTube transcriptor service
-    await this.publishProcessingJob({
-      contentSourceId: contentSource.id,
-      widgetId,
-      userId,
-      sourceType: 'youtube',
-      youtubeVideoId: dto.youtubeVideoId,
-      // The transcriptor only reads video_url / video.url — without it the job was
-      // acked and silently dropped.
-      video_url: `https://www.youtube.com/watch?v=${dto.youtubeVideoId}`,
-      // Legacy fields for transcriptor compatibility
-      video_id: dto.youtubeVideoId,
-      content_source_id: contentSource.id,  // For status update routing
-      // Echoed back on the completion so it routes to this content source exactly
-      correlation: { content_source_id: contentSource.id }
-    });
+    // Issue #34 P3-R13: paid before it is published (nothing is created when it can't be paid)
+    const paid = await this.payForNewContent(contentSource, quoteId);
+
+    await this.publishPaidAttempt(contentSource, paid, () => this.publishProcessingJob(this.youtubeJob(contentSource, dto.youtubeVideoId)));
 
     return contentSource;
   }
@@ -140,7 +128,8 @@ class ContentSourceService {
   async createUploadContent(
     widgetId: string,
     userId: string,
-    dto: CreateUploadContentDto
+    dto: CreateUploadContentDto,
+    quoteId?: string
   ): Promise<ContentSource> {
     const widget = await this.validateWidgetAccess(widgetId, userId);
 
@@ -168,8 +157,11 @@ class ContentSourceService {
 
     logger.info(`Created upload content source ${contentSource.id} for widget ${widgetId}`);
 
+    // Issue #34 P3-R13: a media file is paid before it is published; a document is free
+    const paid = await this.payForNewContent(contentSource, quoteId);
+
     // Publish processing job
-    await this.publishProcessingJob({
+    await this.publishPaidAttempt(contentSource, paid, () => this.publishProcessingJob({
       contentSourceId: contentSource.id,
       widgetId,
       userId,
@@ -180,7 +172,7 @@ class ContentSourceService {
       originalFilename: dto.originalFilename,
       fileSize: dto.fileSize,
       mimeType: dto.mimeType
-    });
+    }));
 
     return contentSource;
   }
@@ -350,7 +342,7 @@ class ContentSourceService {
   /**
    * Retry processing a failed content source
    */
-  async retry(contentSourceId: string, userId: string): Promise<ContentSource> {
+  async retry(contentSourceId: string, userId: string, quoteId?: string): Promise<ContentSource> {
     const content = await ContentSource.findByPk(contentSourceId);
 
     if (!content) {
@@ -365,6 +357,15 @@ class ContentSourceService {
       throw new Error('Can only retry failed content sources');
     }
 
+    // Issue #34 P3-R13: retrying a YouTube or media source is a new, paid attempt (URLs and
+    // documents stay free). Charged before anything changes; a refusal leaves it as it was.
+    // (Billing is imported lazily: a static import loads the models into suites that mock the db.)
+    const { chargeContentAttempt, contentTarget } = await import('./contentBilling');
+    const target = contentTarget(content);
+    const paid = target
+      ? (await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId), true)
+      : false;
+
     // Reset processing status
     await content.update({
       processingStatus: 'pending',
@@ -378,16 +379,11 @@ class ContentSourceService {
 
     if (content.sourceType === 'youtube') {
       const ytMeta = metadata as YouTubeMetadata;
-      await this.publishProcessingJob({
-        contentSourceId: content.id,
-        widgetId: content.widgetId,
-        userId: content.userId,
-        sourceType: 'youtube',
-        youtubeVideoId: ytMeta.youtubeVideoId
-      });
+      // The same job as the first attempt: without video_url the transcriptor dropped retries.
+      await this.publishPaidAttempt(content, paid, () => this.publishProcessingJob(this.youtubeJob(content, ytMeta.youtubeVideoId)));
     } else if (content.sourceType === 'upload') {
       const uploadMeta = metadata as UploadMetadata;
-      await this.publishProcessingJob({
+      await this.publishPaidAttempt(content, paid, () => this.publishProcessingJob({
         contentSourceId: content.id,
         widgetId: content.widgetId,
         userId: content.userId,
@@ -398,7 +394,7 @@ class ContentSourceService {
         originalFilename: uploadMeta.originalFilename,
         fileSize: uploadMeta.fileSize,
         mimeType: uploadMeta.mimeType
-      });
+      }));
     } else if (content.sourceType === 'url') {
       const urlMeta = metadata as UrlMetadata;
       await this.publishProcessingJob({
@@ -414,6 +410,57 @@ class ContentSourceService {
     logger.info(`Retried processing for content source ${contentSourceId}`);
 
     return content;
+  }
+
+  /** The transcriptor job for a YouTube content source (first attempt and retries alike). */
+  private youtubeJob(content: ContentSource, youtubeVideoId: string) {
+    return {
+      contentSourceId: content.id,
+      widgetId: content.widgetId,
+      userId: content.userId,
+      sourceType: 'youtube',
+      youtubeVideoId,
+      // The transcriptor only reads video_url / video.url — without it the job was
+      // acked and silently dropped.
+      video_url: `https://www.youtube.com/watch?v=${youtubeVideoId}`,
+      // Legacy fields for transcriptor compatibility
+      video_id: youtubeVideoId,
+      content_source_id: content.id,  // For status update routing
+      // Echoed back on the completion so it routes to this content source exactly
+      correlation: { content_source_id: content.id }
+    };
+  }
+
+  /**
+   * Charge a just-created source when it is paid content (Issue #34 P3-R13). If it can't be paid
+   * (no or stale quote, short balance, unknown length) the row is removed and the error rethrown:
+   * nothing was created and nothing charged.
+   */
+  private async payForNewContent(content: ContentSource, quoteId: string | undefined): Promise<boolean> {
+    const { chargeContentAttempt, contentTarget } = await import('./contentBilling');
+    const target = contentTarget(content);
+    if (!target) return false;
+    try {
+      await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId);
+      return true;
+    } catch (error) {
+      await content.destroy().catch(() => undefined);
+      throw error;
+    }
+  }
+
+  /** Publish a paid attempt; if publishing fails, refund it once and mark the source failed. */
+  private async publishPaidAttempt(content: ContentSource, paid: boolean, publish: () => Promise<void>): Promise<void> {
+    try {
+      await publish();
+    } catch (error) {
+      if (paid) {
+        await content.update({ processingStatus: 'failed', processingError: 'Could not be queued for processing' }).catch(() => undefined);
+        const { refundContentAttempt } = await import('./contentBilling');
+        await refundContentAttempt(content.id, 'could not be queued for processing');
+      }
+      throw error;
+    }
   }
 
   /**

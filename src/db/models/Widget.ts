@@ -96,6 +96,9 @@ export interface WidgetAttributes {
   isDemo: boolean;
   expiresAt: Date | null;
 
+  /** Issue #34 D6/Q4: what this widget may spend of its owner's balance per UTC day; NULL = the $1.00 default. */
+  dailyCapUsdMicros: number | null;
+
   retryCount: number;
   createdAt: Date;
   updatedAt: Date;
@@ -109,7 +112,7 @@ interface WidgetCreationAttributes extends Optional<WidgetAttributes,
   'qdrantCollectionStatus' | 'qdrantCollectionError' | 'qdrantCollectionName' |
   'qdrantCollectionCreatedAt' | 'qdrantCollectionLastUpdated' | 'retryCount' |
   'uspEnabled' | 'businessSector' | 'guardrailMode' | 'guardrailConfig' | 'homeViewConfig' |
-  'isDemo' | 'expiresAt'
+  'isDemo' | 'expiresAt' | 'dailyCapUsdMicros'
 > {}
 
 class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implements WidgetAttributes {
@@ -152,6 +155,8 @@ class Widget extends Model<WidgetAttributes, WidgetCreationAttributes> implement
   // Demo flow fields (migration 010)
   public isDemo!: boolean;
   public expiresAt!: Date | null;
+
+  public dailyCapUsdMicros!: number | null;
 
   public retryCount!: number;
   public createdAt!: Date;
@@ -365,6 +370,16 @@ Widget.init(
       type: DataTypes.DATE,
       allowNull: true,
       field: 'expires_at'
+    },
+    // Issue #34 (migration 020): NULL = the default cap ($1.00/day)
+    dailyCapUsdMicros: {
+      type: DataTypes.BIGINT,
+      allowNull: true,
+      field: 'daily_cap_usd_micros',
+      get(this: Widget): number | null {
+        const raw = this.getDataValue('dailyCapUsdMicros');
+        return raw === null || raw === undefined ? null : Number(raw);
+      }
     },
     retryCount: {
       type: DataTypes.INTEGER,

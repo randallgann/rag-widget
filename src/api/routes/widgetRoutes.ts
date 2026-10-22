@@ -15,6 +15,7 @@ import {
   initializeKernel,
   getKernelStatus
 } from '../controllers/widgetController';
+import { getWidgetBilling, updateWidgetBilling } from '../controllers/widgetBillingController';
 import {
   listContent,
   getContent,
@@ -22,7 +23,8 @@ import {
   addUpload,
   addUrl,
   deleteContent,
-  retryContent
+  retryContent,
+  quoteWidgetContent
 } from '../controllers/contentController';
 
 const router = Router();
@@ -104,6 +106,20 @@ router.get('/:id/embed-code', validateAuth0Token, requireAuth, getEmbedCode);
 router.put('/:id', validateAuth0Token, requireAuth, updateWidget);
 
 /**
+ * @route   GET /api/widgets/:id/billing
+ * @desc    The widget's daily cap, today's spend and whether it is paused (Issue #34 D6)
+ * @access  Private
+ */
+router.get('/:id/billing', validateAuth0Token, requireAuth, getWidgetBilling);
+
+/**
+ * @route   PUT /api/widgets/:id/billing
+ * @desc    Set the widget's daily cap in dollars ({dailyCapUsd}, null = the $1.00 default)
+ * @access  Private
+ */
+router.put('/:id/billing', validateAuth0Token, requireAuth, updateWidgetBilling);
+
+/**
  * @route   DELETE /api/widgets/:id
  * @desc    Delete a widget
  * @access  Private
@@ -143,8 +159,15 @@ router.get('/:widgetId/content', validateAuth0Token, requireAuth, listContent);
 router.get('/:widgetId/content/:contentId', validateAuth0Token, requireAuth, getContent);
 
 /**
+ * @route   POST /api/widgets/:widgetId/content/quote
+ * @desc    Price adding or retrying content (Issue #34: YouTube and media are charged; nothing charged here)
+ * @access  Private
+ */
+router.post('/:widgetId/content/quote', validateAuth0Token, requireAuth, quoteWidgetContent);
+
+/**
  * @route   POST /api/widgets/:widgetId/content/youtube
- * @desc    Add a YouTube video to a widget
+ * @desc    Add a YouTube video (Issue #34: charged; body carries the quote_id)
  * @access  Private
  */
 router.post('/:widgetId/content/youtube', validateAuth0Token, requireAuth, addYouTube);

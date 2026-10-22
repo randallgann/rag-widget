@@ -4,7 +4,8 @@ import Video from '../../db/models/Video';
 import Channel from '../../db/models/Channel';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
-import { videoProcessorService } from '../../services/processing/videoProcessor';
+import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
+import { ProblemError } from '../middlewares/problemDetails';
 import { kernelService } from '../../services/kernel/kernelService';
 import { resolveForChannel, collectionName } from '../../services/context/knowledgeContextResolver';
 
@@ -330,102 +331,105 @@ export const getDetailedVideoProcessingStatus = async (req: Request, res: Respon
   }
 };
 
+/** The caller's own channel, or 404 (session routes; the dashboard's processing endpoints). */
+async function ownChannelOr404(req: Request): Promise<{ userId: string; channel: Channel }> {
+  if (!req.user || !req.user.userId) {
+    throw new AppError('Unauthorized', 401);
+  }
+  const user = await userService.getUserByAuth0Id(req.user.userId);
+  if (!user) {
+    throw new AppError('User not found', 404);
+  }
+  const channel = await Channel.findOne({ where: { id: req.params.id, userId: user.id } });
+  if (!channel) {
+    throw new AppError('Channel not found or access denied', 404);
+  }
+  return { userId: user.id, channel };
+}
+
+/** A service ProblemError (e.g. YouTube unavailable, 503) in the dashboard's {status, message} shape. */
+function sendProblemAsDashboardError(res: Response, error: ProblemError) {
+  return res.status(error.status).json({ status: 'error', message: error.detail || error.title });
+}
+
+function requestedVideoIds(body: unknown): string[] {
+  const ids = (body as { videoIds?: unknown } | undefined)?.videoIds;
+  if (!Array.isArray(ids) || ids.length === 0 || !ids.every(id => typeof id === 'string' && id.length > 0)) {
+    throw new AppError('Select at least one video to process', 400);
+  }
+  if (ids.length > 500) {
+    throw new AppError('Select at most 500 videos at a time', 400);
+  }
+  return ids as string[];
+}
+
 /**
- * Initiate processing for selected videos in a channel
- * @route POST /api/channels/:channelId/process
+ * Price processing the selected videos (Issue #34 P3-R2): a binding quote, the dialog's
+ * "Process N videos (M min) for $X.XX". Nothing is charged here.
+ * @route POST /api/channels/:id/quote  body { videoIds }
+ */
+export const quoteChannelVideos = async (req: Request, res: Response, next: NextFunction) => {
+  try {
+    const { userId, channel } = await ownChannelOr404(req);
+    const videoIds = requestedVideoIds(req.body);
+    // Imported lazily: a static import pulls the ingest graph into suites that mock config/db.
+    const { ingestJobService } = await import('../../services/ingest/ingestJobService');
+    const quote = await ingestJobService.dashboardQuote(userId, channel, videoIds);
+    return res.status(200).json({ status: 'success', data: quote });
+  } catch (error) {
+    if (error instanceof ProblemError) return sendProblemAsDashboardError(res, error);
+    next(error);
+  }
+};
+
+/**
+ * Process the selected videos for exactly the quoted price (Issue #34 P3-R1/R2). The balance is
+ * debited before anything is queued. A changed selection or duration, or an expired or spent
+ * quote, answers 409 with a fresh quote; a short balance answers 402. Nothing is charged then.
+ * @route POST /api/channels/:id/process  body { videoIds, quote_id }
  */
 export const processChannelVideos = async (req: Request, res: Response, next: NextFunction) => {
   try {
-    if (!req.user || !req.user.userId) {
-      throw new AppError('Unauthorized', 401);
-    }
-    
-    // Extract channel ID from route params
-    // The parameter is named 'id' in the routes (:id/process), not 'channelId'
-    const { id } = req.params;
-    const { videoIds } = req.body;
-    
-    // Log the channel ID for debugging
-    logger.info(`Processing videos for channel ID: ${id}`);
-    
-    // Get user from our database
-    const user = await userService.getUserByAuth0Id(req.user.userId);
-    
-    if (!user) {
-      throw new AppError('User not found', 404);
-    }
-    
-    // Check if the channel belongs to the user
-    const channel = await Channel.findOne({
-      where: { 
-        id,
-        userId: user.id
-      }
-    });
-    
-    if (!channel) {
-      throw new AppError('Channel not found or access denied', 404);
-    }
-    
-    // If videoIds are provided, use them to filter videos from this channel
-    // Otherwise, get all selected videos for this channel
-    let videos;
-    if (videoIds && Array.isArray(videoIds) && videoIds.length > 0) {
-      videos = await Video.findAll({
-        where: {
-          id: videoIds,
-          channelId: id
-        }
-      });
-    } else {
-      videos = await Video.findAll({
-        where: {
-          channelId: id,
-          selectedForProcessing: true
-        }
+    const { userId, channel } = await ownChannelOr404(req);
+    const videoIds = requestedVideoIds(req.body);
+    const quoteId = (req.body as { quote_id?: unknown }).quote_id;
+    const { ingestJobService, DashboardQuoteConflict, DashboardInsufficientBalance } = await import('../../services/ingest/ingestJobService');
+
+    if (typeof quoteId !== 'string' || quoteId.length === 0) {
+      const quote = await ingestJobService.dashboardQuote(userId, channel, videoIds);
+      return res.status(409).json({
+        status: 'error',
+        code: 'QUOTE_REQUIRED',
+        message: 'Confirm the price before processing.',
+        data: { quote }
       });
     }
-    
-    if (videos.length === 0) {
-      throw new AppError('No videos selected for processing', 400);
-    }
-    
-    // Queue videos for processing using Pub/Sub
+
     try {
-      // Extract valid video IDs, ensuring they are not undefined
-      const videoIdsToProcess = videos.map(video => video.id).filter(Boolean);
-      
-      if (videoIdsToProcess.length === 0) {
-        throw new AppError('No valid video IDs to process', 400);
+      const job = await ingestJobService.acceptExisting(userId, channel, videoIds, quoteId);
+      logger.info(`Dashboard ingest job ${job.id}: ${job.videosAccepted} videos for $${(Number(job.priceUsdMicros) / 1e6).toFixed(6)} on channel ${channel.id}`);
+      return res.status(200).json({
+        status: 'success',
+        data: {
+          jobId: job.id,
+          processingCount: job.videosAccepted,
+          billedMinutes: job.billedMinutes,
+          priceUsd: (Number(job.priceUsdMicros) / 1e6).toFixed(2),
+        },
+        message: `Started processing ${job.videosAccepted} videos`
+      });
+    } catch (error: unknown) {
+      if (error instanceof DashboardQuoteConflict) {
+        return res.status(409).json({ status: 'error', code: 'QUOTE_CHANGED', message: error.message, data: { quote: error.quote } });
       }
-      
-      logger.info(`Attempting to queue ${videoIdsToProcess.length} videos for processing`);
-      
-      const queuedCount = await videoProcessorService.queueVideosForProcessing(videoIdsToProcess);
-      
-      logger.info(`Queued ${queuedCount} videos for processing via Pub/Sub for channel ${id}`);
-      
-      if (queuedCount === 0) {
-        throw new AppError('Failed to queue any videos for processing', 500);
+      if (error instanceof DashboardInsufficientBalance) {
+        const body = insufficientBalanceBody(error.requiredUsdMicros, error.balanceUsdMicros, error.paymentRequired);
+        return res.status(402).json({ ...body, data: { ...body.data, quote: error.quote } });
       }
-    } catch (error: any) {
-      logger.error(`Error queueing videos for processing: ${error.message}`);
-      throw new AppError(`Failed to queue videos for processing: ${error.message}`, 500);
+      throw error;
     }
-    
-    return res.status(200).json({
-      status: 'success',
-      data: {
-        processingCount: videos.length,
-        videos: videos.map(video => ({
-          id: video.id,
-          title: video.title,
-          processingStatus: video.processingStatus
-        }))
-      },
-      message: `Started processing ${videos.length} videos`
-    });
   } catch (error) {
+    if (error instanceof ProblemError) return sendProblemAsDashboardError(res, error);
     logger.error('Process channel videos error:', error);
     next(error);
   }

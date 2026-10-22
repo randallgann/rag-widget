@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react';
 import type { Message, WidgetConfig, ChatSession, ApiResponse } from '../types';
+import { isVisitorMessage, visitorErrorMessage } from '../utils/visitorError';
 
 interface UseChatWidgetOptions {
   apiKey: string;
@@ -150,7 +151,9 @@ export function useChatWidget(options: UseChatWidgetOptions): UseChatWidgetRetur
       );
 
       if (!response.ok) {
-        throw new Error(`Failed to send message: ${response.status}`);
+        // Issue #34: the visitor sees one polite line, never a status code or a billing error.
+        const body = await response.json().catch(() => null) as { message?: string } | null;
+        throw new Error(visitorErrorMessage(response.status, body?.message));
       }
 
       const reader = response.body?.getReader();
@@ -210,7 +213,9 @@ export function useChatWidget(options: UseChatWidgetOptions): UseChatWidgetRetur
         return;
       }
 
-      const error = err instanceof Error ? err : new Error('Failed to send message');
+      // Only the lines written for visitors reach the screen; anything else (network, session) reads as one line.
+      const message = err instanceof Error ? err.message : '';
+      const error = new Error(isVisitorMessage(message) ? message : visitorErrorMessage(undefined));
       setError(error);
       onError?.(error);
 

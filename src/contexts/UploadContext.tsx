@@ -101,7 +101,35 @@ export interface FileValidationResult {
   warnings?: string[];
 }
 
+/** POST /api/uploads/:id/quote (Issue #34 P3-R6): the binding price of processing a media upload. */
+export interface UploadQuote {
+  quote_id: string | null;
+  free: boolean;
+  quality: 'standard' | 'whisper' | null;
+  duration_seconds: number | null;
+  billed_minutes: number;
+  price_usd_micros: number;
+  balance_usd_micros: number;
+  sufficient_funds: boolean;
+}
+
+/** A media upload waiting for its price to be confirmed (the upload page shows the dialog). */
+export interface PendingUploadPrice {
+  jobId: string;
+  uploadId: string;
+  title: string;
+  metadata: UploadFile;
+  quote: UploadQuote | null;
+  notice: string | null;
+  confirming: boolean;
+}
+
 interface UploadContextType {
+  // Issue #34 P3-R6: media processing is paid; its price is confirmed first
+  pendingPrice: PendingUploadPrice | null;
+  confirmPendingPrice: () => Promise<void>;
+  cancelPendingPrice: () => void;
+
   // Current upload queue
   uploadJobs: UploadJob[];
   // User uploads from backend
@@ -318,8 +346,8 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
         processingStatus: 'processing',
       });
 
-      // Start processing automatically
-      await startProcessing(result.data.id, metadata);
+      // Start processing: documents at once (free); media after its price is confirmed
+      await startProcessing(result.data.id, metadata, jobId);
       
       // Refresh uploads list
       await fetchUploads();
@@ -332,26 +360,88 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     }
   }, [uploadJobs, updateUploadJob, authenticatedFetch]);
 
-  // Start processing
-  const startProcessing = useCallback(async (uploadId: string, metadata: UploadFile) => {
+  // Issue #34 P3-R6: media processing is charged by length, so it waits for a confirmed price.
+  const [pendingPrice, setPendingPrice] = useState<PendingUploadPrice | null>(null);
+
+  const sendProcess = useCallback(async (uploadId: string, metadata: UploadFile, quoteId: string | null) => {
+    return authenticatedFetch(`/api/uploads/${uploadId}/process`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        modelType: metadata.modelType || 'fast',
+        speakerDiarization: metadata.speakerDiarization || false,
+        customVocabulary: metadata.customVocabulary || [],
+        ...(quoteId ? { quote_id: quoteId } : {}),
+      }),
+    });
+  }, [authenticatedFetch]);
+
+  // Start processing: price it first; a document is free and starts at once
+  const startProcessing = useCallback(async (uploadId: string, metadata: UploadFile, jobId: string) => {
     try {
-      const response = await authenticatedFetch(`/api/uploads/${uploadId}/process`, {
+      const quoteResponse = await authenticatedFetch(`/api/uploads/${uploadId}/quote`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          modelType: metadata.modelType || 'fast',
-          speakerDiarization: metadata.speakerDiarization || false,
-          customVocabulary: metadata.customVocabulary || [],
-        }),
+        body: JSON.stringify({ modelType: metadata.modelType || 'fast' }),
       });
-
-      if (!response.ok) {
-        throw new Error('Failed to start processing');
+      const quoteBody = await quoteResponse.json().catch(() => ({}));
+      if (!quoteResponse.ok) {
+        // 422: the length couldn't be read, so it can't be priced or processed
+        updateUploadJob(jobId, { processingStatus: 'failed', processingError: quoteBody.message || 'Could not price this file.' });
+        return;
       }
+      const quote = quoteBody.data as UploadQuote;
+      if (quote.free) {
+        const response = await sendProcess(uploadId, metadata, null);
+        if (!response.ok) {
+          throw new Error('Failed to start processing');
+        }
+        return;
+      }
+      updateUploadJob(jobId, { processingStatus: 'pending' });
+      setPendingPrice({
+        jobId, uploadId, title: metadata.title, metadata, quote,
+        notice: quote.quote_id ? null : 'Pricing is unavailable right now. Nothing was charged; try again in a moment.',
+        confirming: false,
+      });
     } catch (error) {
       console.error('Error starting processing:', error);
     }
-  }, [authenticatedFetch]);
+  }, [authenticatedFetch, sendProcess, updateUploadJob]);
+
+  const confirmPendingPrice = useCallback(async () => {
+    const pending = pendingPrice;
+    if (!pending?.quote?.quote_id) return;
+    setPendingPrice({ ...pending, confirming: true });
+    try {
+      const response = await sendProcess(pending.uploadId, pending.metadata, pending.quote.quote_id);
+      const body = await response.json().catch(() => ({}));
+      if (response.ok) {
+        updateUploadJob(pending.jobId, { processingStatus: 'processing' });
+        setPendingPrice(null);
+        return;
+      }
+      if ((response.status === 409 || response.status === 402) && body.data?.quote) {
+        // Nothing was charged: show the fresh price (409) or the short balance (402)
+        setPendingPrice({ ...pending, quote: body.data.quote as UploadQuote, notice: body.message ?? null, confirming: false });
+        return;
+      }
+      setPendingPrice({ ...pending, notice: body.message || 'Could not start processing. Nothing was charged.', confirming: false });
+    } catch (error) {
+      console.error('Error starting processing:', error);
+      setPendingPrice({ ...pending, notice: 'Could not start processing. Nothing was charged.', confirming: false });
+    }
+  }, [pendingPrice, sendProcess, updateUploadJob]);
+
+  const cancelPendingPrice = useCallback(() => {
+    if (pendingPrice) {
+      updateUploadJob(pendingPrice.jobId, {
+        processingStatus: 'failed',
+        processingError: 'Not processed: the price was not confirmed. Nothing was charged.',
+      });
+    }
+    setPendingPrice(null);
+  }, [pendingPrice, updateUploadJob]);
 
   // Cancel upload
   const cancelUpload = useCallback((jobId: string) => {
@@ -593,6 +683,9 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
   }, [authenticatedFetch, isAuthenticated, hasAccessToken]);
 
   const contextValue: UploadContextType = {
+    pendingPrice,
+    confirmPendingPrice,
+    cancelPendingPrice,
     uploadJobs,
     uploads,
     folders,

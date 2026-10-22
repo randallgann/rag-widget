@@ -8,6 +8,92 @@ import {
   CreateUrlContentDto
 } from '../../services/content';
 import { ContentSourceType, ContentProcessingStatus } from '../../types/contentSource';
+import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
+import {
+  ContentInsufficientBalance,
+  ContentNotPriceable,
+  ContentQuoteConflict,
+  ContentTarget,
+  contentTarget,
+  isDocumentFormat,
+  quoteContent,
+} from '../../services/content/contentBilling';
+import ContentSource from '../../db/models/ContentSource';
+
+/**
+ * Issue #34 P3-R13: the money answers of the widget content endpoints. Nothing was charged in any
+ * of them: 4xx/503 can't be priced, 409 a fresh price to confirm, 402 a short balance.
+ * Returns false for any other error.
+ */
+function sendContentBillingError(res: Response, error: unknown): boolean {
+  if (error instanceof ContentNotPriceable) {
+    res.status(error.status).json({ status: 'error', code: 'NOT_PRICEABLE', message: error.message });
+    return true;
+  }
+  if (error instanceof ContentQuoteConflict) {
+    res.status(409).json({ status: 'error', code: 'QUOTE_CHANGED', message: error.message, data: { quote: error.quote } });
+    return true;
+  }
+  if (error instanceof ContentInsufficientBalance) {
+    const body = insufficientBalanceBody(error.requiredUsdMicros, error.balanceUsdMicros, error.paymentRequired);
+    res.status(402).json({ ...body, data: { ...body.data, quote: error.quote } });
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Price adding (or retrying) widget content (Issue #34 P3-R13). Nothing is charged here.
+ * @route POST /api/widgets/:widgetId/content/quote
+ *   body { type: 'youtube', youtubeVideoId } | { type: 'upload', gcsPath, format } | { contentId } (a retry)
+ */
+export const quoteWidgetContent = async (req: Request, res: Response, next: NextFunction): Promise<void> => {
+  try {
+    const { widgetId } = req.params;
+    if (!req.user || !req.user.userId) {
+      res.status(401).json({ status: 'error', message: 'Unauthorized' });
+      return;
+    }
+    const user = await userService.getUserByAuth0Id(req.user.userId);
+    if (!user) {
+      res.status(401).json({ status: 'error', message: 'User not found' });
+      return;
+    }
+    const body = (req.body || {}) as { type?: string; youtubeVideoId?: string; gcsPath?: string; format?: string; contentId?: string };
+
+    let target: ContentTarget | null;
+    if (body.contentId) {
+      const source = await ContentSource.findByPk(body.contentId);
+      if (!source || source.userId !== user.id || source.widgetId !== widgetId) {
+        res.status(404).json({ status: 'error', message: 'Content source not found or access denied' });
+        return;
+      }
+      target = contentTarget(source);
+    } else if (body.type === 'youtube' && typeof body.youtubeVideoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(body.youtubeVideoId)) {
+      target = { kind: 'youtube', youtubeVideoId: body.youtubeVideoId };
+    } else if (body.type === 'upload' && typeof body.gcsPath === 'string' && body.gcsPath) {
+      target = isDocumentFormat(body.format) ? null : { kind: 'upload', gcsPath: body.gcsPath };
+    } else if (body.type === 'url') {
+      target = null;
+    } else {
+      res.status(400).json({ status: 'error', message: 'Say what to price: {type: "youtube", youtubeVideoId}, {type: "upload", gcsPath, format} or {contentId}.' });
+      return;
+    }
+
+    // The caller must own the widget (the same check adding content runs).
+    await contentSourceService.findAllByWidget(widgetId, user.id, {});
+    const quote = await quoteContent(user.id, widgetId, target);
+    res.status(200).json({ status: 'success', data: quote });
+  } catch (error: any) {
+    if (sendContentBillingError(res, error)) return;
+    logger.error('Error pricing widget content:', error);
+    if (error.message?.includes('not found') || error.message?.includes('access denied')) {
+      res.status(404).json({ status: 'error', message: 'Widget not found or access denied' });
+      return;
+    }
+    next(error);
+  }
+};
 
 /**
  * Get all content sources for a widget
@@ -134,7 +220,7 @@ export const addYouTube = async (req: Request, res: Response, next: NextFunction
       durationSeconds
     };
 
-    const contentSource = await contentSourceService.createYouTubeContent(widgetId, user.id, dto);
+    const contentSource = await contentSourceService.createYouTubeContent(widgetId, user.id, dto, req.body.quote_id);
 
     res.status(201).json({
       status: 'success',
@@ -142,6 +228,7 @@ export const addYouTube = async (req: Request, res: Response, next: NextFunction
       message: 'YouTube video added successfully. Processing will begin shortly.'
     });
   } catch (error: any) {
+    if (sendContentBillingError(res, error)) return;
     logger.error('Error adding YouTube content:', error);
     if (error.message.includes('not found') || error.message.includes('access denied')) {
       res.status(404).json({ status: 'error', message: 'Widget not found or access denied' });
@@ -198,7 +285,7 @@ export const addUpload = async (req: Request, res: Response, next: NextFunction)
       gcsPath
     };
 
-    const contentSource = await contentSourceService.createUploadContent(widgetId, user.id, dto);
+    const contentSource = await contentSourceService.createUploadContent(widgetId, user.id, dto, req.body.quote_id);
 
     res.status(201).json({
       status: 'success',
@@ -206,6 +293,7 @@ export const addUpload = async (req: Request, res: Response, next: NextFunction)
       message: 'File uploaded successfully. Processing will begin shortly.'
     });
   } catch (error: any) {
+    if (sendContentBillingError(res, error)) return;
     logger.error('Error adding upload content:', error);
     if (error.message.includes('not found') || error.message.includes('access denied')) {
       res.status(404).json({ status: 'error', message: 'Widget not found or access denied' });
@@ -323,7 +411,7 @@ export const retryContent = async (req: Request, res: Response, next: NextFuncti
       return;
     }
 
-    const contentSource = await contentSourceService.retry(contentId, user.id);
+    const contentSource = await contentSourceService.retry(contentId, user.id, req.body?.quote_id);
 
     res.status(200).json({
       status: 'success',
@@ -331,6 +419,7 @@ export const retryContent = async (req: Request, res: Response, next: NextFuncti
       message: 'Processing retry initiated'
     });
   } catch (error: any) {
+    if (sendContentBillingError(res, error)) return;
     logger.error('Error retrying content source:', error);
     if (error.message.includes('not found') || error.message.includes('access denied')) {
       res.status(404).json({ status: 'error', message: 'Content source not found or access denied' });

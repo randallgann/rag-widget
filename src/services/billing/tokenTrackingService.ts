@@ -75,7 +75,7 @@ export interface X402CreditResult {
   tokenTransactionId: string;
 }
 
-export type CreditType = 'signup_credit' | 'topup' | 'subscription_grant' | 'subscription_renewal' | 'purchase';
+export type CreditType = 'signup_credit' | 'topup' | 'subscription_grant' | 'subscription_renewal' | 'purchase' | 'refund';
 
 export interface CreditResult {
   usdMicros: number;
@@ -142,7 +142,9 @@ export class TokenTrackingService {
     apiKeyId: string | null,
     ingestJobId: string | null,
     transaction: Transaction,
-    transactionType: 'ingest' | 'consumption' = 'ingest'
+    transactionType: 'ingest' | 'consumption' = 'ingest',
+    // Paid work with no ingest job (an upload or widget-content attempt, Issue #34 P3): one debit per key.
+    idempotencyKey: string | null = null
   ): Promise<IngestDebitResult> {
     assertPositiveMicros('debitUsd', usdMicros);
     const user = await User.findByPk(userId, { transaction, lock: transaction.LOCK.UPDATE });
@@ -152,7 +154,9 @@ export class TokenTrackingService {
 
     const existing = ingestJobId
       ? await TokenTransaction.findOne({ where: { ingestJobId, transactionType }, transaction })
-      : null;
+      : idempotencyKey
+        ? await TokenTransaction.findOne({ where: { transactionType, idempotencyKey }, transaction })
+        : null;
     if (existing) {
       return {
         usdMicros: -(existing.amountUsdMicros ?? 0),
@@ -178,10 +182,11 @@ export class TokenTrackingService {
       amountUsdMicros: -usdMicros,
       description,
       apiKeyId: apiKeyId || null,
-      ingestJobId
+      ingestJobId,
+      idempotencyKey
     }, { transaction });
 
-    logger.info(`Debited ${transactionType} ${ingestJobId ?? description}: ${usdMicros} USD micros from user ${userId}`);
+    logger.info(`Debited ${transactionType} ${ingestJobId ?? idempotencyKey ?? description}: ${usdMicros} USD micros from user ${userId}`);
     return { usdMicros, alreadyDebited: false, tokenTransactionId: record.id };
   }
 

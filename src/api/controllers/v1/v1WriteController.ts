@@ -155,7 +155,8 @@ export const createChannel = async (req: Request, res: Response, next: NextFunct
 
 /**
  * POST /v1/channels/{channelId}/sources (scope: write) — add a source and
- * begin background ingestion via the existing video pipeline. Returns 202
+ * begin background ingestion via the existing video pipeline. Charged at the
+ * ingest rate since Issue #34 P3 (402 when the balance is short). Returns 202
  * with the Source in `queued` state; progress surfaces asynchronously on
  * GET /v1/sources/{sourceId}. Reserved types (document, website) -> 501.
  */
@@ -165,7 +166,7 @@ export const addSource = async (req: Request, res: Response, next: NextFunction)
     const channel = await authorizeChannelAccess(principal, req.params.channelId, 'write');
     const body = validateCreateSourceBody(req.body);
 
-    const video = await v1IngestionService.addVideoSource(channel, body.youtube_video_id);
+    const video = await v1IngestionService.addVideoSource(principal, channel, body.youtube_video_id);
 
     recordUsageQuietly(principal, req.ip);
     res.status(202).json(mapVideoSource(video));

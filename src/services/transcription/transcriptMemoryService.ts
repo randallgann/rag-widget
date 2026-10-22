@@ -577,6 +577,12 @@ export class TranscriptMemoryService extends EventEmitter {
 
       logger.debug(`Updated content source ${contentSourceId} status: ${status} (${progress}%) - ${stage}`);
 
+      // Issue #34 P3-R13: a failed attempt of paid widget content is refunded once.
+      if (status === 'failed') {
+        const { refundContentAttempt } = await import('../content/contentBilling');
+        await refundContentAttempt(contentSourceId, error || 'import failed');
+      }
+
       // Get content source to emit proper event with widgetId
       const contentSource = await ContentSource.findByPk(contentSourceId);
 
@@ -1108,6 +1114,12 @@ export class TranscriptMemoryService extends EventEmitter {
       });
 
       logger.debug(`Updated upload ${uploadId} status: ${status} (${progress}%) - ${stage}`);
+
+      // Issue #34 P3-R6: a failed processing attempt of a paid media upload is refunded once.
+      if (status === 'failed') {
+        const { refundUploadAttempt } = await import('../uploads/uploadBilling');
+        await refundUploadAttempt(uploadId, error || 'import failed');
+      }
 
       // Issue #6: the upload's owner routes the event; null (dropped) if it cannot be read.
       let ownerUserId: string | null = null;

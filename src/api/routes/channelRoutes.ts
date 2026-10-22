@@ -14,7 +14,7 @@ import {
   getChannelStats,
   getChannelPersonaContext
 } from '../controllers/channelController';
-import { processChannelVideos } from '../controllers/videoController';
+import { processChannelVideos, quoteChannelVideos } from '../controllers/videoController';
 
 const router = Router();
 
@@ -61,8 +61,15 @@ router.put('/:id', validateAuth0Token, requireAuth, updateChannel);
 router.delete('/:id', validateAuth0Token, requireAuth, deleteChannel);
 
 /**
+ * @route   POST /api/channels/:id/quote
+ * @desc    Price processing the selected videos (Issue #34 P3): a binding quote, nothing charged
+ * @access  Private
+ */
+router.post('/:id/quote', validateAuth0Token, requireAuth, quoteChannelVideos);
+
+/**
  * @route   POST /api/channels/:id/process
- * @desc    Process selected videos for a channel
+ * @desc    Process the selected videos for the quoted price (body {videoIds, quote_id}); debits first
  * @access  Private
  */
 router.post('/:id/process', validateAuth0Token, requireAuth, processChannelVideos);

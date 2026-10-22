@@ -7,6 +7,8 @@ import { AppError } from '../api/middlewares/errorHandler';
 import { Op } from 'sequelize';
 import path from 'path';
 import crypto from 'crypto';
+import { probeMediaDuration } from './uploads/mediaDurationProbe';
+import { chargeUploadAttempt, isDocumentUpload, refundUploadAttempt } from './uploads/uploadBilling';
 
 // GCS Configuration
 const storage = new Storage();
@@ -53,6 +55,8 @@ export interface UploadFileOptions {
 
 export interface ProcessUploadOptions {
   uploadId: string;
+  /** The binding quote for a media upload (Issue #34 P3-R6); documents need none. */
+  quoteId?: string;
   modelType?: 'fast' | 'accurate';
   speakerDiarization?: boolean;
   customVocabulary?: string[];
@@ -176,9 +180,46 @@ class UploadService {
     
     // Create database record
     const upload = await this.createUpload(options, gcsPath);
-    
+
+    // Issue #34 P3-R6: a media upload is priced by its length, read now while the bytes are here.
+    // Unreadable keeps duration_seconds NULL (processing is refused) and is logged for tracking.
+    if (!isDocumentUpload(upload)) {
+      await this.recordMediaDuration(upload, file);
+    }
+
     logger.info(`File uploaded successfully: ${upload.id}`);
     return upload;
+  }
+
+  /**
+   * Probe a media upload's length and store it (whole seconds, rounded up). On failure the
+   * upload_duration_unreadable event carries the upload id, mime type, byte size and reason; never
+   * the file name or any content. Never throws: the upload itself succeeded.
+   */
+  async recordMediaDuration(upload: Upload, file: Express.Multer.File): Promise<void> {
+    try {
+      const result = await probeMediaDuration(file.buffer, file.originalname);
+      if (result.ok) {
+        await upload.update({ durationSeconds: Math.ceil(result.durationSeconds) });
+        return;
+      }
+      logger.warn('upload_duration_unreadable', {
+        event: 'upload_duration_unreadable',
+        uploadId: upload.id,
+        mimeType: file.mimetype,
+        byteSize: file.size,
+        reason: result.reason,
+      });
+    } catch (error: unknown) {
+      logger.warn('upload_duration_unreadable', {
+        event: 'upload_duration_unreadable',
+        uploadId: upload.id,
+        mimeType: file.mimetype,
+        byteSize: file.size,
+        reason: 'worker_crash',
+      });
+      logger.error(`media probe failed for upload ${upload.id}: ${error instanceof Error ? error.message : error}`);
+    }
   }
 
   /**
@@ -272,7 +313,7 @@ class UploadService {
    * Start processing an upload
    */
   async startProcessing(options: ProcessUploadOptions): Promise<Upload> {
-    const { uploadId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
+    const { uploadId, quoteId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
     
     // Get upload
     const upload = await Upload.findByPk(uploadId);
@@ -284,7 +325,13 @@ class UploadService {
     if (upload.processingStatus === 'processing') {
       throw new AppError('Upload is already being processed', 400);
     }
-    
+
+    // Issue #34 P3-R6: a media upload is paid for before it is published (documents are free).
+    // Throws (nothing charged) on an unreadable length, a stale quote or a short balance.
+    const chargedAttempt = isDocumentUpload(upload)
+      ? null
+      : await chargeUploadAttempt(upload.userId, upload, modelType, quoteId);
+
     // Update status to processing
     await upload.update({
       processingStatus: 'processing',
@@ -323,6 +370,9 @@ class UploadService {
         processingStatus: 'failed',
         processingError: 'Failed to start processing',
       });
+      if (chargedAttempt) {
+        await refundUploadAttempt(upload.id, 'could not be published for processing');
+      }
       
       throw new AppError('Failed to start processing', 500);
     }

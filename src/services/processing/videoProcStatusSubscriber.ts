@@ -259,6 +259,12 @@ export class VideoProcStatusSubscriber extends EventEmitter {
 
       await upload.update(updateData);
 
+      // Issue #34 P3-R6: a failed processing attempt of a paid media upload is refunded once.
+      if (processingStatus === 'failed') {
+        const { refundUploadAttempt } = await import('../uploads/uploadBilling');
+        await refundUploadAttempt(uploadId, typeof details === 'string' ? details : 'processing failed');
+      }
+
       // Emit status update event for WebSocket broadcasting
       this.emit('uploadStatusUpdate', {
         uploadId,
@@ -355,6 +361,12 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       }
 
       await contentSource.update(updateData);
+
+      // Issue #34 P3-R13: a failed attempt of paid widget content is refunded once.
+      if (processingStatus === 'failed') {
+        const { refundContentAttempt } = await import('../content/contentBilling');
+        await refundContentAttempt(contentSourceId, String(updateData.processingError));
+      }
 
       // Emit status update event for WebSocket broadcasting
       this.emit('contentSourceStatusUpdate', {

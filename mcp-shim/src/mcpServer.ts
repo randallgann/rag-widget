@@ -16,7 +16,7 @@ import { V1Client, V1Credential } from './v1Client';
 import { toToolResult, transportErrorResult, errorResult, ToolResult, AuthState } from './result';
 
 export const SERVER_NAME = 'llmexpert-mcp-shim';
-export const SERVER_VERSION = '0.2.3';
+export const SERVER_VERSION = '0.2.4';
 
 export interface BuildServerOptions {
   v1Client: V1Client;
@@ -50,7 +50,7 @@ export function buildMcpServer(opts: BuildServerOptions): McpServer {
         'forwarded unchanged so the same scopes, rate limits, and spend caps apply. A ' +
         '`ct_` collection token (returned once by `transcribe` or `create_collection`) is ' +
         'accepted the same way for `get_status` and `get_transcript`. Charges come from the ' +
-        "key owner's prepaid dollar balance: `transcribe`, `add_sources`, `query_collection` and " +
+        "key owner's prepaid dollar balance: `transcribe`, `add_sources`, `add_source`, `query_collection` and " +
         '`query_channel` are charged; call `quote` first for the exact ' +
         'price, then poll `get_status` every 10–30 s until the job is completed, partial or failed. ' +
         'Without an API key, `transcribe` and `query_collection` are payable in USDC via x402: ' +

@@ -4,6 +4,7 @@ import { ChatBubble } from './ui/chat-bubble';
 import { ChatWindow } from './ui/chat-window';
 import { HomeView } from './ui/home-view';
 import styles from './styles/widget.css';
+import { visitorErrorMessage } from './errors';
 
 type WidgetView = 'home' | 'chat';
 
@@ -219,6 +220,13 @@ export class Widget {
 
   private handleError(error: WidgetError): void {
     this.window?.hideTyping();
+    // Drop the empty answer bubble of the message that failed, then show the visitor one line
+    // (Issue #34: never a billing error); Retry puts the conversation back.
+    const last = this.messages[this.messages.length - 1];
+    if (last && last.role === 'assistant' && last.isStreaming && !last.content) {
+      this.messages.pop();
+    }
+    this.window?.showError(visitorErrorMessage(error), () => this.window?.restoreMessages(this.messages));
     this.options.onError?.(error);
     console.error('RAG Widget error:', error);
   }

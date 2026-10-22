@@ -94,6 +94,15 @@ export class ChatWindow {
     this.inputForm.setDisabled(loading);
   }
 
+  /** Re-render the conversation (after showError replaced it). */
+  restoreMessages(messages: Message[]): void {
+    const messagesContainer = this.element.querySelector('.rag-messages')!;
+    messagesContainer.innerHTML = '';
+    for (const message of messages) {
+      this.messageList.addMessage({ ...message, isStreaming: false });
+    }
+  }
+
   showError(message: string, onRetry: () => void): void {
     const messagesContainer = this.element.querySelector('.rag-messages')!;
     messagesContainer.innerHTML = `

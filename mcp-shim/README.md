@@ -26,6 +26,8 @@ per-session state.
 | `list_sources`   | `GET /v1/channels/{id}/sources`       | `read`  |
 | `get_source`     | `GET /v1/sources/{id}`                | `read`  |
 | `add_source`     | `POST /v1/channels/{id}/sources`      | `write` |
+
+`add_source` is charged at the ingest rate: $0.01/min standard, 1-minute minimum per video.
 | `get_usage`      | `GET /v1/usage`                       | `read`  |
 
 `query_channel` is charged $0.02 flat per call by default, like `query_collection`.
