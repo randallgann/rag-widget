@@ -133,3 +133,40 @@ describe('POST /api/widgets/:widgetId/content/quote, type upload', () => {
     expect(mockQuoteContent).not.toHaveBeenCalled();
   });
 });
+
+describe('POST /api/widgets/:widgetId/content/quote, a retry ({contentId})', () => {
+  const ownedSource = (overrides: Row) => ({ id: 'cs-1', userId: 'user-A', widgetId: 'w-A', processingStatus: 'failed', ...overrides });
+  const setRetry = async (source: Row, target: unknown) => {
+    const CS = (await import('../../../../src/db/models/ContentSource')).default;
+    const billing = await import('../../../../src/services/content/contentBilling');
+    (CS.findByPk as unknown as jest.Mock<AsyncFn>).mockResolvedValue(source);
+    (billing.contentTarget as unknown as jest.Mock).mockReturnValue(target);
+  };
+
+  it('a media upload source: 415 "coming soon", nothing priced', async () => {
+    await setRetry(ownedSource({ sourceType: 'upload', metadata: { format: 'mp3', gcsPath: A_MEDIA.filePath } }), { kind: 'upload', gcsPath: A_MEDIA.filePath });
+    const res = await call(quoteWidgetContent, { contentId: 'cs-1' });
+    expect(res.status).toBe(415);
+    expect(res.body).toMatchObject({ code: 'MEDIA_UNAVAILABLE', message: 'Audio and video upload is coming soon. You can upload PDF, DOCX or TXT files.' });
+    expect(mockQuoteContent).not.toHaveBeenCalled();
+  });
+
+  it('a YouTube source is still priced for its retry', async () => {
+    const target = { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' };
+    await setRetry(ownedSource({ sourceType: 'youtube', metadata: { youtubeVideoId: 'dQw4w9WgXcQ' } }), target);
+    expect((await call(quoteWidgetContent, { contentId: 'cs-1' })).status).toBe(200);
+    expect(mockQuoteContent).toHaveBeenCalledWith('user-A', 'w-A', target);
+  });
+
+  it('a document source is still quoted free', async () => {
+    await setRetry(ownedSource({ sourceType: 'upload', metadata: { format: 'pdf', gcsPath: A_DOC.filePath } }), null);
+    expect((await call(quoteWidgetContent, { contentId: 'cs-1' })).status).toBe(200);
+    expect(mockQuoteContent).toHaveBeenCalledWith('user-A', 'w-A', null);
+  });
+
+  it("another account's source: 404, nothing priced", async () => {
+    await setRetry(ownedSource({ userId: 'user-B', sourceType: 'youtube' }), { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' });
+    expect((await call(quoteWidgetContent, { contentId: 'cs-1' })).status).toBe(404);
+    expect(mockQuoteContent).not.toHaveBeenCalled();
+  });
+});

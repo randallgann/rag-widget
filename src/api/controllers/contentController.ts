@@ -97,6 +97,11 @@ export const quoteWidgetContent = async (req: Request, res: Response, next: Next
         return;
       }
       target = contentTarget(source);
+      // Issue #43: a media upload source isn't processed yet, so it gets no retry price either.
+      if (target?.kind === 'upload') {
+        res.status(415).json({ status: 'error', code: 'MEDIA_UNAVAILABLE', message: MEDIA_UPLOAD_UNAVAILABLE_MESSAGE });
+        return;
+      }
     } else if (body.type === 'youtube' && typeof body.youtubeVideoId === 'string' && /^[A-Za-z0-9_-]{11}$/.test(body.youtubeVideoId)) {
       target = { kind: 'youtube', youtubeVideoId: body.youtubeVideoId };
     } else if (body.type === 'upload' && (body.uploadId || body.gcsPath)) {
