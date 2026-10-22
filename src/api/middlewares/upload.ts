@@ -1,8 +1,29 @@
+import crypto from 'crypto';
+import path from 'path';
 import multer from 'multer';
 import { AppError } from './errorHandler';
+import {
+  formatBytes,
+  maxDocumentBytes,
+  maxMediaBytes,
+  maxUploadBytes,
+  startUploadTmpSweep,
+  uploadTmpDir,
+} from '../../services/uploads/uploadLimits';
 
-// Configure multer for file uploads
-const storage = multer.memoryStorage(); // Store files in memory for GCS upload
+// Issue #38: uploads stream to a temp file on disk, never into the heap. The request that receives
+// the file deletes it when it finishes (uploadController.uploadFile); the sweep removes crash
+// leftovers. Random names keep only a sanitised extension, which the duration probe's parser uses.
+if (process.env.NODE_ENV !== 'test') {
+  startUploadTmpSweep();
+}
+const storage = multer.diskStorage({
+  destination: uploadTmpDir(),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 8);
+    cb(null, `${crypto.randomUUID()}${ext}`);
+  },
+});
 
 // Supported file extensions by category
 const supportedAudioFormats = ['.mp3', '.wav', '.flac', '.aac', '.ogg', '.m4a', '.wma'];
@@ -26,24 +47,6 @@ const supportedDocumentMimeTypes = [
 ];
 const supportedMimeTypes = [...supportedAudioMimeTypes, ...supportedVideoMimeTypes, ...supportedDocumentMimeTypes];
 
-// Size limits by content type
-const MAX_MEDIA_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
-const MAX_DOCUMENT_SIZE = 100 * 1024 * 1024; // 100MB for documents
-
-/**
- * Determine if a file extension is a document type
- */
-function isDocumentExtension(ext: string): boolean {
-  return supportedDocumentFormats.includes(ext.toLowerCase());
-}
-
-/**
- * Get the maximum file size based on file type (reserved for future dynamic size limits)
- */
-function _getMaxFileSize(ext: string): number {
-  return isDocumentExtension(ext) ? MAX_DOCUMENT_SIZE : MAX_MEDIA_SIZE;
-}
-
 // File filter function
 const fileFilter = (req: any, file: Express.Multer.File, cb: multer.FileFilterCallback) => {
   const fileExt = file.originalname.toLowerCase().match(/\.[^.]*$/)?.[0];
@@ -65,7 +68,8 @@ const upload = multer({
   storage,
   fileFilter,
   limits: {
-    fileSize: 2 * 1024 * 1024 * 1024, // 2GB limit
+    // The larger of the two caps; the per-type cap is checked by uploadService.validateFile.
+    fileSize: maxUploadBytes(),
     files: 1, // Single file upload
   },
 });
@@ -77,7 +81,10 @@ export const uploadSingleFile = upload.single('file');
 export const handleUploadError = (error: any, req: any, res: any, next: any) => {
   if (error instanceof multer.MulterError) {
     if (error.code === 'LIMIT_FILE_SIZE') {
-      return next(new AppError('File too large. Maximum size is 2GB', 400));
+      return next(new AppError(
+        `File too large. Maximum size is ${formatBytes(maxMediaBytes())} for media files and ${formatBytes(maxDocumentBytes())} for documents`,
+        400
+      ));
     }
     if (error.code === 'LIMIT_FILE_COUNT') {
       return next(new AppError('Too many files. Only one file allowed', 400));

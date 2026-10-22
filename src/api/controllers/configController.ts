@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { logger } from '../../config/logger';
+import { maxDocumentBytes, maxMediaBytes } from '../../services/uploads/uploadLimits';
 
 /**
  * Get application configuration based on environment
@@ -13,6 +14,11 @@ export const getConfig = (req: Request, res: Response) => {
     const config = {
       environment,
       showDebug: !isProduction,
+      // Issue #38: the upload caps the server enforces, so the dashboard shows the same ones.
+      uploadLimits: {
+        maxMediaBytes: maxMediaBytes(),
+        maxDocumentBytes: maxDocumentBytes(),
+      },
       // Add other environment-specific config here as needed
       // apiVersion: '1.0.0',
       // featureFlags: { ... },

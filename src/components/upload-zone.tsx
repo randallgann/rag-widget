@@ -10,6 +10,7 @@ import {
   VideoCameraIcon
 } from '@heroicons/react/24/outline';
 import clsx from 'clsx';
+import { formatUploadLimit, useUploadLimits } from '../contexts/UploadContext';
 
 interface UploadZoneProps {
   onFilesSelected: (files: File[]) => void;
@@ -32,18 +33,17 @@ const VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm', '.flv', 
 const DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
 const ALL_FORMATS = [...AUDIO_FORMATS, ...VIDEO_FORMATS, ...DOCUMENT_FORMATS];
 
-// File size limits
-const MAX_MEDIA_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
-const MAX_DOCUMENT_SIZE = 100 * 1024 * 1024; // 100MB for documents
 
 export const UploadZone: React.FC<UploadZoneProps> = ({
   onFilesSelected,
   acceptedFormats = ALL_FORMATS,
-  maxFileSize: _maxFileSize = MAX_MEDIA_SIZE,
+  maxFileSize: _maxFileSize,
   maxFiles = 10,
   disabled = false,
   className
 }) => {
+  // Issue #38: the caps the server enforces (GET /api/config).
+  const { maxMediaBytes, maxDocumentBytes } = useUploadLimits();
   const [dragOver, setDragOver] = useState(false);
   const [_dragCount, setDragCount] = useState(0);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -55,8 +55,8 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
 
   // Get max file size based on file type
   const getMaxFileSizeForType = useCallback((ext: string): number => {
-    return isDocumentFormat(ext) ? MAX_DOCUMENT_SIZE : MAX_MEDIA_SIZE;
-  }, [isDocumentFormat]);
+    return isDocumentFormat(ext) ? maxDocumentBytes : maxMediaBytes;
+  }, [isDocumentFormat, maxDocumentBytes, maxMediaBytes]);
 
   // File validation
   const validateFiles = useCallback((fileList: FileList): { validFiles: File[]; errors: string[] } => {
@@ -81,9 +81,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
       const fileSizeLimit = getMaxFileSizeForType(ext);
       if (file.size > fileSizeLimit) {
         const isDocument = isDocumentFormat(ext);
-        const limitDisplay = isDocument
-          ? `${Math.round(MAX_DOCUMENT_SIZE / (1024 * 1024))}MB`
-          : `${Math.round(MAX_MEDIA_SIZE / (1024 * 1024 * 1024))}GB`;
+        const limitDisplay = formatUploadLimit(fileSizeLimit);
         const fileType = isDocument ? 'documents' : 'media files';
         errors.push(`File ${index + 1}: Too large (${formatFileSize(file.size)}). Maximum for ${fileType}: ${limitDisplay}`);
         return;
@@ -319,7 +317,7 @@ export const UploadZone: React.FC<UploadZoneProps> = ({
               </div>
             </div>
             <Text className="mt-2 text-xs text-gray-400 dark:text-gray-500">
-              Maximum file size: {Math.round(MAX_MEDIA_SIZE / (1024 * 1024 * 1024))}GB for media, {Math.round(MAX_DOCUMENT_SIZE / (1024 * 1024))}MB for documents •
+              Maximum file size: {formatUploadLimit(maxMediaBytes)} for media, {formatUploadLimit(maxDocumentBytes)} for documents •
               Up to {maxFiles} files at once
             </Text>
           </div>

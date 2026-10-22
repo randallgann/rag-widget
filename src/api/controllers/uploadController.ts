@@ -4,6 +4,7 @@ import { uploadService } from '../../services/uploadService';
 import { userService } from '../../services/userService';
 import { logger } from '../../config/logger';
 import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
+import { removeTempUpload } from '../../services/uploads/uploadLimits';
 import {
   quoteUpload,
   UploadDurationUnreadable,
@@ -78,6 +79,10 @@ export const uploadFile = async (req: Request, res: Response, next: NextFunction
   } catch (error) {
     logger.error('Upload file error:', error);
     next(error);
+  } finally {
+    // Issue #38: this request owns multer's temp file and deletes it on every path (success,
+    // refusal, storage or DB error, a client that left). GCS holds the upload from here on.
+    await removeTempUpload(req.file?.path);
   }
 };
 

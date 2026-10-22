@@ -9,11 +9,68 @@ export const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', 
 export const SUPPORTED_DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
 export const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS, ...SUPPORTED_DOCUMENT_FORMATS];
 
-// File size limits
-export const MAX_MEDIA_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
+// File size limits. Issue #38: the server's caps come from GET /api/config (uploadLimits); these
+// are only the defaults shown while that loads (they match the server's defaults).
+export const MAX_MEDIA_FILE_SIZE = 100 * 1024 * 1024; // 100MB for audio/video
 export const MAX_DOCUMENT_FILE_SIZE = 100 * 1024 * 1024; // 100MB for documents
 export const MAX_FILE_SIZE = MAX_MEDIA_FILE_SIZE; // Default to max media size for backwards compatibility
 export const MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
+
+export interface UploadLimits {
+  maxMediaBytes: number;
+  maxDocumentBytes: number;
+}
+
+const DEFAULT_UPLOAD_LIMITS: UploadLimits = { maxMediaBytes: MAX_MEDIA_FILE_SIZE, maxDocumentBytes: MAX_DOCUMENT_FILE_SIZE };
+
+// One /api/config read per page load, shared by every component that shows or checks a cap.
+let uploadLimitsRequest: Promise<UploadLimits> | null = null;
+
+function loadUploadLimits(): Promise<UploadLimits> {
+  if (!uploadLimitsRequest) {
+    // Started inside a promise so a fetch that throws (or is missing) still falls back to the defaults.
+    uploadLimitsRequest = Promise.resolve()
+      .then(() => fetch('/api/config'))
+      .then(res => (res.ok ? res.json() : null))
+      .then(body => {
+        const limits = body?.data?.uploadLimits;
+        return limits && limits.maxMediaBytes > 0 && limits.maxDocumentBytes > 0
+          ? { maxMediaBytes: Number(limits.maxMediaBytes), maxDocumentBytes: Number(limits.maxDocumentBytes) }
+          : DEFAULT_UPLOAD_LIMITS;
+      })
+      .catch(() => {
+        uploadLimitsRequest = null; // try again next time
+        return DEFAULT_UPLOAD_LIMITS;
+      });
+  }
+  return uploadLimitsRequest;
+}
+
+/** The upload caps the server enforces (the defaults until /api/config answers). */
+export function useUploadLimits(): UploadLimits {
+  const [limits, setLimits] = useState<UploadLimits>(DEFAULT_UPLOAD_LIMITS);
+  useEffect(() => {
+    let active = true;
+    loadUploadLimits().then(loaded => {
+      if (active) setLimits(loaded);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
+  return limits;
+}
+
+/** "100 MB", "1.5 GB", "64 KB": the same text as the server's messages. */
+export function formatUploadLimit(bytes: number): string {
+  const mb = 1024 * 1024;
+  if (bytes >= 1024 * mb) {
+    const gb = bytes / (1024 * mb);
+    return `${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  if (bytes >= mb) return `${Math.round(bytes / mb)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
 
 // Upload interfaces
 export interface UploadFile {
@@ -191,6 +248,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
 
   // Store File objects separately (can't be serialized to localStorage)
   const fileMapRef = React.useRef<Map<string, File>>(new Map());
+  const uploadLimits = useUploadLimits();
 
   // Check if extension is a document type
   const isDocumentFormat = useCallback((ext: string): boolean => {
@@ -208,16 +266,13 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
       };
     }
 
-    // Use type-specific file size limits
-    const maxSize = isDocumentFormat(ext) ? MAX_DOCUMENT_FILE_SIZE : MAX_MEDIA_FILE_SIZE;
+    // Use type-specific file size limits (the server's, Issue #38)
+    const maxSize = isDocumentFormat(ext) ? uploadLimits.maxDocumentBytes : uploadLimits.maxMediaBytes;
     if (file.size > maxSize) {
-      const limitDisplay = isDocumentFormat(ext)
-        ? `${Math.round(MAX_DOCUMENT_FILE_SIZE / (1024 * 1024))}MB`
-        : `${Math.round(MAX_MEDIA_FILE_SIZE / (1024 * 1024 * 1024))}GB`;
       const fileType = isDocumentFormat(ext) ? 'documents' : 'media files';
       return {
         valid: false,
-        error: `File size exceeds maximum limit of ${limitDisplay} for ${fileType}`
+        error: `File size exceeds maximum limit of ${formatUploadLimit(maxSize)} for ${fileType}`
       };
     }
 
@@ -229,7 +284,7 @@ export const UploadProvider: React.FC<UploadProviderProps> = ({
     }
 
     return { valid: true, warnings };
-  }, [isDocumentFormat]);
+  }, [isDocumentFormat, uploadLimits]);
 
   // Format file size helper
   const formatFileSize = useCallback((bytes: number): string => {

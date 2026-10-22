@@ -6,9 +6,12 @@ import { logger } from '../config/logger';
 import { AppError } from '../api/middlewares/errorHandler';
 import { Op } from 'sequelize';
 import sequelize from '../config/db';
+import fs from 'fs';
 import path from 'path';
 import crypto from 'crypto';
+import { pipeline } from 'stream/promises';
 import { probeMediaDuration } from './uploads/mediaDurationProbe';
+import { formatBytes, maxDocumentBytes, maxMediaBytes } from './uploads/uploadLimits';
 import { chargeUploadAttempt, isDocumentUpload, refundUploadAttempt } from './uploads/uploadBilling';
 
 // GCS Configuration
@@ -25,9 +28,7 @@ const SUPPORTED_VIDEO_FORMATS = ['.mp4', '.avi', '.mov', '.mkv', '.wmv', '.webm'
 const SUPPORTED_DOCUMENT_FORMATS = ['.pdf', '.docx', '.txt'];
 const SUPPORTED_FORMATS = [...SUPPORTED_AUDIO_FORMATS, ...SUPPORTED_VIDEO_FORMATS, ...SUPPORTED_DOCUMENT_FORMATS];
 
-// File size limits
-const MAX_MEDIA_FILE_SIZE = 2 * 1024 * 1024 * 1024; // 2GB for audio/video
-const MAX_DOCUMENT_FILE_SIZE = 100 * 1024 * 1024; // 100MB for documents
+// File size limits come from uploads/uploadLimits (Issue #38: the cap shown = the cap enforced).
 const _MAX_DURATION_SECONDS = 4 * 60 * 60; // 4 hours
 
 /**
@@ -41,7 +42,7 @@ function isDocumentFormat(ext: string): boolean {
  * Get maximum file size based on file type
  */
 function getMaxFileSize(ext: string): number {
-  return isDocumentFormat(ext) ? MAX_DOCUMENT_FILE_SIZE : MAX_MEDIA_FILE_SIZE;
+  return isDocumentFormat(ext) ? maxDocumentBytes() : maxMediaBytes();
 }
 
 export interface UploadFileOptions {
@@ -81,10 +82,7 @@ class UploadService {
     // Check file size based on type
     const maxSize = getMaxFileSize(ext);
     if (file.size > maxSize) {
-      const limitDisplay = isDocumentFormat(ext)
-        ? `${MAX_DOCUMENT_FILE_SIZE / (1024 * 1024)}MB`
-        : `${MAX_MEDIA_FILE_SIZE / (1024 * 1024 * 1024)}GB`;
-      throw new AppError(`File size exceeds maximum limit of ${limitDisplay} for ${isDocumentFormat(ext) ? 'documents' : 'media files'}`, 400);
+      throw new AppError(`File size exceeds maximum limit of ${formatBytes(maxSize)} for ${isDocumentFormat(ext) ? 'documents' : 'media files'}`, 400);
     }
   }
 
@@ -102,19 +100,22 @@ class UploadService {
   }
 
   /**
-   * Upload file to GCS
+   * Upload file to GCS, streamed from multer's temp file (Issue #38: never buffered in the heap).
    */
   async uploadToGCS(file: Express.Multer.File, filepath: string): Promise<string> {
     try {
       const bucket = storage.bucket(UPLOAD_BUCKET);
       const blob = bucket.file(filepath);
-      
-      await blob.save(file.buffer, {
-        metadata: {
-          contentType: file.mimetype,
-          originalName: file.originalname,
-        },
-      });
+
+      await pipeline(
+        fs.createReadStream(file.path),
+        blob.createWriteStream({
+          metadata: {
+            contentType: file.mimetype,
+            originalName: file.originalname,
+          },
+        })
+      );
 
       return `gs://${UPLOAD_BUCKET}/${filepath}`;
     } catch (error) {
@@ -182,7 +183,7 @@ class UploadService {
     // Create database record
     const upload = await this.createUpload(options, gcsPath);
 
-    // Issue #34 P3-R6: a media upload is priced by its length, read now while the bytes are here.
+    // Issue #34 P3-R6: a media upload is priced by its length, read now from the temp file.
     // Unreadable keeps duration_seconds NULL (processing is refused) and is logged for tracking.
     if (!isDocumentUpload(upload)) {
       await this.recordMediaDuration(upload, file);
@@ -199,7 +200,7 @@ class UploadService {
    */
   async recordMediaDuration(upload: Upload, file: Express.Multer.File): Promise<void> {
     try {
-      const result = await probeMediaDuration(file.buffer, file.originalname);
+      const result = await probeMediaDuration(file.path);
       if (result.ok) {
         await upload.update({ durationSeconds: Math.ceil(result.durationSeconds) });
         return;

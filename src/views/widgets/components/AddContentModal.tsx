@@ -9,6 +9,7 @@ import {
   DocumentTextIcon,
   GlobeAltIcon
 } from '@heroicons/react/16/solid';
+import { formatUploadLimit, useUploadLimits } from '../../../contexts/UploadContext';
 
 interface AddContentModalProps {
   isOpen: boolean;
@@ -55,6 +56,8 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
   onAddDocument,
   onAddUrl
 }) => {
+  // Issue #38: the document cap the server enforces (GET /api/config).
+  const { maxDocumentBytes } = useUploadLimits();
   const [activeTab, setActiveTab] = useState<TabType>('youtube');
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -359,12 +362,12 @@ export const AddContentModal: React.FC<AddContentModalProps> = ({
               </label>
               <input
                 type="file"
-                accept=".pdf,.docx,.doc,.txt"
+                accept=".pdf,.docx,.txt"
                 onChange={handleFileChange}
                 className="w-full text-sm text-gray-500 dark:text-gray-400 file:mr-4 file:py-2 file:px-4 file:rounded-lg file:border-0 file:text-sm file:font-medium file:bg-blue-50 dark:file:bg-blue-900/30 file:text-blue-700 dark:file:text-blue-400 hover:file:bg-blue-100 dark:hover:file:bg-blue-900/50"
               />
               <Text className="text-xs text-gray-500 dark:text-gray-400 mt-1">
-                Supported formats: PDF, DOCX, DOC, TXT (max 100MB)
+                Supported formats: PDF, DOCX, TXT (max {formatUploadLimit(maxDocumentBytes)})
               </Text>
             </div>
 

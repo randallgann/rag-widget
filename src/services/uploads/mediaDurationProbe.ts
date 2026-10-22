@@ -1,20 +1,17 @@
-import crypto from 'crypto';
-import fs from 'fs';
-import os from 'os';
 import path from 'path';
 import { Worker } from 'worker_threads';
-import { logger } from '../../config/logger';
 
 /**
  * Reads a media upload's length before anything is charged (Issue #34 P3-R6, R15).
  *
- * The file is written to a temp file and parsed by music-metadata 12.x in a worker_thread
- * (mediaDurationWorker.mjs, copied beside this module into dist by `npm run build:workers`):
- *   - the 2 GB buffer is never copied into the worker; it reads the temp file;
+ * The upload's own temp file (multer streams it to disk, Issue #38) is parsed by music-metadata
+ * 12.x in a worker_thread (mediaDurationWorker.mjs, copied beside this module into dist by
+ * `npm run build:workers`):
+ *   - the worker reads the file by path; nothing is buffered or copied here;
  *   - a 10 s timeout, a ~256 MB heap limit, and one probe at a time per pod;
  *   - any failure is "unreadable", with a reason; the caller keeps duration_seconds NULL, which
  *     refuses processing, and logs upload_duration_unreadable.
- * The temp file is deleted on every path.
+ * The probe never deletes the file: the request that received the upload owns it.
  */
 
 export type ProbeFailureReason = 'no_duration' | 'parse_error' | 'timeout' | 'worker_crash';
@@ -69,26 +66,21 @@ function runWorker(filePath: string, options: Required<ProbeOptions>): Promise<P
   });
 }
 
-/** Probe a media buffer's duration in seconds (fractional), or why it couldn't be read. */
-export function probeMediaDuration(buffer: Buffer, originalName: string, options: ProbeOptions = {}): Promise<ProbeResult> {
+/**
+ * Probe a media file's duration in seconds (fractional), or why it couldn't be read. Its extension
+ * helps music-metadata pick a parser.
+ */
+export function probeMediaDuration(filePath: string, options: ProbeOptions = {}): Promise<ProbeResult> {
   const resolved: Required<ProbeOptions> = {
     timeoutMs: options.timeoutMs ?? PROBE_TIMEOUT_MS,
     maxHeapMb: options.maxHeapMb ?? PROBE_MAX_HEAP_MB,
     workerPath: options.workerPath ?? DEFAULT_WORKER_PATH,
   };
   const run = async (): Promise<ProbeResult> => {
-    // The extension helps music-metadata pick a parser; the name itself never leaves this module.
-    const ext = path.extname(originalName).toLowerCase().replace(/[^.a-z0-9]/g, '').slice(0, 8);
-    const tempPath = path.join(os.tmpdir(), `upload-probe-${crypto.randomUUID()}${ext}`);
     try {
-      await fs.promises.writeFile(tempPath, buffer);
-      return await runWorker(tempPath, resolved);
+      return await runWorker(filePath, resolved);
     } catch (error: unknown) {
       return { ok: false, reason: 'worker_crash', detail: error instanceof Error ? error.message.slice(0, 200) : String(error) };
-    } finally {
-      await fs.promises.rm(tempPath, { force: true }).catch((rmError: unknown) => {
-        logger.warn(`media probe: could not delete temp file: ${rmError instanceof Error ? rmError.message : rmError}`);
-      });
     }
   };
   const result = queue.then(run, run);

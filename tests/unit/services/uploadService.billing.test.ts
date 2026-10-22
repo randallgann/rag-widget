@@ -1,4 +1,7 @@
-import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import { describe, it, expect, jest, beforeEach, afterAll } from '@jest/globals';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 
 /**
  * Issue #34 P3-R6 in the upload service: the length of a media upload is probed at upload time
@@ -8,6 +11,8 @@ import { describe, it, expect, jest, beforeEach } from '@jest/globals';
  */
 
 type AsyncFn = (...a: unknown[]) => Promise<unknown>;
+const mockGcsWrites: Array<{ name: string; options: unknown; bytes: Buffer }> = [];
+let mockGcsFails = false;
 const order: string[] = [];
 
 const mockPublish = jest.fn<AsyncFn>();
@@ -15,7 +20,24 @@ jest.mock('@google-cloud/pubsub', () => ({
   PubSub: jest.fn().mockImplementation(() => ({ topic: () => ({ publishMessage: (...a: unknown[]) => { order.push('publish'); return mockPublish(...a); } }) })),
 }));
 jest.mock('@google-cloud/storage', () => ({
-  Storage: jest.fn().mockImplementation(() => ({ bucket: () => ({ file: () => ({ save: () => Promise.resolve() }) }) })),
+  // Issue #38: GCS receives a stream from the temp file; this sink records what arrived.
+  Storage: jest.fn().mockImplementation(() => ({
+    bucket: () => ({
+      file: (name: string) => ({
+        createWriteStream: (options: unknown) => {
+          const chunks: Buffer[] = [];
+          return new (jest.requireActual('stream') as typeof import('stream')).Writable({
+            write(chunk: Buffer, _enc, done) { chunks.push(chunk); done(); },
+            final(done) {
+              if (mockGcsFails) return done(new Error('gcs 503'));
+              mockGcsWrites.push({ name, options, bytes: Buffer.concat(chunks) });
+              done();
+            },
+          });
+        },
+      }),
+    }),
+  })),
 }));
 const mockLogger = { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() };
 jest.mock('../../../src/config/logger', () => ({ __esModule: true, logger: mockLogger }));
@@ -93,10 +115,21 @@ function uploadRow(format: string) {
   return row;
 }
 
-const file = (name: string, mimetype: string) => ({ originalname: name, mimetype, size: 2048, buffer: Buffer.from('bytes') }) as never;
+// multer's disk storage hands the service a temp file path (Issue #38), never a buffer.
+const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'upload-svc-test-'));
+afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
+const file = (name: string, mimetype: string, content = 'x'.repeat(2048)) => {
+  const filePath = path.join(scratch, `${Math.random().toString(16).slice(2)}${path.extname(name)}`);
+  fs.writeFileSync(filePath, content);
+  return { originalname: name, mimetype, size: Buffer.byteLength(content), path: filePath } as never;
+};
 
 beforeEach(() => {
   jest.clearAllMocks();
+  mockGcsWrites.length = 0;
+  mockGcsFails = false;
+  delete process.env.UPLOAD_MAX_MEDIA_BYTES;
+  delete process.env.UPLOAD_MAX_DOCUMENT_BYTES;
   order.length = 0;
   ledger.length = 0;
   rowLocks.clear();
@@ -112,7 +145,8 @@ describe('probing at upload', () => {
 
     await uploadService.handleFileUpload({ userId: 'user-1', file: file('talk.mp3', 'audio/mpeg') });
 
-    expect(mockProbe).toHaveBeenCalledWith(Buffer.from('bytes'), 'talk.mp3');
+    expect(mockProbe).toHaveBeenCalledWith((mockProbe.mock.calls[0] as unknown[])[0]);
+    expect((mockProbe.mock.calls[0] as unknown[])[0]).toMatch(/\.mp3$/);
     expect(row.update).toHaveBeenCalledWith({ durationSeconds: 126 });
   });
 
@@ -205,5 +239,34 @@ describe('startProcessing', () => {
     await uploadService.startProcessing({ uploadId: 'up-1' });
     expect(mockCharge).not.toHaveBeenCalled();
     expect(mockPublish).toHaveBeenCalled();
+  });
+});
+
+describe('streamed uploads (Issue #38)', () => {
+  it('GCS receives the temp file streamed from disk, with its type; no buffer exists on the path', async () => {
+    mockUploadCreate.mockResolvedValue(uploadRow('pdf'));
+    const f = file('doc.pdf', 'application/pdf', 'x'.repeat(256 * 1024)) as unknown as { buffer?: Buffer; size: number };
+    await uploadService.handleFileUpload({ userId: 'user-1', file: f as never });
+    expect(f.buffer).toBeUndefined();
+    expect(mockGcsWrites).toHaveLength(1);
+    expect(mockGcsWrites[0].bytes.length).toBe(f.size);
+    expect(mockGcsWrites[0].options).toMatchObject({ metadata: { contentType: 'application/pdf', originalName: 'doc.pdf' } });
+  });
+
+  it('a GCS failure is a 500 and no row is created', async () => {
+    mockGcsFails = true;
+    await expect(uploadService.handleFileUpload({ userId: 'user-1', file: file('doc.pdf', 'application/pdf') })).rejects.toMatchObject({ statusCode: 500 });
+    expect(mockUploadCreate).not.toHaveBeenCalled();
+  });
+
+  it('the per-type caps come from the config, with the same text the dashboard shows', () => {
+    process.env.UPLOAD_MAX_MEDIA_BYTES = String(100 * 1024 * 1024);
+    process.env.UPLOAD_MAX_DOCUMENT_BYTES = String(50 * 1024 * 1024);
+    const sized = (name: string, mimetype: string, size: number) => ({ originalname: name, mimetype, size, path: '/unused' }) as never;
+    expect(() => uploadService.validateFile(sized('a.mp3', 'audio/mpeg', 100 * 1024 * 1024 + 1)))
+      .toThrow('File size exceeds maximum limit of 100 MB for media files');
+    expect(() => uploadService.validateFile(sized('a.pdf', 'application/pdf', 50 * 1024 * 1024 + 1)))
+      .toThrow('File size exceeds maximum limit of 50 MB for documents');
+    expect(() => uploadService.validateFile(sized('a.mp3', 'audio/mpeg', 100 * 1024 * 1024))).not.toThrow();
   });
 });
