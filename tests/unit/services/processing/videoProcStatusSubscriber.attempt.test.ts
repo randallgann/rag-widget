@@ -25,6 +25,9 @@ const staticUpdate = (patch: Record<string, unknown>, opts: { where: { id: strin
   const row = rows.get(opts.where.id);
   const allowed = opts.where.processingStatus?.[Op.in];
   if (!row || (allowed && !allowed.includes(row.processingStatus))) return Promise.resolve([0]);
+  // ...and the attempt it was read for (processing_started_at unchanged), when the write pins one.
+  const expected = (opts.where as { processingStartedAt?: Date }).processingStartedAt;
+  if (expected && new Date(row.processingStartedAt!).getTime() !== new Date(expected).getTime()) return Promise.resolve([0]);
   Object.assign(row, patch);
   return Promise.resolve([1]);
 };
@@ -34,7 +37,11 @@ jest.mock('../../../../src/db/models/Upload', () => ({
 }));
 jest.mock('../../../../src/db/models/ContentSource', () => ({
   __esModule: true,
-  default: { findByPk: (id: string) => Promise.resolve(rows.get(id) ?? null), update: (p: never, o: never) => staticUpdate(p, o) },
+  default: {
+    findByPk: (id: string) => Promise.resolve(rows.get(id) ?? null),
+    findAll: () => Promise.resolve([...rows.values()].filter(r => r.metadata?.youtubeVideoId)),
+    update: (p: never, o: never) => staticUpdate(p, o),
+  },
 }));
 const mockRefundUpload = jest.fn<AsyncFn>();
 const mockRefundContent = jest.fn<AsyncFn>();
@@ -136,4 +143,85 @@ it('widget content refunds exactly the attempt named by metadata.currentAttemptK
   seed('c-1', 'processing');
   await contentFailure();
   expect(mockRefundContent).toHaveBeenCalledWith('c-1', 'worker failed', KEY);
+});
+
+describe('pinned to the attempt read (re-review MF1/MF2)', () => {
+  const claimBInBetween = (row: Row) => {
+    const get = rows.get.bind(rows);
+    jest.spyOn(rows, 'get').mockImplementationOnce(key => {
+      const read = get(key);
+      const snapshot = read ? { ...read, metadata: { ...read.metadata } } : undefined;
+      row.processingStartedAt = new Date('2026-10-22T15:10:00Z'); // attempt B claimed after our read
+      row.processingStatus = 'processing';
+      row.metadata = { currentAttemptKey: 'content:c-1:qt_NEW' };
+      return snapshot as Row | undefined;
+    });
+  };
+
+  it.each(cases)('%s: a failure read for attempt A never ends attempt B claimed in between', async (_kind, id, fail, refund) => {
+    const row = seed(id, 'processing');
+    claimBInBetween(row);
+    await fail();
+    expect(row.processingStatus).toBe('processing');
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it.each(cases)('%s: a progress or retry report never reopens a completed row', async (_kind, id, fail, refund) => {
+    seed(id, 'completed');
+    await fail({ final: false });
+    expect(rows.get(id)?.processingStatus).toBe('completed');
+    if (id === 'up-1') {
+      await subscriber.handleUploadStatus({ type: 'document', upload_id: id, stage: 'chunking', progress: 40, timestamp: AFTER });
+    } else {
+      await subscriber.handleWidgetContentStatus({ type: 'widget_content', content_source_id: id, widget_id: 'w-1', status: 'processing', progress: 40, timestamp: AFTER });
+    }
+    expect(rows.get(id)?.processingStatus).toBe('completed');
+    expect(refund).not.toHaveBeenCalled();
+  });
+
+  it('an upload refund names the attempt start read with the failure (a later retry cannot redirect it)', async () => {
+    seed('up-1', 'processing');
+    await uploadFailure();
+    expect(mockRefundUpload).toHaveBeenCalledWith('up-1', 'worker failed', null, STARTED);
+  });
+});
+
+describe('YouTube widget content through the transcriptor (video_id = the YouTube id)', () => {
+  const YT = 'ytVideo0001';
+  const ytStatus = (extra: Record<string, unknown>) =>
+    (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
+      data: Buffer.from(JSON.stringify({ video_id: YT, progress_percent: 40, timestamp: AFTER, ...extra })),
+      ack: jest.fn(),
+    });
+  const seedYt = (processingStatus: string) => seed('c-1', processingStatus, { metadata: { youtubeVideoId: YT, currentAttemptKey: KEY } });
+
+  it('an interim failure (final: false) is still processing, at stage retrying, with no refund', async () => {
+    seedYt('processing');
+    await ytStatus({ status: 'failed', error: 'yt-dlp 403', final: false });
+    expect(rows.get('c-1')).toMatchObject({ processingStatus: 'processing', processingStage: 'retrying' });
+    expect(mockRefundContent).not.toHaveBeenCalled();
+  });
+
+  it('a final failure fails the attempt and refunds exactly it, by its key', async () => {
+    seedYt('processing');
+    await ytStatus({ status: 'failed', error: 'yt-dlp 403', final: true });
+    expect(rows.get('c-1')?.processingStatus).toBe('failed');
+    expect(mockRefundContent).toHaveBeenCalledTimes(1);
+    expect(mockRefundContent).toHaveBeenCalledWith('c-1', 'yt-dlp 403', KEY);
+  });
+
+  it('a completed source is never reopened or failed', async () => {
+    seedYt('completed');
+    await ytStatus({ status: 'processing' });
+    await ytStatus({ status: 'failed', error: 'late', final: true });
+    expect(rows.get('c-1')?.processingStatus).toBe('completed');
+    expect(mockRefundContent).not.toHaveBeenCalled();
+  });
+
+  it('a failure older than the attempt in flight is ignored', async () => {
+    seedYt('processing');
+    await ytStatus({ status: 'failed', error: 'old', final: true, timestamp: BEFORE });
+    expect(rows.get('c-1')?.processingStatus).toBe('processing');
+    expect(mockRefundContent).not.toHaveBeenCalled();
+  });
 });

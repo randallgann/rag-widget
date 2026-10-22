@@ -13,8 +13,7 @@ import Widget from '../../db/models/Widget';
 import ContentSource from '../../db/models/ContentSource';
 import { chunkText, getChunkStats } from './chunker';
 import { UrlMetadata } from '../../types/contentSource';
-import { Op } from 'sequelize';
-import { IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
+import { attemptWhere, IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
 
 /**
  * Interface for widget content completion message
@@ -254,6 +253,8 @@ export class UrlContentProcessorService extends EventEmitter {
    */
   async processWidgetUrl(request: WidgetUrlProcessingRequest): Promise<void> {
     const { contentSourceId, widgetId, userId, url, crawlDepth } = request;
+    // This attempt's start (#34 R22): stamped on the row, and the failure write is pinned to it.
+    const attemptStartedAt = new Date();
 
     try {
       // Get content source and widget
@@ -274,7 +275,7 @@ export class UrlContentProcessorService extends EventEmitter {
         processingStatus: 'processing',
         processingProgress: 0,
         processingStage: 'validating',
-        processingStartedAt: new Date(),
+        processingStartedAt: attemptStartedAt,
         processingLastUpdated: new Date(),
       });
 
@@ -426,7 +427,7 @@ export class UrlContentProcessorService extends EventEmitter {
             processingError: error.message || 'Unknown error',
             processingLastUpdated: new Date(),
           },
-          { where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
+          { where: attemptWhere(contentSourceId, attemptStartedAt, IN_FLIGHT_STATUSES) }
         );
       } catch (updateError: any) {
         logger.error(`Failed to update content source status: ${updateError.message}`);

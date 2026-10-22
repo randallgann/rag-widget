@@ -214,25 +214,34 @@ export async function chargeUploadAttempt(
  * status (and when publishing fails). A document, an unpaid upload, or an attempt already refunded
  * refunds nothing. Never throws: a status sink must not fail on it.
  */
-export async function refundUploadAttempt(uploadId: string, reason: string, attemptKey?: string | null): Promise<boolean> {
+export async function refundUploadAttempt(
+  uploadId: string,
+  reason: string,
+  attemptKey?: string | null,
+  attemptStartedAt?: Date | null
+): Promise<boolean> {
   try {
-    // R22: exactly the current attempt. Its key when the caller has it; else the one debit created
-    // in the claim's transaction, at or after the row's processing_started_at (the claim stamps it
-    // under the row lock before debiting, so earlier attempts' debits are all older). Never guessed.
+    // R22: exactly the attempt that failed. Its key when the caller has it; else the first debit
+    // at or after that attempt's processing_started_at (the claim stamps it under the row lock
+    // before debiting, so earlier attempts' debits are older and later ones come after it). The
+    // start is the one the caller read with the failure, never re-read: a retry claimed since then
+    // must not redirect the refund to itself. Never guessed.
     let where: WhereOptions;
     if (attemptKey) {
       if (!attemptKey.startsWith(`upload:${uploadId}:`)) return false;
       where = { transactionType: 'ingest', idempotencyKey: attemptKey };
     } else {
-      const upload = await Upload.findByPk(uploadId, { attributes: ['id', 'processingStartedAt'] });
-      if (!upload?.processingStartedAt) {
+      const startedAt = attemptStartedAt !== undefined
+        ? attemptStartedAt
+        : (await Upload.findByPk(uploadId, { attributes: ['id', 'processingStartedAt'] }))?.processingStartedAt;
+      if (!startedAt) {
         logger.warn(`upload ${uploadId}: no attempt start recorded, nothing refunded`);
         return false;
       }
       where = {
         transactionType: 'ingest',
         idempotencyKey: { [Op.like]: `upload:${uploadId}:%` },
-        createdAt: { [Op.gte]: upload.processingStartedAt },
+        createdAt: { [Op.gte]: startedAt },
       };
     }
     const debit = await TokenTransaction.findOne({ where, order: [['createdAt', 'ASC']] });

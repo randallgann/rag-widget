@@ -130,7 +130,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
     onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args),
-    videoFailureAttempt: () => Promise.resolve('current'), // #34 R22
+    videoFailureAttempt: () => Promise.resolve({ attempt: 'current', ingestJobId: null }), // #34 R22
   },
 }));
 

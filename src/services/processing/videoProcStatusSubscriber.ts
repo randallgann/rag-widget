@@ -7,7 +7,7 @@ import Upload from '../../db/models/Upload';
 import ContentSource from '../../db/models/ContentSource';
 import Channel from '../../db/models/Channel';
 import { config } from '../../config/environment';
-import { IN_FLIGHT_STATUSES, isFromEarlierAttempt, isInFlight, messageTime } from '../billing/attemptGuard';
+import { attemptWhere, COMPLETABLE_STATUSES, IN_FLIGHT_STATUSES, isFromEarlierAttempt, messageTime } from '../billing/attemptGuard';
 
 /**
  * Interface for status messages received from the processing cluster
@@ -262,24 +262,27 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         updateData.processingError = processingStatus === 'failed' ? details : null;
       }
 
+      // Issue #34 R22: every write is pinned to the attempt read here. A report older than that
+      // attempt changes nothing; a progress or retry report never reopens a finished row; a final
+      // failure ends only this attempt while it is in flight, and refunds exactly this attempt.
+      const attemptStartedAt = upload.processingStartedAt;
+      if (isFromEarlierAttempt(data.timestamp, attemptStartedAt)) {
+        logger.info(`Ignoring '${stage}' for upload ${uploadId}: it predates the attempt in flight`);
+        return;
+      }
+      const statuses = processingStatus === 'completed' ? COMPLETABLE_STATUSES : IN_FLIGHT_STATUSES;
+      const [affected] = await Upload.update(updateData, { where: attemptWhere(uploadId, attemptStartedAt, statuses) });
+      if (affected === 0) {
+        logger.info(`Ignoring '${stage}' for upload ${uploadId}: not the attempt in flight`);
+        return;
+      }
       if (processingStatus === 'failed') {
-        // Issue #34 R22: a final failure ends only the attempt in flight (see the content handler).
-        if (!isInFlight(upload.processingStatus) || isFromEarlierAttempt(data.timestamp, upload.processingStartedAt)) {
-          logger.info(`Ignoring a failure for upload ${uploadId}: not the attempt in flight`);
-          return;
-        }
-        const [affected] = await Upload.update(updateData, {
-          where: { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
-        });
-        if (affected === 0) return;
         if (!messageTime(data.timestamp)) {
-          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: upload.processingStartedAt ?? null });
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: attemptStartedAt ?? null });
         } else {
           const { refundUploadAttempt } = await import('../uploads/uploadBilling');
-          await refundUploadAttempt(uploadId, typeof details === 'string' ? details : 'processing failed');
+          await refundUploadAttempt(uploadId, typeof details === 'string' ? details : 'processing failed', null, attemptStartedAt);
         }
-      } else {
-        await upload.update(updateData);
       }
 
       // Emit status update event for WebSocket broadcasting
@@ -375,7 +378,8 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       }
 
       // Set timestamps based on status
-      if (processingStatus === 'processing' && !contentSource.processingStartedAt) {
+      const attemptStartedAt = contentSource.processingStartedAt;
+      if (processingStatus === 'processing' && !attemptStartedAt) {
         updateData.processingStartedAt = new Date();
       }
       if (processingStatus === 'completed') {
@@ -383,26 +387,27 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         updateData.lastProcessedAt = new Date();
       }
 
+      // Issue #34 R22: every write is pinned to the attempt read here (see handleUploadStatus): a
+      // report older than it changes nothing, a progress or retry report never reopens a finished
+      // row, and a final failure ends and refunds exactly this attempt (by the key read with it).
+      if (isFromEarlierAttempt(data.timestamp, attemptStartedAt)) {
+        logger.info(`Ignoring '${status}' for ContentSource ${contentSourceId}: it predates the attempt in flight`);
+        return;
+      }
+      const attemptKey = contentSource.metadata?.currentAttemptKey;
+      const statuses = processingStatus === 'completed' ? COMPLETABLE_STATUSES : IN_FLIGHT_STATUSES;
+      const [affected] = await ContentSource.update(updateData, { where: attemptWhere(contentSourceId, attemptStartedAt, statuses) });
+      if (affected === 0) {
+        logger.info(`Ignoring '${status}' for ContentSource ${contentSourceId}: not the attempt in flight`);
+        return;
+      }
       if (processingStatus === 'failed') {
-        // Issue #34 R22: a final failure ends only the attempt in flight. A completed (or already
-        // failed) source, or a message older than the attempt in flight, changes nothing; the
-        // write itself is guarded, so a newer outcome committed meanwhile still wins.
-        if (!isInFlight(contentSource.processingStatus) || isFromEarlierAttempt(data.timestamp, contentSource.processingStartedAt)) {
-          logger.info(`Ignoring a failure for ContentSource ${contentSourceId}: not the attempt in flight`);
-          return;
-        }
-        const [affected] = await ContentSource.update(updateData, {
-          where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
-        });
-        if (affected === 0) return;
         if (!messageTime(data.timestamp)) {
-          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: contentSource.processingStartedAt ?? null });
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: attemptStartedAt ?? null });
         } else {
           const { refundContentAttempt } = await import('../content/contentBilling');
-          await refundContentAttempt(contentSourceId, String(updateData.processingError), contentSource.metadata?.currentAttemptKey);
+          await refundContentAttempt(contentSourceId, String(updateData.processingError), attemptKey);
         }
-      } else {
-        await contentSource.update(updateData);
       }
 
       // Emit status update event for WebSocket broadcasting
@@ -440,6 +445,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       
       let video;
       let failureAttempt: 'current' | 'stale' | 'unattributed' = 'current';
+      let failureJobId: string | null = null;
       
       // Check if videoId is a valid UUID (database ID)
       const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(videoId);
@@ -565,9 +571,9 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         // job) changes nothing, and one that ends only an in-flight row; an unstamped one is not refunded.
         if (processingStatus === 'failed') {
           const { ingestJobService } = await import('../ingest/ingestJobService');
-          failureAttempt = await ingestJobService.videoFailureAttempt(video.id, statusUpdate.timestamp);
+          ({ attempt: failureAttempt, ingestJobId: failureJobId } = await ingestJobService.videoFailureAttempt(video.id, statusUpdate.timestamp));
           if (failureAttempt === 'stale') {
-            logger.info(`Ignoring a failure for video ${video.id}: it predates ingest job ${video.ingestJobId}`);
+            logger.info(`Ignoring a failure for video ${video.id}: it predates ingest job ${failureJobId}`);
             return;
           }
         }
@@ -577,8 +583,9 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           updateData.processingStage = stage || 'transcription_completed';
         }
         const [affected] = await Video.update(updateData, {
+          // A failure is pinned to the ingest job (the attempt) it was checked against.
           where: processingStatus === 'failed'
-            ? { id: video.id, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+            ? { id: video.id, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] }, ingestJobId: failureJobId }
             : { id: video.id, processingStatus: { [Op.ne]: 'completed' } }
         });
         if (affected === 0) {
@@ -600,7 +607,10 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           if (failureAttempt === 'unattributed') {
             logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'video', resourceId: video.id, rowStartedAt: null });
           }
-          await ingestJobService.onVideoTerminal(video.id, processingStatus, error, { refund: failureAttempt !== 'unattributed' });
+          await ingestJobService.onVideoTerminal(video.id, processingStatus, error, {
+            refund: failureAttempt !== 'unattributed',
+            ...(failureJobId ? { ingestJobId: failureJobId } : {}),
+          });
         } catch (ingestError: unknown) {
           logger.error(`Ingest job accounting failed for video ${video.id}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
         }
@@ -667,7 +677,10 @@ export class VideoProcStatusSubscriber extends EventEmitter {
     statusUpdate: StatusMessage
   ): Promise<void> {
     try {
-      const { status, progress, stage, error } = statusUpdate;
+      const { status, progress, error, final } = statusUpdate;
+      // Issue #34 R22: a retryable failure (final: false) is not an outcome: still processing.
+      const interimFailure = status === 'failed' && !final;
+      const stage = interimFailure ? 'retrying' : statusUpdate.stage;
 
       // Map status to ContentSource processing status
       let processingStatus: 'pending' | 'processing' | 'completed' | 'failed';
@@ -682,7 +695,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           processingStatus = 'completed';
           break;
         case 'failed':
-          processingStatus = 'failed';
+          processingStatus = interimFailure ? 'processing' : 'failed';
           break;
         default:
           processingStatus = 'processing';
@@ -700,7 +713,8 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         updateData.processingStage = stage;
       }
 
-      if (processingStatus === 'processing' && !contentSource.processingStartedAt) {
+      const attemptStartedAt = contentSource.processingStartedAt;
+      if (processingStatus === 'processing' && !attemptStartedAt) {
         updateData.processingStartedAt = new Date();
       }
 
@@ -708,7 +722,28 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         updateData.processingCompletedAt = new Date();
       }
 
-      await contentSource.update(updateData);
+      // Issue #34 R22 (paid YouTube widget content): the same rules as handleWidgetContentStatus. A
+      // report older than the attempt read here changes nothing; the write is pinned to that attempt
+      // and never reopens a finished row; a final failure refunds exactly that attempt, by its key.
+      if (isFromEarlierAttempt(statusUpdate.timestamp, attemptStartedAt)) {
+        logger.info(`Ignoring '${status}' for ContentSource ${contentSource.id}: it predates the attempt in flight`);
+        return;
+      }
+      const attemptKey = contentSource.metadata?.currentAttemptKey;
+      const statuses = processingStatus === 'completed' ? COMPLETABLE_STATUSES : IN_FLIGHT_STATUSES;
+      const [affected] = await ContentSource.update(updateData, { where: attemptWhere(contentSource.id, attemptStartedAt, statuses) });
+      if (affected === 0) {
+        logger.info(`Ignoring '${status}' for ContentSource ${contentSource.id}: not the attempt in flight`);
+        return;
+      }
+      if (processingStatus === 'failed') {
+        if (!messageTime(statusUpdate.timestamp)) {
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSource.id, rowStartedAt: attemptStartedAt ?? null });
+        } else {
+          const { refundContentAttempt } = await import('../content/contentBilling');
+          await refundContentAttempt(contentSource.id, error || 'transcription failed', attemptKey);
+        }
+      }
 
       // Emit event for WebSocket to broadcast
       this.emit('contentSourceStatusUpdate', {

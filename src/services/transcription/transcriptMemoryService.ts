@@ -19,7 +19,7 @@ import {
   collectionNameForWidget,
 } from '../context/knowledgeContextResolver';
 import { parseTranscriptObject } from './transcriptFormat';
-import { IN_FLIGHT_STATUSES, isFromEarlierAttempt, isInFlight, messageTime } from '../billing/attemptGuard';
+import { attemptWhere, COMPLETABLE_STATUSES, IN_FLIGHT_STATUSES, isFromEarlierAttempt, messageTime } from '../billing/attemptGuard';
 
 /**
  * Interface for video processing completion messages
@@ -558,15 +558,19 @@ export class TranscriptMemoryService extends EventEmitter {
     attemptTimestamp?: string
   ) {
     try {
-      // Issue #34 R22: a failure ends only the attempt in flight, never a completed or newer one.
-      let failedSource: ContentSource | null = null;
-      if (status === 'failed') {
-        failedSource = await ContentSource.findByPk(contentSourceId, { attributes: ['id', 'processingStatus', 'processingStartedAt', 'metadata'] });
-        if (!failedSource || !isInFlight(failedSource.processingStatus) || isFromEarlierAttempt(attemptTimestamp, failedSource.processingStartedAt)) {
-          logger.info(`Ignoring a failure for content source ${contentSourceId}: not the attempt in flight`);
-          return;
-        }
+      // Issue #34 R22: the write is pinned to the attempt read here. A failure older than it changes
+      // nothing, no write reopens a finished row, and a failure ends and refunds only this attempt.
+      const current = await ContentSource.findByPk(contentSourceId, { attributes: ['id', 'processingStatus', 'processingStartedAt', 'metadata'] });
+      if (!current) {
+        logger.warn(`Content source ${contentSourceId} not found; ${status} not written`);
+        return;
       }
+      if (status === 'failed' && isFromEarlierAttempt(attemptTimestamp, current.processingStartedAt)) {
+        logger.info(`Ignoring a failure for content source ${contentSourceId}: it predates the attempt in flight`);
+        return;
+      }
+      const attemptStartedAt = current.processingStartedAt;
+      const attemptKey = current.metadata?.currentAttemptKey;
       const updateData: Record<string, any> = {
         processingStatus: status,
         processingProgress: progress,
@@ -579,33 +583,30 @@ export class TranscriptMemoryService extends EventEmitter {
       if (error !== undefined) {
         updateData.processingError = error;
       }
-      if (status === 'processing' && stage === 'memory_import') {
+      if (status === 'processing' && stage === 'memory_import' && !attemptStartedAt) {
         // First time entering processing stage
-        const contentSource = await ContentSource.findByPk(contentSourceId);
-        if (contentSource && !contentSource.processingStartedAt) {
-          updateData.processingStartedAt = new Date();
-        }
+        updateData.processingStartedAt = new Date();
       }
       if (status === 'completed') {
         updateData.processingCompletedAt = new Date();
       }
 
       const [affected] = await ContentSource.update(updateData, {
-        where: status === 'failed'
-          ? { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
-          : { id: contentSourceId }
+        where: attemptWhere(contentSourceId, attemptStartedAt, status === 'completed' ? COMPLETABLE_STATUSES : IN_FLIGHT_STATUSES)
       });
+      if (affected === 0) {
+        logger.info(`Content source ${contentSourceId}: ${status} not written (not the attempt in flight)`);
+        return;
+      }
 
       logger.debug(`Updated content source ${contentSourceId} status: ${status} (${progress}%) - ${stage}`);
 
       // Issue #34 P3-R13/R22: the failed attempt of paid widget content is refunded once.
       if (status === 'failed') {
-        if (affected === 0) return;
         if (!messageTime(attemptTimestamp)) {
-          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: failedSource?.processingStartedAt ?? null });
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: attemptStartedAt ?? null });
         } else {
           const { refundContentAttempt } = await import('../content/contentBilling');
-          const attemptKey = failedSource?.metadata?.currentAttemptKey;
           await refundContentAttempt(contentSourceId, error || 'import failed', attemptKey);
         }
       }
@@ -1122,16 +1123,17 @@ export class TranscriptMemoryService extends EventEmitter {
     attemptTimestamp?: string
   ) {
     try {
-      // Issue #34 R22: a failure ends only the attempt in flight, never a completed or newer one.
-      let failedUpload: Upload | null = null;
-      if (status === 'failed') {
-        failedUpload = await Upload.findByPk(uploadId, { attributes: ['id', 'processingStatus', 'processingStartedAt'] });
-        const current = failedUpload;
-        if (!current || !isInFlight(current.processingStatus) || isFromEarlierAttempt(attemptTimestamp, current.processingStartedAt)) {
-          logger.info(`Ignoring a failure for upload ${uploadId}: not the attempt in flight`);
-          return;
-        }
+      // Issue #34 R22: the write is pinned to the attempt read here (see updateContentSourceStatus).
+      const current = await Upload.findByPk(uploadId, { attributes: ['id', 'processingStatus', 'processingStartedAt'] });
+      if (!current) {
+        logger.warn(`Upload ${uploadId} not found; ${status} not written`);
+        return;
       }
+      if (status === 'failed' && isFromEarlierAttempt(attemptTimestamp, current.processingStartedAt)) {
+        logger.info(`Ignoring a failure for upload ${uploadId}: it predates the attempt in flight`);
+        return;
+      }
+      const attemptStartedAt = current.processingStartedAt;
       const updateData: Record<string, any> = {
         processingStatus: status,
         processingProgress: progress,
@@ -1149,21 +1151,22 @@ export class TranscriptMemoryService extends EventEmitter {
       }
 
       const [affected] = await Upload.update(updateData, {
-        where: status === 'failed'
-          ? { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
-          : { id: uploadId }
+        where: attemptWhere(uploadId, attemptStartedAt, status === 'completed' ? COMPLETABLE_STATUSES : IN_FLIGHT_STATUSES)
       });
+      if (affected === 0) {
+        logger.info(`Upload ${uploadId}: ${status} not written (not the attempt in flight)`);
+        return;
+      }
 
       logger.debug(`Updated upload ${uploadId} status: ${status} (${progress}%) - ${stage}`);
 
       // Issue #34 P3-R6/R22: the failed attempt of a paid media upload is refunded once.
       if (status === 'failed') {
-        if (affected === 0) return;
         if (!messageTime(attemptTimestamp)) {
-          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: failedUpload?.processingStartedAt ?? null });
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: attemptStartedAt ?? null });
         } else {
           const { refundUploadAttempt } = await import('../uploads/uploadBilling');
-          await refundUploadAttempt(uploadId, error || 'import failed');
+          await refundUploadAttempt(uploadId, error || 'import failed', null, attemptStartedAt);
         }
       }
 
@@ -1432,9 +1435,10 @@ export class TranscriptMemoryService extends EventEmitter {
       // Issue #34 R22: a failure from an earlier attempt (older than the video's ingest job)
       // changes nothing; one without a timestamp still fails the row but is not refunded.
       let failureAttempt: 'current' | 'stale' | 'unattributed' = 'current';
+      let failureJobId: string | null = null;
       if (status === 'failed') {
         const { ingestJobService } = await import('../ingest/ingestJobService');
-        failureAttempt = await ingestJobService.videoFailureAttempt(databaseId, attemptTimestamp);
+        ({ attempt: failureAttempt, ingestJobId: failureJobId } = await ingestJobService.videoFailureAttempt(databaseId, attemptTimestamp));
         if (failureAttempt === 'stale') {
           logger.info(`Ignoring a failure for video ${databaseId}: it predates its ingest job`);
           return;
@@ -1462,7 +1466,8 @@ export class TranscriptMemoryService extends EventEmitter {
         processingError: error || null,
         processingLastUpdated: new Date()
       }, {
-        where: { id: databaseId, processingStatus: finalGuard }
+        // A failure of an ingest video is pinned to the job (the attempt) it was checked against.
+        where: { id: databaseId, processingStatus: finalGuard, ...(failureJobId ? { ingestJobId: failureJobId } : {}) }
       });
       if (affected === 0) {
         logger.info(`Video ${databaseId} already has a final outcome; ${status} (${stage}) not written, no hooks or broadcast`);
@@ -1481,7 +1486,10 @@ export class TranscriptMemoryService extends EventEmitter {
             logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'video', resourceId: databaseId, rowStartedAt: null });
           }
           if (status === 'failed') {
-            await ingestJobService.onVideoTerminal(databaseId, status, error, { refund: failureAttempt !== 'unattributed' });
+            await ingestJobService.onVideoTerminal(databaseId, status, error, {
+              refund: failureAttempt !== 'unattributed',
+              ...(failureJobId ? { ingestJobId: failureJobId } : {}),
+            });
           } else {
             await ingestJobService.onVideoTerminal(databaseId, status, error);
           }

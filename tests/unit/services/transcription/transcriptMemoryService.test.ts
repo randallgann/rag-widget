@@ -124,7 +124,7 @@ jest.mock('../../../../src/config/db', () => ({
 // Transcription API job accounting (T1): loaded lazily by updateVideoStatus.
 const mockOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
 // Issue #34 R22: which attempt a final failure belongs to (ingestJobService decides; 'current' by default).
-const mockVideoFailureAttempt = jest.fn().mockImplementation(() => Promise.resolve('current'));
+const mockVideoFailureAttempt = jest.fn().mockImplementation(() => Promise.resolve({ attempt: 'current', ingestJobId: 'job-1' }));
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
@@ -596,20 +596,20 @@ describe('TranscriptMemoryService - ingest job accounting hook (T1)', () => {
   it('reports failed to the ingest job service, refunding the current attempt (#34 R22)', async () => {
     await updateVideoStatus('vid-1', 'failed', 100, 'done', 'boom', '2026-10-22T15:00:00Z');
     expect(mockVideoFailureAttempt).toHaveBeenCalledWith('vid-1', '2026-10-22T15:00:00Z');
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: true });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: true, ingestJobId: 'job-1' });
   });
 
   it('#34 R22: a stale failure (an earlier attempt) writes nothing and reports nothing', async () => {
-    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve('stale'));
+    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve({ attempt: 'stale', ingestJobId: 'job-1' }));
     await updateVideoStatus('vid-1', 'failed', 100, 'done', 'old', '2026-10-22T15:00:00Z');
     expect(Video.update).not.toHaveBeenCalled();
     expect(mockOnVideoTerminal).not.toHaveBeenCalled();
   });
 
   it('#34 R22: an unattributed failure (no timestamp) fails the video without a refund and warns', async () => {
-    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve('unattributed'));
+    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve({ attempt: 'unattributed', ingestJobId: 'job-1' }));
     await updateVideoStatus('vid-1', 'failed', 100, 'done', 'boom');
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: false });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: false, ingestJobId: 'job-1' });
     expect(logger.warn).toHaveBeenCalledWith('refund_unattributed', expect.objectContaining({ kind: 'video', resourceId: 'vid-1' }));
   });
 
@@ -688,7 +688,10 @@ describe('TranscriptMemoryService - every emit carries its owner (issue #6)', ()
   });
 
   it('updateUploadStatus emits a null owner when the owner read fails (fail closed)', async () => {
-    (Upload.findByPk as MockFn).mockImplementation(() => Promise.reject(new Error('db down')));
+    // The attempt read (#34 R22) succeeds; the owner read after the write fails.
+    (Upload.findByPk as MockFn)
+      .mockImplementationOnce(() => Promise.resolve({ id: 'upload-1', processingStatus: 'processing', processingStartedAt: null }))
+      .mockImplementation(() => Promise.reject(new Error('db down')));
     await internals().updateUploadStatus('upload-1', 'processing', 90, 'memory_import');
     expect(ofType('uploadStatusUpdate')).toEqual([expect.objectContaining({ ownerUserId: null })]);
   });
@@ -827,8 +830,9 @@ describe('TranscriptMemoryService - updateVideoStatus never writes over a final 
   ];
   it.each(guards)('a %s write is guarded', async (status, guard) => {
     await updateVideoStatus('vid-1', status, 90, 'memory_import');
+    // #34 R22: a failure is also pinned to the ingest job it was checked against.
     expect(Video.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: status }),
-      { where: { id: 'vid-1', processingStatus: guard } });
+      { where: { id: 'vid-1', processingStatus: guard, ...(status === 'failed' ? { ingestJobId: 'job-1' } : {}) } });
   });
 
   it('a processing write on a failed (swept) row writes nothing: no hook, no broadcast', async () => {

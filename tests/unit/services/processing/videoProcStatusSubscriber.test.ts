@@ -60,22 +60,26 @@ jest.mock('../../../../src/db/models/Channel', () => ({
 }));
 
 const mockUploadFindByPk = jest.fn();
+// #34 R22: status writes are static updates pinned to the attempt read (one row matched here).
+const mockUploadStaticUpdate = jest.fn().mockImplementation(() => Promise.resolve([1]));
 jest.mock('../../../../src/db/models/Upload', () => ({
   __esModule: true,
   default: {
     findByPk: (...args: any[]) => mockUploadFindByPk(...args),
+    update: (...args: unknown[]) => mockUploadStaticUpdate(...args),
   },
 }));
 
 const mockContentSourceFindAll = jest.fn();
 const mockContentSourceFindByPk = jest.fn();
-const mockContentSourceUpdate = jest.fn().mockImplementation(() => Promise.resolve());
+const mockContentSourceUpdate = jest.fn().mockImplementation(() => Promise.resolve([1]));
 
 jest.mock('../../../../src/db/models/ContentSource', () => ({
   __esModule: true,
   default: {
     findAll: (...args: any[]) => mockContentSourceFindAll(...args),
     findByPk: (...args: any[]) => mockContentSourceFindByPk(...args),
+    update: (...args: unknown[]) => mockContentSourceUpdate(...args),
   },
 }));
 
@@ -109,7 +113,7 @@ jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
   ingestJobService: {
     onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args),
-    videoFailureAttempt: () => Promise.resolve('current'), // #34 R22
+    videoFailureAttempt: () => Promise.resolve({ attempt: 'current', ingestJobId: 'job-1' }), // #34 R22
   },
 }));
 
@@ -245,12 +249,13 @@ describe('VideoProcStatusSubscriber — routing guard (18-08)', () => {
     expect(mockVideoFindByPk).not.toHaveBeenCalled();
     expect(mockVideoUpdate).not.toHaveBeenCalled();
 
-    // Must have updated the ContentSource row
+    // Must have updated the ContentSource row, pinned to the attempt it read (#34 R22)
     expect(mockContentSourceUpdate).toHaveBeenCalledWith(
       expect.objectContaining({
         processingStatus: 'processing',
         processingProgress: 50,
-      })
+      }),
+      { where: { id: 'cs-uuid-demo-1', processingStatus: { [Op.in]: ['pending', 'processing'] } } }
     );
 
     expect(msg.ack).toHaveBeenCalled();
@@ -266,7 +271,7 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
   // The conditional write an ingest video gets: never over an imported ('completed') row.
   const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
   // #34 R22: a final failure ends only an in-flight row.
-  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] } } };
+  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] }, ingestJobId: 'job-1' } };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -313,7 +318,7 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
   it('reports a transcriptor FAILURE (terminal: the import will never run)', async () => {
     await handle(makeMessage({ video_id: uuid, status: 'failed', progress_percent: 30, current_stage: 'error', error: 'yt-dlp 403' }));
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }), failedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp 403', { refund: true });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp 403', { refund: true, ingestJobId: 'job-1' });
   });
 
   it('leaves videos outside an ingest job exactly as before (instance write, completed stored as completed)', async () => {
@@ -352,7 +357,7 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
   const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-retry1'), ...o });
   const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
   // #34 R22: a final failure ends only an in-flight row.
-  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] } } };
+  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] }, ingestJobId: 'job-1' } };
   // An interim failure never overwrites a terminal row, ingest or not.
   const interimWhere = { where: { id: uuid, processingStatus: { [Op.notIn]: ['completed', 'failed'] } } };
   const failed = (extra: Record<string, unknown>) => makeMessage({
@@ -397,7 +402,7 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
 
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), failedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true, ingestJobId: 'job-1' });
     expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
     expect(emitted[0]).toMatchObject({ processingStatus: 'failed', processingStage: 'error' });
   });
@@ -407,7 +412,7 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
 
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), failedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true });
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true, ingestJobId: 'job-1' });
     expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
   });
 

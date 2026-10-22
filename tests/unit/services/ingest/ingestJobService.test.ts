@@ -660,6 +660,26 @@ describe('onVideoTerminal', () => {
     expect(mockBroadcast).toHaveBeenCalledWith('user-1');
   });
 
+  it('#34 R22: refunds the job the failure was pinned to, never a job claimed since', async () => {
+    makeJob({ id: 'job-A' });
+    counts(0, 1);
+    // The video was claimed by job-B after the failure of job-A's attempt was written.
+    VideoMock.findByPk.mockImplementation(() => Promise.resolve({ id: 'vid-1', ingestJobId: 'job-B', durationSeconds: 61 }));
+
+    await ingestJobService.onVideoTerminal('vid-1', 'failed', 'yt-dlp 403', { ingestJobId: 'job-A' });
+
+    expect(IngestJobMock.findByPk).toHaveBeenCalledWith('job-A', { transaction: tx, lock: 'UPDATE' });
+    expect(mockRefundIngest).toHaveBeenCalledWith('user-1', 200_000, 'job-A', 'vid-1', tx);
+  });
+
+  it('#34 R22: an unattributed failure (refund: false) recounts the job without a refund', async () => {
+    const job = makeJob();
+    counts(0, 1);
+    await ingestJobService.onVideoTerminal('vid-1', 'failed', 'no stamp', { refund: false });
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(job.videosFailed).toBe(1);
+  });
+
   it('refunds exactly once when the same failure is reported twice', async () => {
     const job = makeJob();
     counts(0, 1);

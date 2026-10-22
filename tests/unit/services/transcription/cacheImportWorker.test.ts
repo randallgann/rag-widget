@@ -136,6 +136,15 @@ describe('handleCacheImportFailure (after the last attempt)', () => {
     expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ databaseId: 'vid-1', processingStatus: 'failed' }));
   });
 
+  it('#34 R22: an ingest video\'s failure is pinned to the job read, and that job is the one refunded', async () => {
+    mockVideoFindByPk.mockResolvedValue({ ...VIDEO, ingestJobId: 'job-A' });
+    await handleCacheImportFailure(job.data, new Error('gcs 503'));
+    expect(mockVideoUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ processingStatus: 'failed' }),
+      { where: { id: 'vid-1', processingStatus: { [Op.in]: ['pending', 'processing'] }, ingestJobId: 'job-A' } });
+    expect(mockIngestTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'Cache import failed: gcs 503', { ingestJobId: 'job-A' });
+  });
+
   it('the failure event carries the owner resolved from the video channel (issue #6)', async () => {
     mockVideoFindByPk.mockResolvedValue({ ...VIDEO, channelId: 'ch-1' });
     await handleCacheImportFailure(job.data, new Error('gcs 503'));

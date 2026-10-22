@@ -28,7 +28,10 @@ import { HomeViewConfig, TicketCategory, Bookmark } from '../../types/contentSou
 interface ReservedWidgetFee {
   ownerUserId: string;
   key: string;
-  done: boolean;
+  /** The answer reached the visitor (JSON sent, or SSE 'done' written): nothing after this releases it. */
+  delivered: boolean;
+  kept: boolean;
+  released: boolean;
 }
 
 /**
@@ -50,20 +53,40 @@ async function widgetBillingGate(req: Request, res: Response): Promise<ReservedW
     res.status(402).json(ASSISTANT_UNAVAILABLE);
     return false;
   }
-  return { ownerUserId, key: preflight.key, done: false };
+  return { ownerUserId, key: preflight.key, delivered: false, kept: false, released: false };
 }
 
-/** The answer was delivered: the reserved fee stands. */
+/**
+ * R19: watch the response from the moment the fee is reserved. A visitor whose connection closes
+ * before the answer is delivered (including one already gone by now) gets the fee back, once.
+ * The response's 'close' is the signal: the request stream has long ended by the time we answer.
+ */
+function releaseOnDisconnect(req: Request, res: Response, fee: ReservedWidgetFee | null): void {
+  if (!fee) return;
+  const reason = 'client disconnected before the answer finished';
+  if (res.destroyed || res.socket?.destroyed) {
+    void releaseWidgetFee(req, fee, reason);
+    return;
+  }
+  if (typeof res.on === 'function') {
+    res.on('close', () => {
+      if (!fee.delivered) void releaseWidgetFee(req, fee, reason);
+    });
+  }
+}
+
+/** The answer was delivered (call it at the delivery point): the reserved fee stands. */
 async function keepWidgetFee(req: Request, fee: ReservedWidgetFee | null): Promise<void> {
-  if (!fee || fee.done) return;
-  fee.done = true;
+  if (!fee || fee.released || fee.kept) return;
+  fee.delivered = true;
+  fee.kept = true;
   await chargeWidgetAnswer(req.widget!, fee.ownerUserId, fee.key);
 }
 
-/** No answer was delivered (guardrail rejection, error, SSE abort before 'done'): the fee comes back, once. */
+/** No answer was delivered (guardrail rejection, error, abort before delivery): the fee comes back, once. */
 async function releaseWidgetFee(req: Request, fee: ReservedWidgetFee | null, reason: string): Promise<void> {
-  if (!fee || fee.done) return;
-  fee.done = true;
+  if (!fee || fee.delivered || fee.released) return;
+  fee.released = true;
   await releaseWidgetAnswer(req.widget!, fee.ownerUserId, fee.key, reason);
 }
 
@@ -238,6 +261,7 @@ export const queryWidget = async (
     const gate = await widgetBillingGate(req, res);
     if (gate === false) return;
     fee = gate;
+    releaseOnDisconnect(req, res, fee);
 
     // ========= GUARDRAIL CLASSIFICATION =========
     // Check if query is on-topic before sending to LLM
@@ -471,6 +495,7 @@ export const sendWidgetMessage = async (
     const gate = await widgetBillingGate(req, res);
     if (gate === false) return;
     fee = gate;
+    releaseOnDisconnect(req, res, fee);
 
     // ========= GUARDRAIL CLASSIFICATION =========
     // Check if query is on-topic before sending to LLM
@@ -598,14 +623,6 @@ export const sendWidgetMessage = async (
       // Track time-to-first-token for telemetry
       let firstChunkTime: number | null = null;
 
-      // R19: a visitor who leaves before 'done' got no answer: the reserved fee comes back.
-      let doneSent = false;
-      if (typeof req.on === 'function') {
-        req.on('close', () => {
-          if (!doneSent) void releaseWidgetFee(req, fee, 'client disconnected before the answer finished');
-        });
-      }
-
       // Stream the response
       const result = await widgetService.executeQuery({
         widget,
@@ -619,8 +636,9 @@ export const sendWidgetMessage = async (
         }
       });
 
-      // Send final message with sources and usage
-      doneSent = true;
+      // Send final message with sources and usage. R19: this is the delivery point, so the fee is
+      // kept here; nothing after it (persistence, usage logging) can release it.
+      const keeping = keepWidgetFee(req, fee);
       res.write(`data: ${JSON.stringify({
         type: 'done',
         sources: result.sources,
@@ -678,8 +696,8 @@ export const sendWidgetMessage = async (
         originDomain
       });
 
-      // Issue #34 D6: charge the owner once the answer is delivered ('done' is already sent).
-      await keepWidgetFee(req, fee);
+      // Issue #34 R19: the fee was kept at 'done' (above).
+      await keeping;
 
       // Record telemetry (fire-and-forget)
       telemetryService.ingest({

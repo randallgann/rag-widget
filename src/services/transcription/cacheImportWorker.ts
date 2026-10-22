@@ -62,16 +62,23 @@ export async function handleCacheImport(job: Pick<Job<CacheImportJobData>, 'id' 
 export async function handleCacheImportFailure(data: CacheImportJobData, error: Error): Promise<void> {
   const message = `Cache import failed: ${error.message}`;
   try {
+    // #34 R22: pinned to the ingest job (the attempt) read here; the refund goes to that job only.
+    const current = await Video.findByPk(data.videoId, { attributes: ['id', 'ingestJobId'] });
+    const ingestJobId = current?.ingestJobId ?? null;
     const [affected] = await Video.update(
       { processingStatus: 'failed', processingError: message, processingLastUpdated: new Date() },
-      { where: { id: data.videoId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
+      { where: { id: data.videoId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] }, ...(ingestJobId ? { ingestJobId } : {}) } }
     );
     if (affected === 0) {
       return;
     }
     // Imported lazily so this module does not load the billing/ingest graph at startup.
     const { ingestJobService } = await import('../ingest/ingestJobService');
-    await ingestJobService.onVideoTerminal(data.videoId, 'failed', message);
+    if (ingestJobId) {
+      await ingestJobService.onVideoTerminal(data.videoId, 'failed', message, { ingestJobId });
+    } else {
+      await ingestJobService.onVideoTerminal(data.videoId, 'failed', message);
+    }
     await transcriptCacheService.onVideoTerminal(data.videoId, 'failed', message);
     const video = await Video.findByPk(data.videoId, { attributes: ['id', 'youtubeId', 'channelId'] });
     // Issue #6: the owner routes the event to that user's connections only (null fails closed).

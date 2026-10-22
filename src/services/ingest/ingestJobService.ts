@@ -1241,14 +1241,19 @@ class IngestJobService {
    * attempt starts when its job is created (the debit and the claim commit with it), so a report
    * older than the job is from an earlier attempt ('stale': change nothing). A report without a
    * timestamp may still fail the row but is never refunded ('unattributed'). A video outside an
-   * ingest job carries no charge: 'current'.
+   * ingest job carries no charge: 'current'. Also returns the job read, which identifies the attempt:
+   * the caller pins its failure write to it and hands it to onVideoTerminal.
    */
-  async videoFailureAttempt(videoId: string, timestamp: unknown): Promise<'current' | 'stale' | 'unattributed'> {
+  async videoFailureAttempt(
+    videoId: string,
+    timestamp: unknown
+  ): Promise<{ attempt: 'current' | 'stale' | 'unattributed'; ingestJobId: string | null }> {
     const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId'] });
-    if (!video?.ingestJobId) return 'current';
-    if (!messageTime(timestamp)) return 'unattributed';
-    const job = await IngestJob.findByPk(video.ingestJobId, { attributes: ['id', 'createdAt'] });
-    return job && isFromEarlierAttempt(timestamp, job.createdAt) ? 'stale' : 'current';
+    const ingestJobId = video?.ingestJobId ?? null;
+    if (!ingestJobId) return { attempt: 'current', ingestJobId };
+    if (!messageTime(timestamp)) return { attempt: 'unattributed', ingestJobId };
+    const job = await IngestJob.findByPk(ingestJobId, { attributes: ['id', 'createdAt'] });
+    return { attempt: job && isFromEarlierAttempt(timestamp, job.createdAt) ? 'stale' : 'current', ingestJobId };
   }
 
   /**
@@ -1265,17 +1270,20 @@ class IngestJobService {
     videoId: string,
     status: 'completed' | 'failed',
     error?: string,
-    // Issue #34 R22: false when the failure can't be tied to this attempt (no timestamp): recount only.
-    options: { refund?: boolean } = {}
+    // Issue #34 R22: refund false when the failure can't be tied to this attempt (no timestamp):
+    // recount only. ingestJobId: the attempt the caller's failure write was pinned to; a job claimed
+    // since then is never the one refunded.
+    options: { refund?: boolean; ingestJobId?: string | null } = {}
   ): Promise<void> {
     const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId', 'durationSeconds'] });
-    if (!video || !video.ingestJobId) return;
+    const ingestJobId = options.ingestJobId !== undefined ? options.ingestJobId : video?.ingestJobId;
+    if (!video || !ingestJobId) return;
 
     const transaction = await sequelize.transaction();
     let refunded = false;
     let ownerUserId: string | null = null;
     try {
-      const job = await IngestJob.findByPk(video.ingestJobId, { transaction, lock: transaction.LOCK.UPDATE });
+      const job = await IngestJob.findByPk(ingestJobId, { transaction, lock: transaction.LOCK.UPDATE });
       if (!job) {
         await transaction.commit();
         return;

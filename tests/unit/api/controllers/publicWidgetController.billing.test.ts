@@ -131,12 +131,12 @@ const widget = (overrides: Record<string, unknown> = {}) => ({
 });
 
 const KEY = 'widget-answer:req-1';
+// The response's 'close' (R19): a connection that ends before delivery releases the fee.
 let closeHandlers: Array<() => void> = [];
 const visitorLeaves = () => closeHandlers.forEach(h => h());
 
 function makeReq(overrides: Record<string, unknown> = {}, sse = false) {
   return {
-    on: (event: string, handler: () => void) => { if (event === 'close') closeHandlers.push(handler); },
     params: { widgetId: 'w1', sessionId: 's1' },
     body: { message: 'hello', question: 'hello', sessionId: 's1' },
     headers: sse ? { accept: 'text/event-stream', origin: 'https://site.example' } : { origin: 'https://site.example' },
@@ -154,6 +154,7 @@ function makeRes() {
   res.setHeader = jest.fn();
   res.write = jest.fn((chunk: unknown) => { order.push(String(chunk).includes('"done"') ? 'done' : 'chunk'); return true; });
   res.end = jest.fn(() => { order.push('end'); });
+  res.on = jest.fn((event: unknown, handler: unknown) => { if (event === 'close') closeHandlers.push(handler as () => void); return res; });
   return res;
 }
 
@@ -208,7 +209,7 @@ describe('sendWidgetMessage', () => {
     expect(order).toEqual(['keep', 'json']);
   });
 
-  it("SSE: after 'done' the reservation is kept, and a later close releases nothing", async () => {
+  it("SSE: the reservation is kept at 'done' (the delivery point), and a later close releases nothing", async () => {
     mockExecuteQuery.mockImplementation((...a: unknown[]) => {
       (a[0] as { onChunk: (c: string) => void }).onChunk('an ');
       return Promise.resolve({ answer: 'an answer', sources: [], usage: {} });
@@ -217,7 +218,7 @@ describe('sendWidgetMessage', () => {
     await sendWidgetMessage(makeReq({}, true), res as never, jest.fn() as never);
     visitorLeaves();
 
-    expect(order).toEqual(['chunk', 'done', 'end', 'keep']);
+    expect(order).toEqual(['chunk', 'keep', 'done', 'end']);
     expect(mockCharge).toHaveBeenCalledWith(expect.anything(), OWNER, KEY);
     expect(mockRelease).not.toHaveBeenCalled();
   });
@@ -235,6 +236,30 @@ describe('sendWidgetMessage', () => {
     expect(mockRelease).toHaveBeenCalledTimes(1);
     expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, expect.stringContaining('disconnected'));
     expect(mockCharge).not.toHaveBeenCalled();
+  });
+
+  it("a failure after 'done' (usage logging) never releases a delivered answer's fee", async () => {
+    mockRecordUsage.mockRejectedValueOnce(new Error('usage log unavailable'));
+    await sendWidgetMessage(makeReq({}, true), makeRes() as never, jest.fn() as never);
+    visitorLeaves();
+    expect(order).toContain('done');
+    expect(mockCharge).toHaveBeenCalledTimes(1);
+    expect(mockRelease).not.toHaveBeenCalled();
+  });
+
+  it('a connection already closed when the fee is reserved releases it at once', async () => {
+    const res = makeRes();
+    (res as unknown as { destroyed: boolean }).destroyed = true;
+    mockExecuteQuery.mockRejectedValue(new Error('write after end'));
+    await sendWidgetMessage(makeReq({}, true), res as never, jest.fn() as never);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, expect.stringContaining('disconnected'));
+  });
+
+  it('JSON: a close after the answer was sent releases nothing', async () => {
+    await sendWidgetMessage(makeReq(), makeRes() as never, jest.fn() as never);
+    visitorLeaves();
+    expect(mockRelease).not.toHaveBeenCalled();
   });
 
   it('an error before the answer is delivered releases the fee once', async () => {

@@ -10,8 +10,7 @@ import { extractTextFile } from './extractors/textExtractor';
 import { chunkText, getChunkStats } from './chunker';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
-import { Op } from 'sequelize';
-import { IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
+import { attemptWhere, IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
 
 const storage = new Storage({
   projectId: config.gcp.projectId,
@@ -237,6 +236,8 @@ export async function processDocument(request: DocumentProcessingRequest): Promi
   const { uploadId, userId, filePath, format } = request;
 
   logger.info(`Starting document processing: ${uploadId} (format: ${format})`);
+  // This attempt's start (#34 R22): stamped on the row, and the failure write is pinned to it.
+  const attemptStartedAt = new Date();
 
   try {
     // Get the upload record
@@ -250,7 +251,7 @@ export async function processDocument(request: DocumentProcessingRequest): Promi
       processingStatus: 'processing',
       processingStage: 'downloading',
       processingProgress: 5,
-      processingStartedAt: new Date(),
+      processingStartedAt: attemptStartedAt,
       processingLastUpdated: new Date()
     });
 
@@ -391,7 +392,7 @@ export async function processDocument(request: DocumentProcessingRequest): Promi
           processingStage: 'failed',
           processingLastUpdated: new Date()
         },
-        { where: { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
+        { where: attemptWhere(uploadId, attemptStartedAt, IN_FLIGHT_STATUSES) }
       );
     } catch (updateError: any) {
       logger.error(`Failed to update upload status: ${updateError.message}`);
@@ -411,6 +412,8 @@ export async function processWidgetDocument(request: WidgetDocumentProcessingReq
   const { contentSourceId, widgetId, userId, filePath, format, title, originalFilename, fileSize, mimeType } = request;
 
   logger.info(`Starting widget document processing: ${contentSourceId} (format: ${format})`);
+  // This attempt's start (#34 R22): stamped on the row, and the failure write is pinned to it.
+  const attemptStartedAt = new Date();
 
   try {
     // Get the content source record
@@ -430,7 +433,7 @@ export async function processWidgetDocument(request: WidgetDocumentProcessingReq
       processingStatus: 'processing',
       processingStage: 'downloading',
       processingProgress: 5,
-      processingStartedAt: new Date(),
+      processingStartedAt: attemptStartedAt,
       processingLastUpdated: new Date()
     });
 
@@ -581,7 +584,7 @@ export async function processWidgetDocument(request: WidgetDocumentProcessingReq
           processingStage: 'failed',
           processingLastUpdated: new Date()
         },
-        { where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
+        { where: attemptWhere(contentSourceId, attemptStartedAt, IN_FLIGHT_STATUSES) }
       );
     } catch (updateError: any) {
       logger.error(`Failed to update content source status: ${updateError.message}`);
