@@ -12,24 +12,30 @@ import { parseTalksCsv, TALK_CSV_COLUMNS, TalkRow, toCsv } from '../../../../src
 const base: TalkSource = { conference: 'X Conf', conference_slug: 'x-conf', year: 2026, take: 5, speakerPattern: 'none', playlistId: `PL${'a'.repeat(32)}` };
 
 describe('sources', () => {
-  it('the shipped source list is valid, in §3 order, with the three truncated ids resolved by handle', () => {
+  it('the shipped source list is valid, in §3 order, with the three 13-character ids pinned (§10.9)', () => {
     expect(validateSources()).toEqual([]);
     expect(TALK_SOURCES.map(s => s.conference_slug)).toEqual([
       'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
       'pycon-us', 'google-io', 'code-with-claude', 'code-with-claude', 'openai-devday', 'agntcon-mcpcon-eu',
     ]);
-    for (const slug of ['ai-engineer-worlds-fair', 'google-cloud-next', 'openai-devday']) {
+    const pinned = Object.fromEntries(['ai-engineer-worlds-fair', 'google-cloud-next', 'openai-devday'].map(slug => {
       const source = TALK_SOURCES.find(s => s.conference_slug === slug)!;
-      expect(source.playlistId).toBeUndefined();
-      expect(source.channelHandle).toMatch(/^@/);
-      expect(source.titleContains!.length).toBeGreaterThan(0);
-    }
+      expect(source.channelHandle).toBeUndefined();
+      expect(source.titleContains).toBeUndefined();
+      return [slug, source.playlistId];
+    }));
+    expect(pinned).toEqual({
+      'ai-engineer-worlds-fair': 'PLDyBmFH9HlVc', 'google-cloud-next': 'PLFZU5nT4APFA', 'openai-devday': 'PLVE0XvC14ML8',
+    });
     expect(TALK_SOURCES.find(s => s.conference_slug === 'agntcon-mcpcon-eu')!.take).toBe(0);
     expect(TALK_SOURCES.reduce((n, s) => n + s.take, 0)).toBe(494);
   });
 
   it.each([
-    ['a truncated playlist id', { ...base, playlistId: 'PLDyBmFH9HlVc' }, /not a full playlist id/],
+    ['a playlist id too short to be one', { ...base, playlistId: 'PLDyBmFH9Hl' }, /not a playlist id/],
+    ['a playlist id too long to be one', { ...base, playlistId: `PL${'a'.repeat(41)}` }, /not a playlist id/],
+    ['a playlist id that is not PL…', { ...base, playlistId: `UU${'a'.repeat(22)}` }, /not a playlist id/],
+    ['a playlist id with a character YouTube never uses', { ...base, playlistId: 'PLDyBmFH9HlV!' }, /not a playlist id/],
     ['both an id and a handle', { ...base, channelHandle: '@x', titleContains: ['y'] }, /either a playlistId or a channelHandle/],
     ['neither', { ...base, playlistId: undefined }, /either a playlistId or a channelHandle/],
     ['a handle without words', { ...base, playlistId: undefined, channelHandle: '@x', titleContains: [] }, /titleContains a list of words/],
@@ -38,6 +44,10 @@ describe('sources', () => {
     ['a bad year', { ...base, year: 26 }, /year/],
   ])('%s is refused', (_case, source, message) => {
     expect(validateSources([source as TalkSource]).join('\n')).toMatch(message);
+  });
+
+  it.each(['PLDyBmFH9HlVc', `PL${'a'.repeat(32)}`, `PL${'a'.repeat(40)}`, 'PL_-0123456789'])('the playlist id FORMAT %s is accepted; existence is the Data API\'s answer (§10.10)', playlistId => {
+    expect(validateSources([{ ...base, playlistId }])).toEqual([]);
   });
 });
 

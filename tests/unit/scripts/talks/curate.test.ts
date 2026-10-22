@@ -115,6 +115,8 @@ describe('curate', () => {
   });
 });
 
+const ARGV = ['node', 'talks-curate.js'];
+
 describe('the CLI and the key', () => {
   const fetchOk = (body: unknown, status = 200) => jest.fn<typeof fetch>(async () => new Response(JSON.stringify(body), { status }));
 
@@ -135,7 +137,7 @@ describe('the CLI and the key', () => {
       const handled = path === 'channels' ? { items: [{ id: 'UC1' }] } : await api(path, params);
       return new Response(JSON.stringify(handled), { status: 200 });
     });
-    const code = await main({ YOUTUBE_API_KEY: KEY }, t => { out += t; }, t => { err += t; }, fetchImpl);
+    const code = await main({ YOUTUBE_API_KEY: KEY }, t => { out += t; }, t => { err += t; }, fetchImpl, ARGV);
     expect(code).toBe(0);
     expect(() => parseTalksCsv(out)).not.toThrow();
     expect(err).toMatch(/playlist .* candidates, .* selected/);
@@ -144,10 +146,83 @@ describe('the CLI and the key', () => {
 
   it('a failure is reported without the key, and a missing key is a usage error', async () => {
     let err = '';
-    const code = await main({ YOUTUBE_API_KEY: KEY }, () => undefined, t => { err += t; }, fetchOk({ error: { message: `bad ${KEY}` } }, 403));
+    const code = await main({ YOUTUBE_API_KEY: KEY }, () => undefined, t => { err += t; }, fetchOk({ error: { message: `bad ${KEY}` } }, 403), ARGV);
     expect(code).toBe(1);
     expect(err).toMatch(/^FAILED /);
     expect(err).not.toContain(KEY);
-    expect(await main({}, () => undefined, () => undefined)).toBe(2);
+    expect(await main({}, () => undefined, () => undefined, fetchOk({}), ARGV)).toBe(2);
+  });
+});
+
+describe('every source problem in one pass (§10.9)', () => {
+  /** fakeApi, except that the playlist ids in `unknown` are not found. */
+  const withUnknownIds = (unknown: string[], titles: string[]) => {
+    const api = fakeApi(titles);
+    return jest.fn<DataApi>(async (path, params) =>
+      path === 'playlists' && unknown.includes(params.id) ? { items: [] } : api(path, params));
+  };
+
+  it('every failing source is reported together and no video is read; then no rows', async () => {
+    const api = withUnknownIds([`PL${'u'.repeat(11)}`], ["World's Fair 2026 day 1", "World's Fair 2026 day 2"]);
+    const result = await curate([
+      source({ conference: 'Unknown Id', playlistId: `PL${'u'.repeat(11)}` }),
+      source({ conference: 'Fine', take: 1 }),
+      source({ conference: 'Ambiguous', playlistId: undefined, channelHandle: '@aiDotEngineer', titleContains: ["World's Fair", '2026'] }),
+      source({ conference: 'No Channel', event_label: 'London', playlistId: undefined, channelHandle: '@nobody', titleContains: ['x'] }),
+    ], api);
+    expect(result.problems).toEqual([
+      expect.stringMatching(/^Unknown Id: playlist PLu{11} not found by the Data API$/),
+      expect.stringMatching(/^Ambiguous: 2 playlists of @aiDotEngineer match/),
+      expect.stringMatching(/^No Channel: no channel for handle @nobody$/),
+    ]);
+    expect(result.rows).toEqual([]);
+    expect(api.mock.calls.some(([path]) => path === 'playlistItems' || path === 'videos')).toBe(false);
+  });
+
+  it('an API error on one source is reported with its source and the others still resolve', async () => {
+    const api = fakeApi([]);
+    const failing = jest.fn<DataApi>(async (path, params) => {
+      if (path === 'playlists' && params.id === `PL${'e'.repeat(11)}`) throw new Error('YouTube Data API playlists: HTTP 500');
+      return api(path, params);
+    });
+    const result = await curate([
+      source({ conference: 'Code with Claude', event_label: 'London', playlistId: `PL${'e'.repeat(11)}` }),
+      source({ conference: 'Fine', playlistId: `PL${'f'.repeat(11)}` }),
+    ], failing);
+    expect(result.problems).toEqual(['Code with Claude (London): YouTube Data API playlists: HTTP 500']);
+    expect(failing.mock.calls.filter(([path]) => path === 'playlists')).toHaveLength(2);
+  });
+
+  it('main prints every problem, writes no CSV and exits 1, with no key anywhere', async () => {
+    let out = '';
+    let err = '';
+    // Every pinned id is unknown to this fake, so all ten sources with take > 0 fail.
+    const fetchImpl = jest.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
+    expect(await main({ YOUTUBE_API_KEY: KEY }, t => { out += t; }, t => { err += t; }, fetchImpl, ARGV)).toBe(1);
+    expect(out).toBe('');
+    expect(err).toMatch(/^FAILED 10 source problem\(s\); no CSV written/);
+    expect(err.split('\n').filter(l => l.startsWith('  - '))).toHaveLength(10);
+    expect(err).toContain("  - AI Engineer World's Fair: playlist PLDyBmFH9HlVc not found by the Data API");
+    expect(err).not.toContain(KEY);
+  });
+});
+
+describe('--help (§10.9)', () => {
+  it('prints the usage and runs nothing: no key needed, no Data API call', async () => {
+    for (const flag of ['--help', '-h']) {
+      let out = '';
+      const fetchImpl = jest.fn<typeof fetch>();
+      expect(await main({}, t => { out += t; }, () => undefined, fetchImpl, [...ARGV, flag])).toBe(0);
+      expect(out).toMatch(/^usage: node dist\/scripts\/talks-curate\.js/);
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
+  it('any other argument is a usage error and runs nothing', async () => {
+    let err = '';
+    const fetchImpl = jest.fn<typeof fetch>();
+    expect(await main({ YOUTUBE_API_KEY: KEY }, () => undefined, t => { err += t; }, fetchImpl, [...ARGV, '--apply'])).toBe(2);
+    expect(err).toMatch(/^unknown argument --apply\nusage:/);
+    expect(fetchImpl).not.toHaveBeenCalled();
   });
 });

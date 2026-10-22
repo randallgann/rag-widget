@@ -3,11 +3,13 @@
  *
  * One entry per playlist, in §3 order (the ingest runs them in this order). An entry names its
  * playlist one of two ways:
- *   - `playlistId`: a full YouTube playlist id (34 characters for PL… ids);
+ *   - `playlistId`: a YouTube playlist id. Only its format is checked here (PL + 11 to 40
+ *     characters; PL + 11 and PL + 32 are both real, §10.9/§10.10); the Data API proves it exists,
+ *     and talks-curate reports one that doesn't;
  *   - `channelHandle` + `titleContains`: resolved by talks-curate through the Data API
- *     (channels?forHandle -> playlists?channelId, every word matched case-insensitively). §3 has
- *     three truncated ids, so those are resolved this way rather than guessed. A handle or title
- *     that matches no playlist, or more than one, stops the curate run with the candidates listed.
+ *     (channels?forHandle -> playlists?channelId, every word matched case-insensitively), for a
+ *     source whose id isn't known yet. A handle or title that matches no playlist, or more than
+ *     one, is reported with the candidates listed.
  * Every resolved playlist's id and title is printed for the CSV review.
  *
  * `take` is the §3 selection (after the ≥10 min, keynote and highlight filters, top-N by views).
@@ -32,8 +34,9 @@ export interface TalkSource {
 
 export const TALK_SOURCES: TalkSource[] = [
   {
+    // "AIE World's Fair 2026 Complete Playlist", 392 videos (§10.9).
     conference: "AI Engineer World's Fair", conference_slug: 'ai-engineer-worlds-fair', year: 2026, take: 120,
-    channelHandle: '@aiDotEngineer', titleContains: ["World's Fair", '2026'], speakerPattern: 'dash-suffix',
+    playlistId: 'PLDyBmFH9HlVc', speakerPattern: 'dash-suffix',
   },
   {
     conference: 'AI Engineer Europe', conference_slug: 'ai-engineer-europe', year: 2026, take: 60,
@@ -44,9 +47,9 @@ export const TALK_SOURCES: TalkSource[] = [
     playlistId: 'PLj6h78yzYM2MXCOWSN9CqqID6OOvF7wxL', speakerPattern: 'dash-suffix',
   },
   {
-    // §3 names the channel "Google Cloud Events"; the handle is resolved, never guessed into an id.
+    // "Google Cloud Next '26" on @googlecloudevents, 159 videos (§10.9).
     conference: 'Google Cloud Next', conference_slug: 'google-cloud-next', year: 2026, take: 60,
-    channelHandle: '@googlecloudevents', titleContains: ['Next', '26'], speakerPattern: 'none',
+    playlistId: 'PLFZU5nT4APFA', speakerPattern: 'none',
   },
   {
     conference: 'Microsoft Build', conference_slug: 'microsoft-build', year: 2026, take: 50,
@@ -69,8 +72,9 @@ export const TALK_SOURCES: TalkSource[] = [
     playlistId: 'PLmWCw1CzcFilPJdvw6scjHjbBripZWFps', speakerPattern: 'none',
   },
   {
+    // "DevDay 2026", 8 videos (§10.9).
     conference: 'OpenAI DevDay', conference_slug: 'openai-devday', year: 2026, take: 8,
-    channelHandle: '@OpenAI', titleContains: ['DevDay', '2026'], speakerPattern: 'none',
+    playlistId: 'PLVE0XvC14ML8', speakerPattern: 'none',
   },
   {
     // §6 Q5: added once its YouTube channel is confirmed; listed, selects nothing until then.
@@ -79,7 +83,9 @@ export const TALK_SOURCES: TalkSource[] = [
   },
 ];
 
-const PLAYLIST_ID = /^PL[A-Za-z0-9_-]{32}$/;
+// The FORMAT of a PL playlist id only (§10.10): its length varies (PL + 11 and PL + 32 are both
+// real, §10.9). Whether it exists is the Data API's answer, reported by talks-curate.
+const PLAYLIST_ID = /^PL[A-Za-z0-9_-]{11,40}$/;
 const SLUG = /^[a-z0-9]+(-[a-z0-9]+)*$/;
 
 /** Every problem with the source list (empty = valid). */
@@ -96,7 +102,7 @@ export function validateSources(sources: TalkSource[] = TALK_SOURCES): string[] 
     if (byId === byHandle) {
       problems.push(`${at}: give either a playlistId or a channelHandle + titleContains, not both or neither`);
     } else if (byId && !PLAYLIST_ID.test(source.playlistId!)) {
-      problems.push(`${at}: playlistId ${source.playlistId} is not a full playlist id (PL + 32 characters); use channelHandle + titleContains`);
+      problems.push(`${at}: playlistId ${source.playlistId} is not a playlist id (PL followed by 11 to 40 letters, digits, _ or -)`);
     } else if (byHandle && (!/^@[A-Za-z0-9._-]+$/.test(source.channelHandle || '') || !source.titleContains?.length || source.titleContains.some(w => !w.trim()))) {
       problems.push(`${at}: channelHandle must be an @handle and titleContains a list of words`);
     }

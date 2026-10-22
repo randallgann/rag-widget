@@ -15,6 +15,12 @@ import { TALK_SOURCES, validateSources } from './talks/sources';
 
 const API_BASE = 'https://www.googleapis.com/youtube/v3';
 
+export const USAGE = `usage: node dist/scripts/talks-curate.js > talks.csv
+  Read-only curation of the Conference Talks CSV from the sources in src/scripts/talks/sources.ts.
+  Reads YOUTUBE_API_KEY from the environment (run it in the api-service pod); takes no arguments.
+  The CSV goes to stdout; the resolved playlists and counts, or every source problem, go to stderr.
+`;
+
 /** A Data API caller holding the key. Errors carry the path and Google's message, never the URL. */
 export function dataApi(key: string, fetchImpl: typeof fetch = fetch): DataApi {
   return async (path, params) => {
@@ -34,7 +40,18 @@ export async function main(
   out: (text: string) => void = text => process.stdout.write(text),
   err: (text: string) => void = text => process.stderr.write(text),
   fetchImpl: typeof fetch = fetch,
+  argv: string[] = process.argv,
 ): Promise<number> {
+  // --help prints the usage and runs nothing (§10.9); any other argument is a usage error.
+  const args = argv.slice(2);
+  if (args.some(a => a === '--help' || a === '-h')) {
+    out(USAGE);
+    return 0;
+  }
+  if (args.length) {
+    err(`unknown argument ${args[0]}\n${USAGE}`);
+    return 2;
+  }
   const problems = validateSources();
   if (problems.length) {
     err(`sources.ts is invalid:\n${problems.join('\n')}\n`);
@@ -46,7 +63,12 @@ export async function main(
     return 2;
   }
   try {
-    const { rows, resolved } = await curate(TALK_SOURCES, dataApi(key, fetchImpl));
+    const { rows, resolved, problems: sourceProblems } = await curate(TALK_SOURCES, dataApi(key, fetchImpl));
+    if (sourceProblems.length) {
+      const listed = sourceProblems.map(p => `  - ${p.split(key).join('[key]')}`).join('\n');
+      err(`FAILED ${sourceProblems.length} source problem(s); no CSV written. Fix sources.ts and rerun:\n${listed}\n`);
+      return 1;
+    }
     for (const r of resolved) {
       err(`${r.conference}${r.event_label ? ` (${r.event_label})` : ''}: playlist ${r.playlistId} "${r.title}" — ${r.candidates} candidates, ${r.selected} selected\n`);
     }

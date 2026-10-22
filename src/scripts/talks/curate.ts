@@ -54,7 +54,7 @@ export async function resolvePlaylist(source: TalkSource, api: DataApi): Promise
   if (source.playlistId) {
     const body = await api('playlists', { part: 'snippet', id: source.playlistId }) as ApiList;
     const item = body.items?.[0];
-    if (!item) throw new Error(`${source.conference}: playlist ${source.playlistId} not found`);
+    if (!item) throw new Error(`${source.conference}: playlist ${source.playlistId} not found by the Data API`);
     return { playlistId: source.playlistId, title: String(item.snippet?.title ?? '') };
   }
   const channels = await api('channels', { part: 'id', forHandle: source.channelHandle! }) as ApiList;
@@ -72,7 +72,7 @@ export async function resolvePlaylist(source: TalkSource, api: DataApi): Promise
   }
   if (matches.length !== 1) {
     const listed = (matches.length ? matches.map(m => `${m.playlistId} "${m.title}"`) : seen.map(t => `"${t}"`)).slice(0, 25).join('\n  ');
-    throw new Error(`${source.conference}: ${matches.length} playlists of ${source.channelHandle} match [${source.titleContains!.join(', ')}]; fix sources.ts. ${matches.length ? 'Matches' : 'Playlists'}:\n  ${listed}`);
+    throw new Error(`${source.conference}: ${matches.length} playlists of ${source.channelHandle} match [${source.titleContains!.join(', ')}]; fix sources.ts. ${matches.length ? 'Matches' : 'Playlists'}:\n    ${listed.split('\n  ').join('\n    ')}`);
   }
   return matches[0];
 }
@@ -145,15 +145,35 @@ export function select(source: TalkSource, list: Candidate[]): TalkRow[] {
 export interface CurateResult {
   rows: TalkRow[];
   resolved: Array<{ conference: string; event_label?: string; playlistId: string; title: string; candidates: number; selected: number }>;
+  /** One line per source whose playlist could not be resolved (§10.9). When any, rows is empty. */
+  problems: string[];
 }
 
-/** Curate every source with take > 0, in order. A video already taken by an earlier source is skipped. */
+const labelOf = (source: TalkSource) => `${source.conference}${source.event_label ? ` (${source.event_label})` : ''}`;
+
+/**
+ * Curate every source with take > 0, in order. A video already taken by an earlier source is skipped.
+ * Every playlist is resolved first, and every source that fails (an unknown id or handle, no or
+ * several title matches, an API error) is reported together in `problems`, in one pass, before any
+ * video is read; then no CSV rows are returned.
+ */
 export async function curate(sources: TalkSource[], api: DataApi): Promise<CurateResult> {
+  const playlists: Array<{ source: TalkSource; playlist: ResolvedPlaylist }> = [];
+  const problems: string[] = [];
+  for (const source of sources.filter(s => s.take > 0)) {
+    try {
+      playlists.push({ source, playlist: await resolvePlaylist(source, api) });
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : String(error);
+      problems.push(message.startsWith(`${source.conference}:`) ? message : `${labelOf(source)}: ${message}`);
+    }
+  }
+  if (problems.length) return { rows: [], resolved: [], problems };
+
   const rows: TalkRow[] = [];
   const resolved: CurateResult['resolved'] = [];
   const taken = new Set<string>();
-  for (const source of sources.filter(s => s.take > 0)) {
-    const playlist = await resolvePlaylist(source, api);
+  for (const { source, playlist } of playlists) {
     const sourceRows = select(source, (await candidates(playlist.playlistId, api)).filter(c => !taken.has(c.youtubeId)));
     sourceRows.forEach(r => taken.add(r.youtube_id));
     rows.push(...sourceRows);
@@ -162,5 +182,5 @@ export async function curate(sources: TalkSource[], api: DataApi): Promise<Curat
       candidates: sourceRows.length, selected: sourceRows.filter(r => r.selected).length,
     });
   }
-  return { rows, resolved };
+  return { rows, resolved, problems };
 }
