@@ -19,6 +19,7 @@ import {
   collectionNameForWidget,
 } from '../context/knowledgeContextResolver';
 import { parseTranscriptObject } from './transcriptFormat';
+import { IN_FLIGHT_STATUSES, isFromEarlierAttempt, isInFlight, messageTime } from '../billing/attemptGuard';
 
 /**
  * Interface for video processing completion messages
@@ -66,6 +67,11 @@ export interface TranscriptImportContext {
   videoUrl?: string;
   messageId?: string;
   fromCache?: boolean;
+}
+
+/** Issue #34 R22: the attempt time of an import: its completion's, or now for a cache import (in-process, this job). */
+function importAttemptTime(ctx: TranscriptImportContext): string | undefined {
+  return ctx.completion?.timestamp ?? (ctx.fromCache ? new Date().toISOString() : undefined);
 }
 
 /**
@@ -378,7 +384,8 @@ export class TranscriptMemoryService extends EventEmitter {
         'failed',
         0,
         'failed',
-        data.error
+        data.error,
+        data.timestamp
       );
       message.ack();
       return;
@@ -392,7 +399,8 @@ export class TranscriptMemoryService extends EventEmitter {
         'failed',
         0,
         'failed',
-        'No content segments found'
+        'No content segments found',
+        data.timestamp
       );
       message.ack();
       return;
@@ -431,7 +439,7 @@ export class TranscriptMemoryService extends EventEmitter {
       const widget = await Widget.findByPk(widget_id);
       if (!widget) {
         logger.error(`Widget not found for content ${content_source_id}`);
-        await this.updateContentSourceStatus(content_source_id, 'failed', 0, 'failed', 'Widget not found');
+        await this.updateContentSourceStatus(content_source_id, 'failed', 0, 'failed', 'Widget not found', completionData.timestamp);
         return;
       }
 
@@ -523,7 +531,7 @@ export class TranscriptMemoryService extends EventEmitter {
       logger.error(`Error processing widget content for ${content_source_id}:`, error);
 
       // Update status to failed
-      await this.updateContentSourceStatus(content_source_id, 'failed', 90, 'memory_import', error.message);
+      await this.updateContentSourceStatus(content_source_id, 'failed', 90, 'memory_import', error.message, completionData.timestamp);
 
       // Emit error event
       this.emit('widgetContentImportError', {
@@ -545,9 +553,20 @@ export class TranscriptMemoryService extends EventEmitter {
     status: 'processing' | 'completed' | 'failed',
     progress: number,
     stage?: string,
-    error?: string
+    error?: string,
+    // Issue #34 R22: the time of the completion message this failure belongs to.
+    attemptTimestamp?: string
   ) {
     try {
+      // Issue #34 R22: a failure ends only the attempt in flight, never a completed or newer one.
+      let failedSource: ContentSource | null = null;
+      if (status === 'failed') {
+        failedSource = await ContentSource.findByPk(contentSourceId, { attributes: ['id', 'processingStatus', 'processingStartedAt', 'metadata'] });
+        if (!failedSource || !isInFlight(failedSource.processingStatus) || isFromEarlierAttempt(attemptTimestamp, failedSource.processingStartedAt)) {
+          logger.info(`Ignoring a failure for content source ${contentSourceId}: not the attempt in flight`);
+          return;
+        }
+      }
       const updateData: Record<string, any> = {
         processingStatus: status,
         processingProgress: progress,
@@ -571,16 +590,24 @@ export class TranscriptMemoryService extends EventEmitter {
         updateData.processingCompletedAt = new Date();
       }
 
-      await ContentSource.update(updateData, {
-        where: { id: contentSourceId }
+      const [affected] = await ContentSource.update(updateData, {
+        where: status === 'failed'
+          ? { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+          : { id: contentSourceId }
       });
 
       logger.debug(`Updated content source ${contentSourceId} status: ${status} (${progress}%) - ${stage}`);
 
-      // Issue #34 P3-R13: a failed attempt of paid widget content is refunded once.
+      // Issue #34 P3-R13/R22: the failed attempt of paid widget content is refunded once.
       if (status === 'failed') {
-        const { refundContentAttempt } = await import('../content/contentBilling');
-        await refundContentAttempt(contentSourceId, error || 'import failed');
+        if (affected === 0) return;
+        if (!messageTime(attemptTimestamp)) {
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: failedSource?.processingStartedAt ?? null });
+        } else {
+          const { refundContentAttempt } = await import('../content/contentBilling');
+          const attemptKey = failedSource?.metadata?.currentAttemptKey;
+          await refundContentAttempt(contentSourceId, error || 'import failed', attemptKey);
+        }
       }
 
       // Get content source to emit proper event with widgetId
@@ -622,7 +649,7 @@ export class TranscriptMemoryService extends EventEmitter {
       // Download transcript from GCS
       const transcriptData = await this.downloadTranscriptFromGCS(transcript_location!);
       if (!transcriptData) {
-        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Failed to download transcript from GCS');
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Failed to download transcript from GCS', completionData.timestamp);
         return;
       }
 
@@ -646,7 +673,7 @@ export class TranscriptMemoryService extends EventEmitter {
           video = await this.findUnambiguousVideoByYouTubeId(completionData.video_id);
         }
         if (video) {
-          await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', error.message);
+          await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', error.message, completionData.timestamp);
         } else {
           logger.error(`Could not resolve video ${completionData.video_id} to update failed status`);
         }
@@ -747,7 +774,7 @@ export class TranscriptMemoryService extends EventEmitter {
         if (ctx.fromCache) {
           throw new Error('Channel not found');
         }
-        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found');
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', 'Channel not found', importAttemptTime(ctx));
         return;
       }
 
@@ -819,7 +846,7 @@ export class TranscriptMemoryService extends EventEmitter {
         throw error;
       }
       try {
-        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', message);
+        await this.updateVideoStatus(video.id, 'failed', 90, 'memory_import', message, importAttemptTime(ctx));
       } catch (updateError) {
         logger.error('Failed to update video status after error:', updateError);
       }
@@ -899,7 +926,7 @@ export class TranscriptMemoryService extends EventEmitter {
       const widget = await Widget.findByPk(contentSource.widgetId);
       if (!widget) {
         logger.warn(`content_source ${contentSource.id} references missing widget ${contentSource.widgetId}; skipping fallback import`);
-        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Owning widget not found');
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Owning widget not found', completionData.timestamp);
         return;
       }
 
@@ -911,14 +938,14 @@ export class TranscriptMemoryService extends EventEmitter {
       // 3. Download the transcript from GCS.
       if (!transcript_location) {
         logger.warn(`No transcript_location for ${video_id}; cannot import content_source fallback`);
-        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Missing transcript location');
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Missing transcript location', completionData.timestamp);
         return;
       }
 
       const transcriptData = await this.downloadTranscriptFromGCS(transcript_location);
       if (!transcriptData || !transcriptData.segments || transcriptData.segments.length === 0) {
         logger.warn(`Empty/failed transcript download for ${video_id}; marking content_source ${contentSource.id} failed`);
-        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Failed to download transcript or no segments');
+        await this.updateContentSourceStatus(contentSource.id, 'failed', 90, 'memory_import', 'Failed to download transcript or no segments', completionData.timestamp);
         return;
       }
 
@@ -1067,7 +1094,7 @@ export class TranscriptMemoryService extends EventEmitter {
 
       // Update status to failed
       try {
-        await this.updateUploadStatus(upload_id, 'failed', 90, 'memory_import', error.message);
+        await this.updateUploadStatus(upload_id, 'failed', 90, 'memory_import', error.message, completionData.timestamp);
       } catch (updateError) {
         logger.error('Failed to update upload status after error:', updateError);
       }
@@ -1090,9 +1117,21 @@ export class TranscriptMemoryService extends EventEmitter {
     status: 'processing' | 'completed' | 'failed',
     progress: number,
     stage?: string,
-    error?: string
+    error?: string,
+    // Issue #34 R22: the time of the completion message this failure belongs to.
+    attemptTimestamp?: string
   ) {
     try {
+      // Issue #34 R22: a failure ends only the attempt in flight, never a completed or newer one.
+      let failedUpload: Upload | null = null;
+      if (status === 'failed') {
+        failedUpload = await Upload.findByPk(uploadId, { attributes: ['id', 'processingStatus', 'processingStartedAt'] });
+        const current = failedUpload;
+        if (!current || !isInFlight(current.processingStatus) || isFromEarlierAttempt(attemptTimestamp, current.processingStartedAt)) {
+          logger.info(`Ignoring a failure for upload ${uploadId}: not the attempt in flight`);
+          return;
+        }
+      }
       const updateData: Record<string, any> = {
         processingStatus: status,
         processingProgress: progress,
@@ -1109,16 +1148,23 @@ export class TranscriptMemoryService extends EventEmitter {
         updateData.processingCompletedAt = new Date();
       }
 
-      await Upload.update(updateData, {
-        where: { id: uploadId }
+      const [affected] = await Upload.update(updateData, {
+        where: status === 'failed'
+          ? { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+          : { id: uploadId }
       });
 
       logger.debug(`Updated upload ${uploadId} status: ${status} (${progress}%) - ${stage}`);
 
-      // Issue #34 P3-R6: a failed processing attempt of a paid media upload is refunded once.
+      // Issue #34 P3-R6/R22: the failed attempt of a paid media upload is refunded once.
       if (status === 'failed') {
-        const { refundUploadAttempt } = await import('../uploads/uploadBilling');
-        await refundUploadAttempt(uploadId, error || 'import failed');
+        if (affected === 0) return;
+        if (!messageTime(attemptTimestamp)) {
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: failedUpload?.processingStartedAt ?? null });
+        } else {
+          const { refundUploadAttempt } = await import('../uploads/uploadBilling');
+          await refundUploadAttempt(uploadId, error || 'import failed');
+        }
       }
 
       // Issue #6: the upload's owner routes the event; null (dropped) if it cannot be read.
@@ -1378,9 +1424,22 @@ export class TranscriptMemoryService extends EventEmitter {
     status: 'processing' | 'completed' | 'failed',
     progress: number,
     stage?: string,
-    error?: string
+    error?: string,
+    // Issue #34 R22: the time of the completion this failure belongs to.
+    attemptTimestamp?: string
   ) {
     try {
+      // Issue #34 R22: a failure from an earlier attempt (older than the video's ingest job)
+      // changes nothing; one without a timestamp still fails the row but is not refunded.
+      let failureAttempt: 'current' | 'stale' | 'unattributed' = 'current';
+      if (status === 'failed') {
+        const { ingestJobService } = await import('../ingest/ingestJobService');
+        failureAttempt = await ingestJobService.videoFailureAttempt(databaseId, attemptTimestamp);
+        if (failureAttempt === 'stale') {
+          logger.info(`Ignoring a failure for video ${databaseId}: it predates its ingest job`);
+          return;
+        }
+      }
       // Issue #8 D3: never write over a final outcome (the #19 R2 rule). A progress write
       // leaves completed and failed rows alone; completed and failed writes leave completed
       // rows alone. A completion over a failure (a late import after the stale sweep) goes
@@ -1393,7 +1452,9 @@ export class TranscriptMemoryService extends EventEmitter {
       }
       const finalGuard = status === 'processing'
         ? { [Op.notIn]: ['completed', 'failed'] }
-        : { [Op.ne]: 'completed' };
+        : status === 'failed'
+          ? { [Op.in]: [...IN_FLIGHT_STATUSES] }
+          : { [Op.ne]: 'completed' };
       const [affected] = await Video.update({
         processingStatus: status,
         processingProgress: progress,
@@ -1416,7 +1477,14 @@ export class TranscriptMemoryService extends EventEmitter {
         try {
           // Imported lazily so the pipeline module does not load the billing/ingest graph.
           const { ingestJobService } = await import('../ingest/ingestJobService');
-          await ingestJobService.onVideoTerminal(databaseId, status, error);
+          if (failureAttempt === 'unattributed') {
+            logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'video', resourceId: databaseId, rowStartedAt: null });
+          }
+          if (status === 'failed') {
+            await ingestJobService.onVideoTerminal(databaseId, status, error, { refund: failureAttempt !== 'unattributed' });
+          } else {
+            await ingestJobService.onVideoTerminal(databaseId, status, error);
+          }
         } catch (ingestError: unknown) {
           logger.error(`Ingest job accounting failed for video ${databaseId}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
         }

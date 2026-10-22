@@ -9,7 +9,7 @@ import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 type AsyncFn = (...a: unknown[]) => Promise<unknown>;
 
-const tx = { commit: jest.fn(), rollback: jest.fn() };
+const tx = { commit: jest.fn(), rollback: jest.fn(), LOCK: { UPDATE: 'UPDATE' } };
 jest.mock('../../../../src/config/db', () => ({ __esModule: true, default: { transaction: jest.fn(() => Promise.resolve(tx)) } }));
 jest.mock('../../../../src/config/environment', () => ({ __esModule: true, config: { youtube: { apiKey: 'yt-key' } } }));
 jest.mock('../../../../src/config/logger', () => ({ __esModule: true, logger: { info: jest.fn(), warn: jest.fn(), error: jest.fn(), debug: jest.fn() } }));
@@ -41,7 +41,16 @@ const mockUserFindByPk = jest.fn<AsyncFn>();
 jest.mock('../../../../src/db/models/User', () => ({ __esModule: true, default: { findByPk: (...a: unknown[]) => mockUserFindByPk(...a) } }));
 const mockUploadFindOne = jest.fn<AsyncFn>();
 jest.mock('../../../../src/db/models/Upload', () => ({ __esModule: true, default: { findOne: (...a: unknown[]) => mockUploadFindOne(...a) } }));
-jest.mock('../../../../src/db/models/ContentSource', () => ({ __esModule: true, default: {} }));
+// R20: the source is locked and claimed in the debit's transaction.
+const mockSourceFindByPk = jest.fn<AsyncFn>();
+jest.mock('../../../../src/db/models/ContentSource', () => ({ __esModule: true, default: { findByPk: (...a: unknown[]) => mockSourceFindByPk(...a) } }));
+const sourceRow = (processingStatus: string) => {
+  const row: Record<string, unknown> & { update: jest.Mock } = {
+    id: 'cs-1', processingStatus, metadata: { youtubeVideoId: 'dQw4w9WgXcQ' }, processingStartedAt: null,
+    update: jest.fn((patch: unknown) => { Object.assign(row, patch); return Promise.resolve(row); }),
+  };
+  return row;
+};
 const mockTtFindOne = jest.fn<AsyncFn>();
 jest.mock('../../../../src/db/models/TokenTransaction', () => ({ __esModule: true, default: { findOne: (...a: unknown[]) => mockTtFindOne(...a) } }));
 const mockDebit = jest.fn<AsyncFn>();
@@ -63,6 +72,7 @@ jest.mock('../../../../src/services/youtube/urlResolver', () => {
 
 import {
   chargeContentAttempt,
+  ContentAlreadyProcessing,
   ContentNotPriceable,
   ContentQuoteConflict,
   contentTarget,
@@ -79,6 +89,7 @@ beforeEach(() => {
   mockUserFindByPk.mockResolvedValue({ id: USER, balanceUsdMicros: 5_000_000, subscriptionStatus: 'none' });
   mockResolveVideos.mockResolvedValue({ videos: [{ videoId: YT.youtubeVideoId, durationSeconds: 754 }], rejected: [] });
   mockDebit.mockResolvedValue({ usdMicros: 130_000, alreadyDebited: false });
+  mockSourceFindByPk.mockResolvedValue(sourceRow('pending'));
 });
 
 describe('quoteContent', () => {
@@ -114,11 +125,28 @@ describe('quoteContent', () => {
 });
 
 describe('chargeContentAttempt', () => {
-  it('debits the quote under content:<id>:<quote>', async () => {
+  it('debits the quote under content:<id>:<quote> and claims the source in the same transaction (R20/R22)', async () => {
+    const row = sourceRow('pending');
+    mockSourceFindByPk.mockResolvedValue(row);
     const quote = await quoteContent(USER, 'w1', YT);
     const key = await chargeContentAttempt(USER, 'w1', 'cs-1', YT, quote.quote_id);
     expect(key).toBe(`content:cs-1:${quote.quote_id}`);
+    expect(mockSourceFindByPk).toHaveBeenCalledWith('cs-1', expect.objectContaining({ transaction: tx, lock: expect.anything() }));
     expect(mockDebit).toHaveBeenCalledWith(USER, 130_000, expect.stringContaining('widget content cs-1'), null, null, tx, 'ingest', key);
+    expect(row.update).toHaveBeenCalledWith(expect.objectContaining({
+      processingStatus: 'pending', processingStartedAt: expect.any(Date), metadata: expect.objectContaining({ youtubeVideoId: 'dQw4w9WgXcQ', currentAttemptKey: key }),
+    }), { transaction: tx });
+  });
+
+  it('R20: a source not in the expected state (already being processed) is a 409; nothing is charged and the quote comes back', async () => {
+    mockSourceFindByPk.mockResolvedValue(sourceRow('processing'));
+    const quote = await quoteContent(USER, 'w1', YT);
+    await expect(chargeContentAttempt(USER, 'w1', 'cs-1', YT, quote.quote_id, 'failed')).rejects.toBeInstanceOf(ContentAlreadyProcessing);
+    expect(mockDebit).not.toHaveBeenCalled();
+    expect(tx.rollback).toHaveBeenCalled();
+    // the quote was given back: the same quote can pay once the source is retryable
+    mockSourceFindByPk.mockResolvedValue(sourceRow('failed'));
+    await expect(chargeContentAttempt(USER, 'w1', 'cs-1', YT, quote.quote_id, 'failed')).resolves.toBe(`content:cs-1:${quote.quote_id}`);
   });
 
   it('a quote for another video or widget is a 409; nothing is charged', async () => {
@@ -129,14 +157,22 @@ describe('chargeContentAttempt', () => {
   });
 });
 
-describe('refundContentAttempt', () => {
-  it("refunds the latest attempt once; a free source refunds nothing", async () => {
+describe('refundContentAttempt (#34 R22: exactly the attempt named by its key)', () => {
+  it('refunds that attempt once; a free source refunds nothing', async () => {
     mockTtFindOne.mockResolvedValueOnce({ userId: USER, amountUsdMicros: -130_000, idempotencyKey: 'content:cs-1:qt_X' });
     mockCredit.mockResolvedValueOnce({ alreadyCredited: false });
-    expect(await refundContentAttempt('cs-1', 'transcription failed')).toBe(true);
+    expect(await refundContentAttempt('cs-1', 'transcription failed', 'content:cs-1:qt_X')).toBe(true);
+    expect(mockTtFindOne).toHaveBeenCalledWith({ where: { transactionType: 'ingest', idempotencyKey: 'content:cs-1:qt_X' } });
     expect(mockCredit).toHaveBeenCalledWith(USER, 130_000, 'refund', expect.any(String), { idempotencyKey: 'content:cs-1:qt_X' });
 
     mockTtFindOne.mockResolvedValueOnce(null);
-    expect(await refundContentAttempt('cs-url', 'failed')).toBe(false);
+    expect(await refundContentAttempt('cs-url', 'failed', 'content:cs-url:qt_Y')).toBe(false);
+  });
+
+  it('no key, or another source\'s key: nothing is guessed, nothing refunded', async () => {
+    expect(await refundContentAttempt('cs-1', 'failed', undefined)).toBe(false);
+    expect(await refundContentAttempt('cs-1', 'failed', 'content:cs-2:qt_X')).toBe(false);
+    expect(mockTtFindOne).not.toHaveBeenCalled();
+    expect(mockCredit).not.toHaveBeenCalled();
   });
 });

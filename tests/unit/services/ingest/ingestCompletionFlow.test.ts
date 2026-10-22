@@ -98,7 +98,7 @@ jest.mock('../../../../src/db/models/Video', () => ({
 }));
 
 interface Job {
-  id: string; userId: string; status: string; videosAccepted: number; videosCompleted: number; videosFailed: number;
+  id: string; userId: string; status: string; createdAt: Date; videosAccepted: number; videosCompleted: number; videosFailed: number;
   billedMinutes: number; priceUsdMicros: string; creditedUsdMicros: string | number; completedAt: Date | null;
   error: string | null; save: () => Promise<void>;
 }
@@ -177,17 +177,20 @@ const LEGACY = 'cccccccc-0000-4000-8000-00000000000c';
 const subscriber = new VideoProcStatusSubscriber();
 const memory = new TranscriptMemoryService();
 
-/** A transcriptor message on the progress topic (real shape: video_id, status, current_stage). */
-const transcriptor = (videoId: string, status: string, stage: string, error?: string, final?: boolean) =>
+/**
+ * A transcriptor message on the progress topic (real shape: video_id, status, current_stage, and the
+ * worker's own timestamp; #34 R22). `timestamp: null` sends none.
+ */
+const transcriptor = (videoId: string, status: string, stage: string, error?: string, final?: boolean, timestamp: string | null = new Date().toISOString()) =>
   (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
-    data: Buffer.from(JSON.stringify({ video_id: videoId, status, progress_percent: status === 'failed' ? 30 : 90, current_stage: stage, error, final })),
+    data: Buffer.from(JSON.stringify({ video_id: videoId, status, progress_percent: status === 'failed' ? 30 : 90, current_stage: stage, error, final, ...(timestamp ? { timestamp } : {}) })),
     ack: jest.fn(),
   });
 
-/** The memory import's own status writes (transcriptMemoryService lines ~628-719). */
-const memoryImport = (videoId: string, status: 'processing' | 'completed' | 'failed', error?: string) =>
+/** The memory import's own status writes (transcriptMemoryService lines ~628-719), for a completion stamped now. */
+const memoryImport = (videoId: string, status: 'processing' | 'completed' | 'failed', error?: string, timestamp: string | undefined = new Date().toISOString()) =>
   (memory as unknown as { updateVideoStatus(...a: unknown[]): Promise<void> })
-    .updateVideoStatus(videoId, status, status === 'completed' ? 100 : 90, status === 'completed' ? 'completed' : 'memory_import', error);
+    .updateVideoStatus(videoId, status, status === 'completed' ? 100 : 90, status === 'completed' ? 'completed' : 'memory_import', error, timestamp);
 
 function seed(ids: string[], ingestJobId: string | null) {
   for (const id of ids) {
@@ -204,7 +207,7 @@ beforeEach(() => {
   refunded.clear();
   beforeNextWrite = null;
   job = {
-    id: 'job-1', userId: 'user-1', status: 'processing', videosAccepted: 0, videosCompleted: 0, videosFailed: 0,
+    id: 'job-1', userId: 'user-1', status: 'processing', createdAt: new Date(Date.now() - 60_000), videosAccepted: 0, videosCompleted: 0, videosFailed: 0,
     billedMinutes: 4, priceUsdMicros: '400000', creditedUsdMicros: '0', completedAt: null, error: null,
     save: () => Promise.resolve(),
   };
@@ -469,5 +472,51 @@ describe('issue #8: the stale sweep fails a transcribed-but-never-imported video
     expect(rows.get(B)?.processingStatus).toBe('processing');
     expect(mockRefundIngest).not.toHaveBeenCalled();
     expect(job.status).toBe('processing');
+  });
+});
+
+describe('#34 R22: which attempt a final video failure belongs to', () => {
+  beforeEach(() => {
+    seed([A], 'job-1');
+    job.videosAccepted = 1;
+  });
+
+  it('a failure older than the video\'s ingest job (an earlier attempt) changes nothing', async () => {
+    const before = new Date(job.createdAt.getTime() - 1_000).toISOString();
+    await transcriptor(A, 'failed', 'error', 'old attempt', true, before);
+    await memoryImport(A, 'failed', 'old import', before);
+    expect(rows.get(A)?.processingStatus).toBe('processing');
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(job.videosFailed).toBe(0);
+  });
+
+  it('a failure without a timestamp still fails the video but refunds nothing, and warns refund_unattributed', async () => {
+    await transcriptor(A, 'failed', 'error', 'no stamp', true, null);
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(job).toMatchObject({ status: 'failed', videosFailed: 1 });
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith('refund_unattributed', expect.objectContaining({ kind: 'video', resourceId: A }));
+  });
+
+  it('the same for the memory import\'s own failure without a timestamp', async () => {
+    await memoryImport(A, 'failed', 'no stamp', '');
+    expect(rows.get(A)?.processingStatus).toBe('failed');
+    expect(mockRefundIngest).not.toHaveBeenCalled();
+    expect(logger.warn).toHaveBeenCalledWith('refund_unattributed', expect.objectContaining({ kind: 'video', resourceId: A }));
+  });
+
+  it('a second final failure report is a no-op: one refund', async () => {
+    await transcriptor(A, 'failed', 'error', 'first', true);
+    await transcriptor(A, 'failed', 'error', 'again', true);
+    await memoryImport(A, 'failed', 'and again');
+    expect(mockRefundIngest).toHaveBeenCalledTimes(1);
+  });
+
+  it('a completed video is never failed', async () => {
+    await memoryImport(A, 'completed');
+    await transcriptor(A, 'failed', 'error', 'late', true);
+    await memoryImport(A, 'failed', 'late');
+    expect(rows.get(A)?.processingStatus).toBe('completed');
+    expect(mockRefundIngest).not.toHaveBeenCalled();
   });
 });

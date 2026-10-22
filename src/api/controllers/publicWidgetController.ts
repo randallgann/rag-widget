@@ -8,6 +8,7 @@ import {
   ASSISTANT_UNAVAILABLE,
   chargeWidgetAnswer,
   isBillingExemptWidget,
+  releaseWidgetAnswer,
   widgetPreflight
 } from '../../services/billing/widgetBilling';
 import { uspService } from '../../services/usp';
@@ -23,13 +24,19 @@ import { HomeViewConfig, TicketCategory, Bookmark } from '../../types/contentSou
  * Sanitize a URL to prevent XSS attacks
  * Only allows http and https protocols
  */
+/** One answer's reserved fee (Issue #34 R19): kept when the answer is delivered, else released once. */
+interface ReservedWidgetFee {
+  ownerUserId: string;
+  key: string;
+  done: boolean;
+}
+
 /**
- * Issue #34 D6: who pays for this widget's answers (null = nobody: a demo widget, or no owner),
- * and whether they can pay one more. Runs before the guardrail and any model work; when the owner
- * can't pay, the visitor gets one polite 402 line and nothing is charged.
- * Returns the paying owner id, null when exempt, or false after answering the 402.
+ * Issue #34 D6/R19: reserve this answer's fee from the widget's owner before the guardrail and any
+ * model work. Returns the reservation, null when nobody pays (a demo widget, or no owner), or false
+ * after answering the visitor's 402 line (nothing reserved).
  */
-async function widgetBillingGate(req: Request, res: Response): Promise<string | null | false> {
+async function widgetBillingGate(req: Request, res: Response): Promise<ReservedWidgetFee | null | false> {
   const widget = req.widget!;
   const ownerUserId = req.widgetUserId ?? null;
   if (isBillingExemptWidget(widget, ownerUserId)) return null;
@@ -38,12 +45,26 @@ async function widgetBillingGate(req: Request, res: Response): Promise<string | 
     return null;
   }
   const preflight = await widgetPreflight(widget, ownerUserId);
-  if (!preflight.ok) {
+  if (!preflight.ok || !preflight.key) {
     logger.info(`Widget ${widget.id} paused (${preflight.reason}): owner ${ownerUserId}`);
     res.status(402).json(ASSISTANT_UNAVAILABLE);
     return false;
   }
-  return ownerUserId;
+  return { ownerUserId, key: preflight.key, done: false };
+}
+
+/** The answer was delivered: the reserved fee stands. */
+async function keepWidgetFee(req: Request, fee: ReservedWidgetFee | null): Promise<void> {
+  if (!fee || fee.done) return;
+  fee.done = true;
+  await chargeWidgetAnswer(req.widget!, fee.ownerUserId, fee.key);
+}
+
+/** No answer was delivered (guardrail rejection, error, SSE abort before 'done'): the fee comes back, once. */
+async function releaseWidgetFee(req: Request, fee: ReservedWidgetFee | null, reason: string): Promise<void> {
+  if (!fee || fee.done) return;
+  fee.done = true;
+  await releaseWidgetAnswer(req.widget!, fee.ownerUserId, fee.key, reason);
 }
 
 function isSafeUrl(url: string): boolean {
@@ -172,6 +193,7 @@ export const queryWidget = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
+  let fee: ReservedWidgetFee | null = null;
   try {
     const { widgetId } = req.params;
     const { question, sessionId } = req.body;
@@ -212,9 +234,10 @@ export const queryWidget = async (
       ? new URL(req.headers.origin as string).hostname
       : 'unknown';
 
-    // Issue #34 D6: the owner must be able to pay for the answer (guardrail rejections are free).
-    const billingOwnerId = await widgetBillingGate(req, res);
-    if (billingOwnerId === false) return;
+    // Issue #34 D6/R19: reserve the answer's fee (a guardrail rejection gives it back).
+    const gate = await widgetBillingGate(req, res);
+    if (gate === false) return;
+    fee = gate;
 
     // ========= GUARDRAIL CLASSIFICATION =========
     // Check if query is on-topic before sending to LLM
@@ -265,6 +288,7 @@ export const queryWidget = async (
             originDomain
           });
 
+          await releaseWidgetFee(req, fee, 'guardrail rejection');
           res.json({
             status: 'success',
             data: {
@@ -310,9 +334,7 @@ export const queryWidget = async (
       originDomain
     });
 
-    if (billingOwnerId) {
-      await chargeWidgetAnswer(widget, billingOwnerId, `widget-query:${crypto.randomUUID()}`);
-    }
+    await keepWidgetFee(req, fee);
 
     res.json({
       status: 'success',
@@ -326,6 +348,7 @@ export const queryWidget = async (
       }
     });
   } catch (error) {
+    await releaseWidgetFee(req, fee, 'error');
     logger.error('Error processing widget query:', error);
     next(error);
   }
@@ -392,6 +415,7 @@ export const sendWidgetMessage = async (
   res: Response,
   next: NextFunction
 ): Promise<void> => {
+  let fee: ReservedWidgetFee | null = null;
   try {
     const { widgetId, sessionId } = req.params;
     const { message } = req.body;
@@ -443,9 +467,10 @@ export const sendWidgetMessage = async (
       ? new URL(req.headers.origin as string).hostname
       : 'unknown';
 
-    // Issue #34 D6: the owner must be able to pay for the answer (guardrail rejections are free).
-    const billingOwnerId = await widgetBillingGate(req, res);
-    if (billingOwnerId === false) return;
+    // Issue #34 D6/R19: reserve the answer's fee (a guardrail rejection gives it back).
+    const gate = await widgetBillingGate(req, res);
+    if (gate === false) return;
+    fee = gate;
 
     // ========= GUARDRAIL CLASSIFICATION =========
     // Check if query is on-topic before sending to LLM
@@ -476,6 +501,7 @@ export const sendWidgetMessage = async (
 
         // If off-topic, return rejection response
         if (!classificationResult.isOnTopic) {
+          await releaseWidgetFee(req, fee, 'guardrail rejection');
           const rejectionMessage = widget.guardrailConfig?.customRejectionMessage ||
             intentClassifier.getDefaultRejectionMessage(classificationResult.rejectionReason!);
 
@@ -572,6 +598,14 @@ export const sendWidgetMessage = async (
       // Track time-to-first-token for telemetry
       let firstChunkTime: number | null = null;
 
+      // R19: a visitor who leaves before 'done' got no answer: the reserved fee comes back.
+      let doneSent = false;
+      if (typeof req.on === 'function') {
+        req.on('close', () => {
+          if (!doneSent) void releaseWidgetFee(req, fee, 'client disconnected before the answer finished');
+        });
+      }
+
       // Stream the response
       const result = await widgetService.executeQuery({
         widget,
@@ -586,6 +620,7 @@ export const sendWidgetMessage = async (
       });
 
       // Send final message with sources and usage
+      doneSent = true;
       res.write(`data: ${JSON.stringify({
         type: 'done',
         sources: result.sources,
@@ -598,7 +633,6 @@ export const sendWidgetMessage = async (
       res.end();
 
       // Persist messages to database (non-blocking)
-      let answerKey = `widget-answer:${crypto.randomUUID()}`;
       try {
         // Save user message
         await ChatMessage.create({
@@ -609,8 +643,8 @@ export const sendWidgetMessage = async (
           metadata: { origin: originDomain }
         });
 
-        // Save assistant response (its id keys the widget fee)
-        const assistantMessage = await ChatMessage.create({
+        // Save assistant response
+        await ChatMessage.create({
           chatSessionId: sessionId,
           authorRole: 'assistant',
           content: result.answer,
@@ -621,7 +655,6 @@ export const sendWidgetMessage = async (
           citations: result.sources?.length ? result.sources : null,
           metadata: {}
         });
-        answerKey = assistantMessage?.id ? `widget-message:${assistantMessage.id}` : answerKey;
 
         // Update session's lastMessageAt
         await ChatSession.update(
@@ -646,9 +679,7 @@ export const sendWidgetMessage = async (
       });
 
       // Issue #34 D6: charge the owner once the answer is delivered ('done' is already sent).
-      if (billingOwnerId) {
-        await chargeWidgetAnswer(widget, billingOwnerId, answerKey);
-      }
+      await keepWidgetFee(req, fee);
 
       // Record telemetry (fire-and-forget)
       telemetryService.ingest({
@@ -673,7 +704,6 @@ export const sendWidgetMessage = async (
       });
 
       // Persist messages to database
-      let answerKey = `widget-answer:${crypto.randomUUID()}`;
       try {
         // Save user message
         await ChatMessage.create({
@@ -684,8 +714,8 @@ export const sendWidgetMessage = async (
           metadata: { origin: originDomain }
         });
 
-        // Save assistant response (its id keys the widget fee)
-        const assistantMessage = await ChatMessage.create({
+        // Save assistant response
+        await ChatMessage.create({
           chatSessionId: sessionId,
           authorRole: 'assistant',
           content: result.answer,
@@ -696,7 +726,6 @@ export const sendWidgetMessage = async (
           citations: result.sources?.length ? result.sources : null,
           metadata: {}
         });
-        answerKey = assistantMessage?.id ? `widget-message:${assistantMessage.id}` : answerKey;
 
         // Update session's lastMessageAt
         await ChatSession.update(
@@ -741,9 +770,7 @@ export const sendWidgetMessage = async (
         logger.warn(`Failed to record widget telemetry: ${err.message}`);
       });
 
-      if (billingOwnerId) {
-        await chargeWidgetAnswer(widget, billingOwnerId, answerKey);
-      }
+      await keepWidgetFee(req, fee);
 
       res.json({
         status: 'success',
@@ -758,6 +785,7 @@ export const sendWidgetMessage = async (
       });
     }
   } catch (error) {
+    await releaseWidgetFee(req, fee, 'error');
     logger.error('Error sending widget message:', error);
     next(error);
   }

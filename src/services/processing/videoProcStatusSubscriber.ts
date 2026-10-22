@@ -7,6 +7,7 @@ import Upload from '../../db/models/Upload';
 import ContentSource from '../../db/models/ContentSource';
 import Channel from '../../db/models/Channel';
 import { config } from '../../config/environment';
+import { IN_FLIGHT_STATUSES, isFromEarlierAttempt, isInFlight, messageTime } from '../billing/attemptGuard';
 
 /**
  * Interface for status messages received from the processing cluster
@@ -18,7 +19,8 @@ interface StatusMessage {
   progress: number;
   stage?: string;
   error?: string;
-  timestamp: string;
+  /** Issue #34 R22: the worker's own time, kept as sent (absent = the failure can't be attributed). */
+  timestamp?: string;
   /**
    * Issues #17/#19: false only on a retryable failure the worker nacked for redelivery.
    * An absent field is true: a worker without the field treats every failure as final.
@@ -42,6 +44,8 @@ interface WidgetContentStatusMessage {
   details?: string;
   error?: string;
   timestamp: string;
+  /** false = a retryable failure (the worker tries again); absent = final, as for videos. */
+  final?: boolean;
 }
 
 /**
@@ -182,7 +186,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         progress: data.progress_percent || data.progress || 0,
         stage: data.current_stage || data.stage,
         error: data.error,
-        timestamp: data.timestamp || new Date().toISOString(),
+        timestamp: data.timestamp,
         final: data.final === undefined ? true : Boolean(data.final)
       };
 
@@ -237,9 +241,10 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         return;
       }
 
-      // Map stage to status
+      // Map stage to status. Issue #34 R22: a retryable failure (final: false) is still processing.
+      const interimFailure = stage === 'failed' && data.final === false;
       let processingStatus: 'pending' | 'processing' | 'completed' | 'failed' = 'processing';
-      if (stage === 'failed') {
+      if (stage === 'failed' && !interimFailure) {
         processingStatus = 'failed';
       } else if (stage === 'completed') {
         processingStatus = 'completed';
@@ -249,20 +254,32 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       const updateData: any = {
         processingStatus,
         processingProgress: progress,
-        processingStage: stage,
+        processingStage: interimFailure ? 'retrying' : stage,
         processingLastUpdated: new Date()
       };
 
       if (details) {
-        updateData.processingError = stage === 'failed' ? details : null;
+        updateData.processingError = processingStatus === 'failed' ? details : null;
       }
 
-      await upload.update(updateData);
-
-      // Issue #34 P3-R6: a failed processing attempt of a paid media upload is refunded once.
       if (processingStatus === 'failed') {
-        const { refundUploadAttempt } = await import('../uploads/uploadBilling');
-        await refundUploadAttempt(uploadId, typeof details === 'string' ? details : 'processing failed');
+        // Issue #34 R22: a final failure ends only the attempt in flight (see the content handler).
+        if (!isInFlight(upload.processingStatus) || isFromEarlierAttempt(data.timestamp, upload.processingStartedAt)) {
+          logger.info(`Ignoring a failure for upload ${uploadId}: not the attempt in flight`);
+          return;
+        }
+        const [affected] = await Upload.update(updateData, {
+          where: { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+        });
+        if (affected === 0) return;
+        if (!messageTime(data.timestamp)) {
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: upload.processingStartedAt ?? null });
+        } else {
+          const { refundUploadAttempt } = await import('../uploads/uploadBilling');
+          await refundUploadAttempt(uploadId, typeof details === 'string' ? details : 'processing failed');
+        }
+      } else {
+        await upload.update(updateData);
       }
 
       // Emit status update event for WebSocket broadcasting
@@ -336,11 +353,17 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           processingStatus = 'processing';
       }
 
+      // Issue #34 R22: a retryable failure (final: false) is not an outcome: still processing.
+      const interimFailure = processingStatus === 'failed' && data.final === false;
+      if (interimFailure) {
+        processingStatus = 'processing';
+      }
+
       // Build update data
       const updateData: any = {
         processingStatus,
         processingProgress: progress,
-        processingStage: stage || null,
+        processingStage: interimFailure ? 'retrying' : stage || null,
         processingLastUpdated: new Date()
       };
 
@@ -360,12 +383,26 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         updateData.lastProcessedAt = new Date();
       }
 
-      await contentSource.update(updateData);
-
-      // Issue #34 P3-R13: a failed attempt of paid widget content is refunded once.
       if (processingStatus === 'failed') {
-        const { refundContentAttempt } = await import('../content/contentBilling');
-        await refundContentAttempt(contentSourceId, String(updateData.processingError));
+        // Issue #34 R22: a final failure ends only the attempt in flight. A completed (or already
+        // failed) source, or a message older than the attempt in flight, changes nothing; the
+        // write itself is guarded, so a newer outcome committed meanwhile still wins.
+        if (!isInFlight(contentSource.processingStatus) || isFromEarlierAttempt(data.timestamp, contentSource.processingStartedAt)) {
+          logger.info(`Ignoring a failure for ContentSource ${contentSourceId}: not the attempt in flight`);
+          return;
+        }
+        const [affected] = await ContentSource.update(updateData, {
+          where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+        });
+        if (affected === 0) return;
+        if (!messageTime(data.timestamp)) {
+          logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: contentSource.processingStartedAt ?? null });
+        } else {
+          const { refundContentAttempt } = await import('../content/contentBilling');
+          await refundContentAttempt(contentSourceId, String(updateData.processingError), contentSource.metadata?.currentAttemptKey);
+        }
+      } else {
+        await contentSource.update(updateData);
       }
 
       // Emit status update event for WebSocket broadcasting
@@ -402,6 +439,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       const stage = interimFailure ? 'retrying' : statusUpdate.stage;
       
       let video;
+      let failureAttempt: 'current' | 'stale' | 'unattributed' = 'current';
       
       // Check if videoId is a valid UUID (database ID)
       const isUUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(videoId);
@@ -523,13 +561,25 @@ export class VideoProcStatusSubscriber extends EventEmitter {
           return;
         }
       } else if (video.ingestJobId) {
+        // Issue #34 R22: a final failure from an earlier attempt (older than this video's ingest
+        // job) changes nothing, and one that ends only an in-flight row; an unstamped one is not refunded.
+        if (processingStatus === 'failed') {
+          const { ingestJobService } = await import('../ingest/ingestJobService');
+          failureAttempt = await ingestJobService.videoFailureAttempt(video.id, statusUpdate.timestamp);
+          if (failureAttempt === 'stale') {
+            logger.info(`Ignoring a failure for video ${video.id}: it predates ingest job ${video.ingestJobId}`);
+            return;
+          }
+        }
         if (processingStatus === 'completed') {
           processingStatus = 'processing';
           updateData.processingStatus = 'processing';
           updateData.processingStage = stage || 'transcription_completed';
         }
         const [affected] = await Video.update(updateData, {
-          where: { id: video.id, processingStatus: { [Op.ne]: 'completed' } }
+          where: processingStatus === 'failed'
+            ? { id: video.id, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } }
+            : { id: video.id, processingStatus: { [Op.ne]: 'completed' } }
         });
         if (affected === 0) {
           logger.info(`Ignoring transcriptor status '${status}' for imported ingest video ${video.id}`);
@@ -547,7 +597,10 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         try {
           // Imported lazily so the pipeline module does not load the billing/ingest graph.
           const { ingestJobService } = await import('../ingest/ingestJobService');
-          await ingestJobService.onVideoTerminal(video.id, processingStatus, error);
+          if (failureAttempt === 'unattributed') {
+            logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'video', resourceId: video.id, rowStartedAt: null });
+          }
+          await ingestJobService.onVideoTerminal(video.id, processingStatus, error, { refund: failureAttempt !== 'unattributed' });
         } catch (ingestError: unknown) {
           logger.error(`Ingest job accounting failed for video ${video.id}: ${ingestError instanceof Error ? ingestError.message : ingestError}`);
         }

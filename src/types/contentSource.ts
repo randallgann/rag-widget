@@ -88,9 +88,17 @@ export interface UrlMetadata {
 }
 
 /**
+ * The paid attempt in flight (Issue #34 R22): set with its debit, in the same transaction, so a
+ * failure refunds exactly that attempt. Absent for free sources (URLs, documents).
+ */
+export interface PaidAttemptMetadata {
+  currentAttemptKey?: string;
+}
+
+/**
  * Union type for all metadata types
  */
-export type ContentMetadata = YouTubeMetadata | UploadMetadata | UrlMetadata;
+export type ContentMetadata = (YouTubeMetadata | UploadMetadata | UrlMetadata) & PaidAttemptMetadata;
 
 /**
  * Type guard for YouTube metadata

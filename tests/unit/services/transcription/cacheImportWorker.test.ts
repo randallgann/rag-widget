@@ -126,11 +126,11 @@ describe('handleCacheImport', () => {
 });
 
 describe('handleCacheImportFailure (after the last attempt)', () => {
-  it('fails the video with the <> completed guard, refunds it, and broadcasts', async () => {
+  it('fails the video only while it is in flight (#34 R22), refunds it, and broadcasts', async () => {
     await handleCacheImportFailure(job.data, new Error('gcs 503'));
     expect(mockVideoUpdate).toHaveBeenCalledWith(
       expect.objectContaining({ processingStatus: 'failed', processingError: 'Cache import failed: gcs 503' }),
-      { where: { id: 'vid-1', processingStatus: { [Op.ne]: 'completed' } } });
+      { where: { id: 'vid-1', processingStatus: { [Op.in]: ['pending', 'processing'] } } });
     expect(mockIngestTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'Cache import failed: gcs 503');
     expect(mockCacheTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'Cache import failed: gcs 503');
     expect(mockEmit).toHaveBeenCalledWith('statusUpdate', expect.objectContaining({ databaseId: 'vid-1', processingStatus: 'failed' }));

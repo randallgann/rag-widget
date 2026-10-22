@@ -6,6 +6,7 @@ import TranscriptCache from '../../db/models/TranscriptCache';
 import { transcriptCacheService } from './transcriptCacheService';
 import { transcriptMemoryService } from './transcriptMemoryService';
 import { CACHE_IMPORT_QUEUE, CacheImportJobData, redisConnection } from './cacheImportQueue';
+import { IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
 
 /**
  * BullMQ worker for cache imports (T2-P3): reads the canonical transcript object of a
@@ -55,14 +56,15 @@ export async function handleCacheImport(job: Pick<Job<CacheImportJobData>, 'id' 
 }
 
 /**
- * After the last attempt: fail the video (never over a completed one) and refund it.
+ * After the last attempt: fail the video (only while it is in flight, #34 R22) and refund it.
+ * This runs in-process for the video's current ingest job, so it is that attempt's failure.
  */
 export async function handleCacheImportFailure(data: CacheImportJobData, error: Error): Promise<void> {
   const message = `Cache import failed: ${error.message}`;
   try {
     const [affected] = await Video.update(
       { processingStatus: 'failed', processingError: message, processingLastUpdated: new Date() },
-      { where: { id: data.videoId, processingStatus: { [Op.ne]: 'completed' } } }
+      { where: { id: data.videoId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
     );
     if (affected === 0) {
       return;

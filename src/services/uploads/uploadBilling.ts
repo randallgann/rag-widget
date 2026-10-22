@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import path from 'path';
-import { Op } from 'sequelize';
+import { Op, Transaction, WhereOptions } from 'sequelize';
 import sequelize from '../../config/db';
 import { logger } from '../../config/logger';
 import TokenTransaction from '../../db/models/TokenTransaction';
@@ -146,10 +146,17 @@ export async function quoteUpload(userId: string, upload: Upload, modelType: unk
 
 /**
  * Debit exactly the quoted price for this processing attempt, before it is published. Returns the
- * attempt key (pass it to refundUploadAttempt if publishing fails). Throws UploadQuoteConflict
- * (fresh quote) or UploadInsufficientBalance; nothing is charged then.
+ * attempt key. Throws UploadQuoteConflict (fresh quote) or UploadInsufficientBalance; nothing is
+ * charged then. With `transaction` (R20b: the caller's, holding the upload row lock and the claim)
+ * the debit commits or rolls back with the claim; without one it runs in its own.
  */
-export async function chargeUploadAttempt(userId: string, upload: Upload, modelType: unknown, quoteId: unknown): Promise<string> {
+export async function chargeUploadAttempt(
+  userId: string,
+  upload: Upload,
+  modelType: unknown,
+  quoteId: unknown,
+  outerTransaction?: Transaction
+): Promise<string> {
   const fresh = async (message: string) => new UploadQuoteConflict(await quoteUpload(userId, upload, modelType), message);
   if (typeof quoteId !== 'string' || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) {
     throw await fresh('Confirm the price before processing.');
@@ -170,7 +177,7 @@ export async function chargeUploadAttempt(userId: string, upload: Upload, modelT
   }
 
   const key = attemptKey(upload.id, quoteId);
-  const transaction = await sequelize.transaction();
+  const transaction = outerTransaction ?? await sequelize.transaction();
   try {
     await tokenTrackingService.debitUsd(
       userId,
@@ -182,9 +189,9 @@ export async function chargeUploadAttempt(userId: string, upload: Upload, modelT
       'ingest',
       key
     );
-    await transaction.commit();
+    if (!outerTransaction) await transaction.commit();
   } catch (error: unknown) {
-    await transaction.rollback();
+    if (!outerTransaction) await transaction.rollback();
     await restoreSpentQuote(cacheKey, usedKey, claim).catch(() => undefined);
     if (error instanceof InsufficientBalanceError) {
       throw new UploadInsufficientBalance(
@@ -196,7 +203,9 @@ export async function chargeUploadAttempt(userId: string, upload: Upload, modelT
     }
     throw error;
   }
-  await tokenTrackingService.broadcastBalanceUpdate(userId).catch(() => undefined);
+  if (!outerTransaction) {
+    await tokenTrackingService.broadcastBalanceUpdate(userId).catch(() => undefined);
+  }
   return key;
 }
 
@@ -205,12 +214,28 @@ export async function chargeUploadAttempt(userId: string, upload: Upload, modelT
  * status (and when publishing fails). A document, an unpaid upload, or an attempt already refunded
  * refunds nothing. Never throws: a status sink must not fail on it.
  */
-export async function refundUploadAttempt(uploadId: string, reason: string): Promise<boolean> {
+export async function refundUploadAttempt(uploadId: string, reason: string, attemptKey?: string | null): Promise<boolean> {
   try {
-    const debit = await TokenTransaction.findOne({
-      where: { transactionType: 'ingest', idempotencyKey: { [Op.like]: `upload:${uploadId}:%` } },
-      order: [['createdAt', 'DESC']],
-    });
+    // R22: exactly the current attempt. Its key when the caller has it; else the one debit created
+    // in the claim's transaction, at or after the row's processing_started_at (the claim stamps it
+    // under the row lock before debiting, so earlier attempts' debits are all older). Never guessed.
+    let where: WhereOptions;
+    if (attemptKey) {
+      if (!attemptKey.startsWith(`upload:${uploadId}:`)) return false;
+      where = { transactionType: 'ingest', idempotencyKey: attemptKey };
+    } else {
+      const upload = await Upload.findByPk(uploadId, { attributes: ['id', 'processingStartedAt'] });
+      if (!upload?.processingStartedAt) {
+        logger.warn(`upload ${uploadId}: no attempt start recorded, nothing refunded`);
+        return false;
+      }
+      where = {
+        transactionType: 'ingest',
+        idempotencyKey: { [Op.like]: `upload:${uploadId}:%` },
+        createdAt: { [Op.gte]: upload.processingStartedAt },
+      };
+    }
+    const debit = await TokenTransaction.findOne({ where, order: [['createdAt', 'ASC']] });
     if (!debit || !debit.idempotencyKey) return false;
     const usdMicros = Math.abs(debit.amountUsdMicros ?? 0);
     if (usdMicros <= 0) return false;

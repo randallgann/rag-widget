@@ -91,7 +91,7 @@ describe('adding YouTube content', () => {
 
     await contentSourceService.createYouTubeContent('w1', USER, { youtubeVideoId: 'dQw4w9WgXcQ', title: 'A video', durationSeconds: 1 }, 'qt_X');
 
-    expect(mockCharge).toHaveBeenCalledWith(USER, 'w1', 'cs-1', { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' }, 'qt_X');
+    expect(mockCharge).toHaveBeenCalledWith(USER, 'w1', 'cs-1', { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' }, 'qt_X', 'pending'); // R20: claimed from pending
     expect(order).toEqual(['charge', 'publish']);
     expect(published[0]).toMatchObject({ video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', content_source_id: 'cs-1' });
   });
@@ -111,7 +111,7 @@ describe('adding YouTube content', () => {
 
     await expect(contentSourceService.createYouTubeContent('w1', USER, { youtubeVideoId: 'dQw4w9WgXcQ', title: 'A video' }, 'qt_X')).rejects.toThrow();
     expect(row.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }));
-    expect(mockRefund).toHaveBeenCalledWith('cs-1', 'could not be queued for processing');
+    expect(mockRefund).toHaveBeenCalledWith('cs-1', 'could not be queued for processing', 'content:cs-1:qt_X'); // R21/R22: that attempt
   });
 
   it('a document upload is free: no charge', async () => {
@@ -130,7 +130,7 @@ describe('retry', () => {
 
     await contentSourceService.retry('cs-1', USER, 'qt_Y');
 
-    expect(mockCharge).toHaveBeenCalledWith(USER, 'w1', 'cs-1', { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' }, 'qt_Y');
+    expect(mockCharge).toHaveBeenCalledWith(USER, 'w1', 'cs-1', { kind: 'youtube', youtubeVideoId: 'dQw4w9WgXcQ' }, 'qt_Y', 'failed'); // R20: claimed from failed
     expect(order).toEqual(['charge', 'publish']);
     expect(published[0]).toMatchObject({ video_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', correlation: { content_source_id: 'cs-1' } });
   });

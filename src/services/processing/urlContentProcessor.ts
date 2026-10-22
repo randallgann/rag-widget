@@ -13,6 +13,8 @@ import Widget from '../../db/models/Widget';
 import ContentSource from '../../db/models/ContentSource';
 import { chunkText, getChunkStats } from './chunker';
 import { UrlMetadata } from '../../types/contentSource';
+import { Op } from 'sequelize';
+import { IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
 
 /**
  * Interface for widget content completion message
@@ -424,7 +426,7 @@ export class UrlContentProcessorService extends EventEmitter {
             processingError: error.message || 'Unknown error',
             processingLastUpdated: new Date(),
           },
-          { where: { id: contentSourceId } }
+          { where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
         );
       } catch (updateError: any) {
         logger.error(`Failed to update content source status: ${updateError.message}`);

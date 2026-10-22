@@ -10,6 +10,7 @@ import {
 import { ContentSourceType, ContentProcessingStatus } from '../../types/contentSource';
 import { insufficientBalanceBody } from '../../services/billing/walletDisplay';
 import {
+  ContentAlreadyProcessing,
   ContentInsufficientBalance,
   ContentNotPriceable,
   ContentQuoteConflict,
@@ -22,7 +23,8 @@ import ContentSource from '../../db/models/ContentSource';
 
 /**
  * Issue #34 P3-R13: the money answers of the widget content endpoints. Nothing was charged in any
- * of them: 4xx/503 can't be priced, 409 a fresh price to confirm, 402 a short balance.
+ * of them: 4xx/503 can't be priced, 409 a fresh price to confirm (or already being processed),
+ * 402 a short balance.
  * Returns false for any other error.
  */
 function sendContentBillingError(res: Response, error: unknown): boolean {
@@ -32,6 +34,10 @@ function sendContentBillingError(res: Response, error: unknown): boolean {
   }
   if (error instanceof ContentQuoteConflict) {
     res.status(409).json({ status: 'error', code: 'QUOTE_CHANGED', message: error.message, data: { quote: error.quote } });
+    return true;
+  }
+  if (error instanceof ContentAlreadyProcessing) {
+    res.status(409).json({ status: 'error', code: 'ALREADY_PROCESSING', message: error.message });
     return true;
   }
   if (error instanceof ContentInsufficientBalance) {

@@ -107,7 +107,10 @@ function makeFakeVideo(id: string, youtubeId: string) {
 const mockOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
-  ingestJobService: { onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args) },
+  ingestJobService: {
+    onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args),
+    videoFailureAttempt: () => Promise.resolve('current'), // #34 R22
+  },
 }));
 
 // Transcript cache (T2-P3): its terminal hook fails and refunds cache waiters.
@@ -262,6 +265,8 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
   const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-done01'), ...o });
   // The conditional write an ingest video gets: never over an imported ('completed') row.
   const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
+  // #34 R22: a final failure ends only an in-flight row.
+  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] } } };
 
   beforeEach(() => {
     jest.clearAllMocks();
@@ -307,8 +312,8 @@ describe('VideoProcStatusSubscriber — ingest job accounting hook (T1)', () => 
 
   it('reports a transcriptor FAILURE (terminal: the import will never run)', async () => {
     await handle(makeMessage({ video_id: uuid, status: 'failed', progress_percent: 30, current_stage: 'error', error: 'yt-dlp 403' }));
-    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }), guardedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp 403');
+    expect(mockVideoStaticUpdate).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }), failedWhere);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp 403', { refund: true });
   });
 
   it('leaves videos outside an ingest job exactly as before (instance write, completed stored as completed)', async () => {
@@ -346,6 +351,8 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
   const uuid = 'c1b2c3d4-e5f6-7890-abcd-ef1234567890';
   const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-retry1'), ...o });
   const guardedWhere = { where: { id: uuid, processingStatus: { [Op.ne]: 'completed' } } };
+  // #34 R22: a final failure ends only an in-flight row.
+  const failedWhere = { where: { id: uuid, processingStatus: { [Op.in]: ['pending', 'processing'] } } };
   // An interim failure never overwrites a terminal row, ingest or not.
   const interimWhere = { where: { id: uuid, processingStatus: { [Op.notIn]: ['completed', 'failed'] } } };
   const failed = (extra: Record<string, unknown>) => makeMessage({
@@ -389,8 +396,8 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
     await handle(failed({ final: true, attempt: 5, max_attempts: 5 }));
 
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), guardedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), failedWhere);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true });
     expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
     expect(emitted[0]).toMatchObject({ processingStatus: 'failed', processingStage: 'error' });
   });
@@ -399,8 +406,8 @@ describe('VideoProcStatusSubscriber — interim vs final failure (issues #17/#19
     await handle(failed({}));
 
     expect(mockVideoStaticUpdate).toHaveBeenCalledWith(
-      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), guardedWhere);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
+      expect.objectContaining({ processingStatus: 'failed', processingStage: 'error' }), failedWhere);
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out', { refund: true });
     expect(mockCacheOnVideoTerminal).toHaveBeenCalledWith(uuid, 'failed', 'yt-dlp timed out');
   });
 

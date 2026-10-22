@@ -1,4 +1,5 @@
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
+import { Op } from 'sequelize';
 
 /**
  * The prepaid wallet in USD micros (Issue #34). The chat estimate-and-reconcile tests that used to
@@ -503,5 +504,90 @@ describe('TokenTrackingService.chargeFee (D5 chat fee, R5)', () => {
   it('getBalance returns the micros and the status', async () => {
     findByPk.mockResolvedValue({ id: 'u1', balanceUsdMicros: 4_980_000, subscriptionStatus: 'none' });
     expect(await service.getBalance('u1')).toEqual({ balanceUsdMicros: 4_980_000, subscriptionStatus: 'none' });
+  });
+});
+
+describe('TokenTrackingService widget fee reservation (#34 R19)', () => {
+  let service: TokenTrackingService;
+  let tx: ReturnType<typeof ownTx>;
+  const SINCE = new Date('2026-10-22T00:00:00Z');
+  const RESERVE = {
+    feeType: 'widget_fee' as const, usdMicros: 20_000, idempotencyKey: 'widget-answer:r1', description: 'Widget chat answer',
+    widgetId: 'w1', capUsdMicros: 1_000_000, capSince: SINCE, refuseWhenPaymentRequired: true,
+  };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    service = new TokenTrackingService();
+    tx = ownTx();
+    (sequelize.transaction as MockFn).mockResolvedValue(tx);
+    ttFindOne.mockResolvedValue(null);
+    ttCreate.mockImplementation((row: unknown) => Promise.resolve({ id: 'tt-fee', ...(row as Row) }));
+  });
+
+  it("debits when today's net + the fee stays within the cap, summed under the owner lock", async () => {
+    const user = wallet(5_000_000);
+    ttSum.mockResolvedValue(-980_000);
+
+    const result = await service.chargeFee('u1', RESERVE);
+
+    expect(result.outcome).toBe('charged');
+    expect(findByPk).toHaveBeenCalledWith('u1', { transaction: tx, lock: 'UPDATE' });
+    expect(ttSum).toHaveBeenCalledWith('amountUsdMicros', {
+      where: { widgetId: 'w1', transactionType: ['widget_fee', 'refund'], createdAt: { [Op.gte]: SINCE } },
+      transaction: tx,
+    });
+    expect(ttCreate).toHaveBeenCalledWith(expect.objectContaining({ transactionType: 'widget_fee', amountUsdMicros: -20_000, widgetId: 'w1', idempotencyKey: 'widget-answer:r1' }), { transaction: tx });
+    expect(user.balanceUsdMicros).toBe(4_980_000);
+  });
+
+  it('refunds count back toward the cap (the net)', async () => {
+    wallet(5_000_000);
+    ttSum.mockResolvedValue(-990_000 + 20_000);
+    expect((await service.chargeFee('u1', RESERVE)).outcome).toBe('charged');
+  });
+
+  it('past the cap: cap_reached, nothing debited', async () => {
+    const user = wallet(5_000_000);
+    ttSum.mockResolvedValue(-990_000);
+
+    expect((await service.chargeFee('u1', RESERVE)).outcome).toBe('cap_reached');
+    expect(ttCreate).not.toHaveBeenCalled();
+    expect(user.balanceUsdMicros).toBe(5_000_000);
+  });
+
+  it('payment_required refuses with nothing debited, even with funds', async () => {
+    wallet(5_000_000, 'payment_required');
+    ttSum.mockResolvedValue(0);
+    expect((await service.chargeFee('u1', RESERVE)).outcome).toBe('short_balance');
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it('a short balance refuses with nothing debited', async () => {
+    wallet(10_000);
+    ttSum.mockResolvedValue(0);
+    expect((await service.chargeFee('u1', RESERVE)).outcome).toBe('short_balance');
+    expect(ttCreate).not.toHaveBeenCalled();
+  });
+
+  it("releaseWidgetFee refunds the reservation once, under 'widget:' + the request id", async () => {
+    ttFindOne.mockResolvedValue({ id: 'tt-fee', userId: 'u1', amountUsdMicros: -20_000 });
+    const credit = jest.spyOn(service, 'creditBalance')
+      .mockResolvedValueOnce({ alreadyCredited: false } as never)
+      .mockResolvedValueOnce({ alreadyCredited: true } as never);
+
+    expect(await service.releaseWidgetFee('u1', 'w1', 'widget-answer:r1', 'error')).toBe(true);
+    expect(await service.releaseWidgetFee('u1', 'w1', 'widget-answer:r1', 'error')).toBe(false);
+
+    expect(ttFindOne).toHaveBeenCalledWith({ where: { transactionType: 'widget_fee', idempotencyKey: 'widget-answer:r1' } });
+    expect(credit).toHaveBeenCalledWith('u1', 20_000, 'refund', expect.stringContaining('error'), { idempotencyKey: 'widget:widget-answer:r1', widgetId: 'w1' });
+  });
+
+  it("releaseWidgetFee never refunds another owner's or a missing reservation", async () => {
+    const credit = jest.spyOn(service, 'creditBalance');
+    ttFindOne.mockResolvedValueOnce(null).mockResolvedValueOnce({ id: 'tt-x', userId: 'someone-else', amountUsdMicros: -20_000 });
+    expect(await service.releaseWidgetFee('u1', 'w1', 'widget-answer:r1', 'error')).toBe(false);
+    expect(await service.releaseWidgetFee('u1', 'w1', 'widget-answer:r1', 'error')).toBe(false);
+    expect(credit).not.toHaveBeenCalled();
   });
 });

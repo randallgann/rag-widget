@@ -128,7 +128,10 @@ jest.mock('../../../../src/config/db', () => ({
 const mockOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
-  ingestJobService: { onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args) },
+  ingestJobService: {
+    onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args),
+    videoFailureAttempt: () => Promise.resolve('current'), // #34 R22
+  },
 }));
 
 const mockCacheTerminal = jest.fn<(...args: unknown[]) => Promise<void>>().mockImplementation(() => Promise.resolve());
@@ -218,7 +221,7 @@ describe('cache-import retries (R8)', () => {
       expect(refunds()).toBe(1);
       expect(Video.update).toHaveBeenCalledWith(
         expect.objectContaining({ processingStatus: 'failed', processingError: 'Cache import failed: kernel unavailable' }),
-        { where: { id: DB_UUID, processingStatus: { [Op.ne]: 'completed' } } });
+        { where: { id: DB_UUID, processingStatus: { [Op.in]: ['pending', 'processing'] } } }); // #34 R22: only an in-flight row fails
     } finally {
       await stopCacheImportWorker();
     }

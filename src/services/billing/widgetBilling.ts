@@ -1,24 +1,29 @@
+import crypto from 'crypto';
 import { Op } from 'sequelize';
 import { logger } from '../../config/logger';
 import TokenTransaction from '../../db/models/TokenTransaction';
 import User from '../../db/models/User';
 import Widget from '../../db/models/Widget';
 import { loadPricingConfig, queryFee } from '../pricing/pricingService';
-import { tokenTrackingService, FeeChargeResult } from './tokenTrackingService';
+import { tokenTrackingService } from './tokenTrackingService';
 
 /**
- * Embedded widget charging (Issue #34 D6, P3-R7). Every answer the public widget delivers costs
- * its OWNER the flat answer fee ($0.02 by default) from their prepaid balance, at most the
- * widget's daily cap per UTC day (widgets.daily_cap_usd_micros, NULL = $1.00, owner Q4).
+ * Embedded widget charging (Issue #34 D6, P3-R7, R19). Every answer the public widget delivers
+ * costs its OWNER the flat answer fee ($0.02 by default), at most the widget's daily cap per UTC
+ * day (widgets.daily_cap_usd_micros, NULL = $1.00, owner Q4).
  *
- *   preflight  before the guardrail: the owner can pay one more answer AND it stays within
- *              today's cap. Otherwise the visitor gets ASSISTANT_UNAVAILABLE (no billing words).
- *   charge     after the answer is delivered, once per assistant message (chargeFee is
- *              idempotent on the key, never goes below zero, and debits nothing when short).
+ *   widgetPreflight  before the guardrail: RESERVE the fee. One ledger debit (chargeFee with the
+ *                    cap) in a transaction holding the owner's row lock, which checks the balance
+ *                    and that today's net spend + the fee stays within the cap; refused otherwise,
+ *                    and the visitor gets ASSISTANT_UNAVAILABLE (no billing words).
+ *   releaseWidgetAnswer  the answer was NOT delivered (guardrail rejection, error, SSE abort
+ *                    before 'done'): the fee comes back, once (the refund carries the same key).
+ *   chargeWidgetAnswer   the answer was delivered: the reservation stands (nothing moves).
  *
- * A guardrail rejection is free, and demo widgets (is_demo, or owned by the demo account) are
- * exempt from both. The preflight and the charge are not one transaction: concurrent answers can
- * overshoot the cap by a few fees, never the balance.
+ * The owner row lock is what makes the cap exact across pods. Within one process the reservations
+ * of a widget also run one after another, so a request that can already see the cap is reached is
+ * refused without taking the owner's lock or writing a debit. Demo widgets (is_demo, or owned by
+ * the demo account) are exempt from all of it.
  */
 
 export const DEFAULT_WIDGET_DAILY_CAP_USD_MICROS = 1_000_000;
@@ -38,8 +43,10 @@ export type WidgetPauseReason = 'balance_empty' | 'daily_cap';
 export interface WidgetPreflight {
   ok: boolean;
   reason?: WidgetPauseReason;
+  /** The reservation's key: pass it to releaseWidgetAnswer / chargeWidgetAnswer. */
+  key?: string;
   feeUsdMicros: number;
-  /** Spent by this widget today (UTC), and its cap. */
+  /** Spent by this widget today (UTC, net of refunds), before this answer, and its cap. */
   spentTodayUsdMicros: number;
   capUsdMicros: number;
   ownerBalanceUsdMicros: number;
@@ -63,24 +70,23 @@ export function startOfUtcDay(now: Date = new Date()): Date {
   return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
 }
 
-/** What this widget has been charged today (UTC), in positive micros. */
+/** What this widget has been charged today (UTC), net of refunds, in positive micros. */
 export async function widgetSpentToday(widgetId: string, now: Date = new Date()): Promise<number> {
   const sum = await TokenTransaction.sum('amountUsdMicros', {
     where: {
       widgetId,
-      transactionType: 'widget_fee',
+      transactionType: ['widget_fee', 'refund'],
       createdAt: { [Op.gte]: startOfUtcDay(now) },
     },
   });
-  return Math.abs(Number(sum) || 0);
+  return Math.max(0, -(Number(sum) || 0));
 }
 
 /**
- * Can this widget answer one more message? The owner's balance must cover the fee (and not carry
- * payment_required), and today's spend plus the fee must stay within the cap: exactly at the cap
- * still answers, the next is refused.
+ * Whether this widget can answer one more message, without reserving anything: the creator's
+ * "Paused" view (GET /api/widgets/:id/billing). The same rules as widgetPreflight.
  */
-export async function widgetPreflight(widget: Pick<Widget, 'id' | 'dailyCapUsdMicros'>, ownerUserId: string): Promise<WidgetPreflight> {
+export async function widgetSpendStatus(widget: Pick<Widget, 'id' | 'dailyCapUsdMicros'>, ownerUserId: string): Promise<WidgetPreflight> {
   const feeUsdMicros = widgetFeeUsdMicros();
   const capUsdMicros = widgetCapUsdMicros(widget);
   const [owner, spentTodayUsdMicros] = await Promise.all([
@@ -98,26 +104,55 @@ export async function widgetPreflight(widget: Pick<Widget, 'id' | 'dailyCapUsdMi
   return { ok: true, ...base };
 }
 
-/** Charge the owner for one delivered answer. Never throws: the visitor already has the answer. */
-export async function chargeWidgetAnswer(
-  widget: Pick<Widget, 'id'>,
-  ownerUserId: string,
-  answerKey: string
-): Promise<FeeChargeResult | null> {
-  try {
-    const result = await tokenTrackingService.chargeFee(ownerUserId, {
+// One reservation at a time per widget in this process (see the header).
+const reservationQueues = new Map<string, Promise<unknown>>();
+
+/**
+ * Reserve one answer's fee (R19). ok=false (nothing reserved) when the owner can't pay it or it
+ * would take the widget past today's cap: exactly at the cap answers, the next is refused.
+ */
+export function widgetPreflight(widget: Pick<Widget, 'id' | 'dailyCapUsdMicros'>, ownerUserId: string): Promise<WidgetPreflight> {
+  const run = async (): Promise<WidgetPreflight> => {
+    const status = await widgetSpendStatus(widget, ownerUserId);
+    if (!status.ok) return status;
+    const key = `widget-answer:${crypto.randomUUID()}`;
+    const charge = await tokenTrackingService.chargeFee(ownerUserId, {
       feeType: 'widget_fee',
-      usdMicros: widgetFeeUsdMicros(),
-      idempotencyKey: answerKey,
+      usdMicros: status.feeUsdMicros,
+      idempotencyKey: key,
       description: 'Widget chat answer',
       widgetId: widget.id,
+      capUsdMicros: status.capUsdMicros,
+      capSince: startOfUtcDay(),
+      refuseWhenPaymentRequired: true,
     });
-    if (result.outcome === 'short_balance' || result.outcome === 'user_not_found') {
-      logger.warn(`widget_fee not charged for widget ${widget.id} (owner ${ownerUserId}): ${result.outcome}`);
+    if (charge.outcome === 'charged' || charge.outcome === 'already_charged') {
+      return { ...status, key };
     }
-    return result;
+    return { ...status, ok: false, reason: charge.outcome === 'cap_reached' ? 'daily_cap' : 'balance_empty' };
+  };
+  const previous = reservationQueues.get(widget.id) ?? Promise.resolve();
+  const result = previous.then(run, run);
+  const settled = result.catch(() => undefined);
+  reservationQueues.set(widget.id, settled);
+  settled.then(() => {
+    if (reservationQueues.get(widget.id) === settled) reservationQueues.delete(widget.id);
+  });
+  return result;
+}
+
+/** The answer was delivered: its reserved fee stands. Nothing moves; kept as the settle point. */
+export async function chargeWidgetAnswer(widget: Pick<Widget, 'id'>, ownerUserId: string, key: string): Promise<null> {
+  logger.debug(`widget ${widget.id}: answer delivered, fee ${key} kept (owner ${ownerUserId})`);
+  return null;
+}
+
+/** The answer was not delivered: give its reserved fee back, once. Never throws. */
+export async function releaseWidgetAnswer(widget: Pick<Widget, 'id'>, ownerUserId: string, key: string, reason: string): Promise<boolean> {
+  try {
+    return await tokenTrackingService.releaseWidgetFee(ownerUserId, widget.id, key, reason);
   } catch (error: unknown) {
-    logger.error(`widget_fee charge failed for widget ${widget.id} (owner ${ownerUserId}): ${error instanceof Error ? error.message : error}`);
-    return null;
+    logger.error(`widget ${widget.id}: could not release fee ${key}: ${error instanceof Error ? error.message : error}`);
+    return false;
   }
 }

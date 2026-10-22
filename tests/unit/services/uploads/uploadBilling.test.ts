@@ -1,3 +1,4 @@
+import { Op } from 'sequelize';
 import { describe, it, expect, jest, beforeEach } from '@jest/globals';
 
 /**
@@ -37,7 +38,8 @@ jest.mock('../../../../src/config/redis', () => ({
 
 const mockUserFindByPk = jest.fn<AsyncFn>();
 jest.mock('../../../../src/db/models/User', () => ({ __esModule: true, default: { findByPk: (...a: unknown[]) => mockUserFindByPk(...a) } }));
-jest.mock('../../../../src/db/models/Upload', () => ({ __esModule: true, default: {} }));
+const mockUploadFindByPk = jest.fn<AsyncFn>();
+jest.mock('../../../../src/db/models/Upload', () => ({ __esModule: true, default: { findByPk: (...a: unknown[]) => mockUploadFindByPk(...a) } }));
 const mockTtFindOne = jest.fn<AsyncFn>();
 jest.mock('../../../../src/db/models/TokenTransaction', () => ({ __esModule: true, default: { findOne: (...a: unknown[]) => mockTtFindOne(...a) } }));
 
@@ -137,8 +139,11 @@ describe('chargeUploadAttempt', () => {
   });
 });
 
-describe('refundUploadAttempt', () => {
-  it("refunds the latest attempt's amount once, under the attempt's key", async () => {
+describe('refundUploadAttempt (#34 R22: exactly the current attempt)', () => {
+  const STARTED = new Date('2026-10-22T15:00:00Z');
+
+  it("without a key: the one debit at or after the row's processing_started_at, refunded once under its key", async () => {
+    mockUploadFindByPk.mockResolvedValue({ id: 'up-1', processingStartedAt: STARTED });
     mockTtFindOne.mockResolvedValue({ userId: USER, amountUsdMicros: -300_000, idempotencyKey: 'upload:up-1:qt_X' });
     mockCredit.mockResolvedValueOnce({ alreadyCredited: false }).mockResolvedValueOnce({ alreadyCredited: true });
 
@@ -146,10 +151,32 @@ describe('refundUploadAttempt', () => {
     expect(await refundUploadAttempt('up-1', 'transcription failed again')).toBe(false);
 
     expect(mockCredit).toHaveBeenCalledWith(USER, 300_000, 'refund', expect.stringContaining('upload processing failed'), { idempotencyKey: 'upload:up-1:qt_X' });
-    expect(mockTtFindOne).toHaveBeenCalledWith(expect.objectContaining({ order: [['createdAt', 'DESC']] }));
+    const where = (mockTtFindOne.mock.calls[0][0] as { where: Record<string, unknown> }).where;
+    expect(where).toMatchObject({ transactionType: 'ingest', createdAt: { [Op.gte]: STARTED } });
+  });
+
+  it('with the key: that debit only', async () => {
+    mockTtFindOne.mockResolvedValue({ userId: USER, amountUsdMicros: -300_000, idempotencyKey: 'upload:up-1:qt_A' });
+    mockCredit.mockResolvedValue({ alreadyCredited: false });
+    expect(await refundUploadAttempt('up-1', 'publish failed', 'upload:up-1:qt_A')).toBe(true);
+    expect(mockTtFindOne).toHaveBeenCalledWith({ where: { transactionType: 'ingest', idempotencyKey: 'upload:up-1:qt_A' }, order: [['createdAt', 'ASC']] });
+    expect(mockUploadFindByPk).not.toHaveBeenCalled();
+  });
+
+  it("another upload's key refunds nothing", async () => {
+    expect(await refundUploadAttempt('up-1', 'x', 'upload:up-2:qt_A')).toBe(false);
+    expect(mockCredit).not.toHaveBeenCalled();
+  });
+
+  it('no recorded attempt start: nothing is guessed, nothing refunded', async () => {
+    mockUploadFindByPk.mockResolvedValue({ id: 'up-1', processingStartedAt: null });
+    expect(await refundUploadAttempt('up-1', 'failed')).toBe(false);
+    expect(mockTtFindOne).not.toHaveBeenCalled();
+    expect(mockCredit).not.toHaveBeenCalled();
   });
 
   it('an unpaid upload (a document) refunds nothing', async () => {
+    mockUploadFindByPk.mockResolvedValue({ id: 'doc-1', processingStartedAt: STARTED });
     mockTtFindOne.mockResolvedValue(null);
     expect(await refundUploadAttempt('doc-1', 'failed')).toBe(false);
     expect(mockCredit).not.toHaveBeenCalled();

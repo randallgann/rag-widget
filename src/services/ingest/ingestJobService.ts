@@ -22,6 +22,7 @@ import {
   priceIngest,
   PricingConfig,
 } from '../pricing/pricingService';
+import { isFromEarlierAttempt, messageTime } from '../billing/attemptGuard';
 import { videoProcessorService } from '../processing/videoProcessor';
 import {
   InvalidUrlReason,
@@ -1046,7 +1047,8 @@ class IngestJobService {
    *      DashboardQuoteConflict with a fresh quote, and nothing is charged;
    *   2. the quote is spent once (the /v1 Lua), so a double click can't charge twice;
    *   3. ONE transaction: IngestJob (no API key) + debitUsd of exactly the quoted amount + the
-   *      rows linked to the job and reset to pending, guarded on their status. A short balance
+   *      rows linked to the job and claimed ('processing', stage 'queued'), guarded on their
+   *      pending/failed status, so a second quote can't charge them again. A short balance
    *      gives the quote back and throws DashboardInsufficientBalance;
    *   4. after commit, publishJobVideos (queue failures are failed and refunded).
    * A reprocessed failed video is a new job and a new charge, as on /v1.
@@ -1119,22 +1121,17 @@ class IngestJobService {
         rejected: [],
       }, { transaction });
 
-      await tokenTrackingService.debitUsd(
-        userId,
-        entry.priceUsdMicros,
-        `ingest:${job.id} (${entry.billedMinutes} min, ${entry.quality}, dashboard)`,
-        null,
-        job.id,
-        transaction
-      );
-
+      // The claim (#34 R20), before the debit and in its transaction: the rows stop being
+      // processable ('processing', stage 'queued'). Another quote for the same video matches no
+      // row here, rolls back without a debit and gets a fresh quote (409).
       const [linked] = await Video.update(
         {
           ingestJobId: job.id,
-          processingStatus: 'pending',
+          processingStatus: 'processing',
           processingProgress: 0,
           processingError: null,
-          processingStage: null,
+          processingStage: 'queued',
+          processingLastUpdated: new Date(),
           selectedForProcessing: true,
         },
         {
@@ -1145,6 +1142,15 @@ class IngestJobService {
       if (linked !== quotedIds.length) {
         throw new DashboardRowsMoved();
       }
+
+      await tokenTrackingService.debitUsd(
+        userId,
+        entry.priceUsdMicros,
+        `ingest:${job.id} (${entry.billedMinutes} min, ${entry.quality}, dashboard)`,
+        null,
+        job.id,
+        transaction
+      );
       await transaction.commit();
     } catch (error: unknown) {
       await transaction.rollback();
@@ -1231,6 +1237,21 @@ class IngestJobService {
   }
 
   /**
+   * Issue #34 R22: which attempt a FINAL failure report of a video belongs to. An ingest video's
+   * attempt starts when its job is created (the debit and the claim commit with it), so a report
+   * older than the job is from an earlier attempt ('stale': change nothing). A report without a
+   * timestamp may still fail the row but is never refunded ('unattributed'). A video outside an
+   * ingest job carries no charge: 'current'.
+   */
+  async videoFailureAttempt(videoId: string, timestamp: unknown): Promise<'current' | 'stale' | 'unattributed'> {
+    const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId'] });
+    if (!video?.ingestJobId) return 'current';
+    if (!messageTime(timestamp)) return 'unattributed';
+    const job = await IngestJob.findByPk(video.ingestJobId, { attributes: ['id', 'createdAt'] });
+    return job && isFromEarlierAttempt(timestamp, job.createdAt) ? 'stale' : 'current';
+  }
+
+  /**
    * Status-sink hook: a video reached completed (memory import only) or failed (either
    * sink). No-op for videos that are not part of an ingest job. Under the job row lock it
    * (1) refunds a failed video exactly once and (2) RECOUNTS completed/failed from the
@@ -1240,7 +1261,13 @@ class IngestJobService {
    * overwrites an imported row. So the count of 'completed' rows is the count of
    * imported videos, and a job cannot settle before every import has finished.
    */
-  async onVideoTerminal(videoId: string, status: 'completed' | 'failed', error?: string): Promise<void> {
+  async onVideoTerminal(
+    videoId: string,
+    status: 'completed' | 'failed',
+    error?: string,
+    // Issue #34 R22: false when the failure can't be tied to this attempt (no timestamp): recount only.
+    options: { refund?: boolean } = {}
+  ): Promise<void> {
     const video = await Video.findByPk(videoId, { attributes: ['id', 'ingestJobId', 'durationSeconds'] });
     if (!video || !video.ingestJobId) return;
 
@@ -1255,7 +1282,7 @@ class IngestJobService {
       }
       ownerUserId = job.userId;
 
-      if (status === 'failed') {
+      if (status === 'failed' && options.refund !== false) {
         const lineMicros = refundLineMicros(job, video.durationSeconds);
         if (lineMicros > 0) {
           const refund = await tokenTrackingService.refundIngest(job.userId, lineMicros, job.id, video.id, transaction);

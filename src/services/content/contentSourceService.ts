@@ -363,16 +363,18 @@ class ContentSourceService {
     const { chargeContentAttempt, contentTarget } = await import('./contentBilling');
     const target = contentTarget(content);
     const paid = target
-      ? (await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId), true)
-      : false;
+      ? await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId, 'failed')
+      : null;
 
-    // Reset processing status
-    await content.update({
-      processingStatus: 'pending',
-      processingProgress: 0,
-      processingError: null,
-      processingStage: null
-    });
+    // Reset processing status (a paid attempt's claim already did, inside its debit transaction)
+    if (!paid) {
+      await content.update({
+        processingStatus: 'pending',
+        processingProgress: 0,
+        processingError: null,
+        processingStage: null
+      });
+    }
 
     // Re-publish processing job based on source type
     const metadata = content.metadata as ContentMetadata;
@@ -436,13 +438,12 @@ class ContentSourceService {
    * (no or stale quote, short balance, unknown length) the row is removed and the error rethrown:
    * nothing was created and nothing charged.
    */
-  private async payForNewContent(content: ContentSource, quoteId: string | undefined): Promise<boolean> {
+  private async payForNewContent(content: ContentSource, quoteId: string | undefined): Promise<string | null> {
     const { chargeContentAttempt, contentTarget } = await import('./contentBilling');
     const target = contentTarget(content);
-    if (!target) return false;
+    if (!target) return null;
     try {
-      await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId);
-      return true;
+      return await chargeContentAttempt(content.userId, content.widgetId, content.id, target, quoteId, 'pending');
     } catch (error) {
       await content.destroy().catch(() => undefined);
       throw error;
@@ -450,14 +451,14 @@ class ContentSourceService {
   }
 
   /** Publish a paid attempt; if publishing fails, refund it once and mark the source failed. */
-  private async publishPaidAttempt(content: ContentSource, paid: boolean, publish: () => Promise<void>): Promise<void> {
+  private async publishPaidAttempt(content: ContentSource, paid: string | null, publish: () => Promise<void>): Promise<void> {
     try {
       await publish();
     } catch (error) {
       if (paid) {
         await content.update({ processingStatus: 'failed', processingError: 'Could not be queued for processing' }).catch(() => undefined);
         const { refundContentAttempt } = await import('./contentBilling');
-        await refundContentAttempt(content.id, 'could not be queued for processing');
+        await refundContentAttempt(content.id, 'could not be queued for processing', paid);
       }
       throw error;
     }

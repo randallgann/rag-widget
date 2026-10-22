@@ -1,5 +1,4 @@
 import crypto from 'crypto';
-import { Op } from 'sequelize';
 import sequelize from '../../config/db';
 import { config } from '../../config/environment';
 import { logger } from '../../config/logger';
@@ -64,6 +63,14 @@ export class ContentQuoteConflict extends Error {
   constructor(public readonly quote: ContentQuote, message: string) {
     super(message);
     this.name = 'ContentQuoteConflict';
+  }
+}
+
+/** The source is not in the state this attempt expects (already being processed): 409, nothing charged. */
+export class ContentAlreadyProcessing extends Error {
+  constructor() {
+    super('This content is already being processed.');
+    this.name = 'ContentAlreadyProcessing';
   }
 }
 
@@ -171,16 +178,20 @@ export async function quoteContent(userId: string, widgetId: string, target: Con
 }
 
 /**
- * Debit the quoted price for one attempt on this content source, before it is published. Returns
- * the attempt key. Throws ContentQuoteConflict (with a fresh quote) or ContentInsufficientBalance;
- * nothing is charged then.
+ * Debit the quoted price for one attempt on this content source, before it is published, and claim
+ * the source in the same transaction (R20/R21): the row is locked and must be in `expectedStatus`
+ * ('pending' for a new source, 'failed' for a retry); it becomes this attempt (pending,
+ * processing_started_at = now, metadata.currentAttemptKey = the key). Returns the attempt key.
+ * Throws ContentQuoteConflict (fresh quote), ContentInsufficientBalance or ContentAlreadyProcessing;
+ * nothing is charged or changed then.
  */
 export async function chargeContentAttempt(
   userId: string,
   widgetId: string,
   contentSourceId: string,
   target: ContentTarget,
-  quoteId: unknown
+  quoteId: unknown,
+  expectedStatus: 'pending' | 'failed' = 'pending'
 ): Promise<string> {
   const fresh = async (message: string) => new ContentQuoteConflict(await quoteContent(userId, widgetId, target), message);
   if (typeof quoteId !== 'string' || !/^qt_[A-Za-z0-9]{24}$/.test(quoteId)) {
@@ -199,6 +210,10 @@ export async function chargeContentAttempt(
   const key = `content:${contentSourceId}:${quoteId}`;
   const transaction = await sequelize.transaction();
   try {
+    const source = await ContentSource.findByPk(contentSourceId, { transaction, lock: transaction.LOCK.UPDATE });
+    if (!source || source.processingStatus !== expectedStatus) {
+      throw new ContentAlreadyProcessing();
+    }
     await tokenTrackingService.debitUsd(
       userId,
       entry.priceUsdMicros,
@@ -209,6 +224,14 @@ export async function chargeContentAttempt(
       'ingest',
       key
     );
+    await source.update({
+      processingStatus: 'pending',
+      processingProgress: 0,
+      processingError: null,
+      processingStage: null,
+      processingStartedAt: new Date(),
+      metadata: { ...source.metadata, currentAttemptKey: key },
+    }, { transaction });
     await transaction.commit();
   } catch (error: unknown) {
     await transaction.rollback();
@@ -231,12 +254,14 @@ export async function chargeContentAttempt(
  * Refund this content source's latest charged attempt, once. Called on every failed status (and
  * when publishing fails); a free or already-refunded source refunds nothing. Never throws.
  */
-export async function refundContentAttempt(contentSourceId: string, reason: string): Promise<boolean> {
+export async function refundContentAttempt(contentSourceId: string, reason: string, attemptKey: string | null | undefined): Promise<boolean> {
   try {
-    const debit = await TokenTransaction.findOne({
-      where: { transactionType: 'ingest', idempotencyKey: { [Op.like]: `content:${contentSourceId}:%` } },
-      order: [['createdAt', 'DESC']],
-    });
+    // R22: exactly the attempt named by its key (metadata.currentAttemptKey), never "the latest".
+    if (!attemptKey || !attemptKey.startsWith(`content:${contentSourceId}:`)) {
+      logger.warn(`content source ${contentSourceId}: no attempt key, nothing refunded`);
+      return false;
+    }
+    const debit = await TokenTransaction.findOne({ where: { transactionType: 'ingest', idempotencyKey: attemptKey } });
     if (!debit || !debit.idempotencyKey) return false;
     const usdMicros = Math.abs(debit.amountUsdMicros ?? 0);
     if (usdMicros <= 0) return false;

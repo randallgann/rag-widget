@@ -21,7 +21,7 @@ jest.mock('../../../../src/services/billing/widgetBilling', () => ({
   DEFAULT_WIDGET_DAILY_CAP_USD_MICROS: 1_000_000,
   isBillingExemptWidget: (w: { isDemo?: boolean }) => Boolean(w.isDemo),
   widgetFeeUsdMicros: () => 20_000,
-  widgetPreflight: (...a: unknown[]) => mockPreflight(...a),
+  widgetSpendStatus: (...a: unknown[]) => mockPreflight(...a),
 }));
 
 import { getWidgetBilling, updateWidgetBilling } from '../../../../src/api/controllers/widgetBillingController';

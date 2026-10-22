@@ -123,9 +123,14 @@ jest.mock('../../../../src/config/db', () => ({
 // Now import after mocks
 // Transcription API job accounting (T1): loaded lazily by updateVideoStatus.
 const mockOnVideoTerminal = jest.fn().mockImplementation(() => Promise.resolve());
+// Issue #34 R22: which attempt a final failure belongs to (ingestJobService decides; 'current' by default).
+const mockVideoFailureAttempt = jest.fn().mockImplementation(() => Promise.resolve('current'));
 jest.mock('../../../../src/services/ingest/ingestJobService', () => ({
   __esModule: true,
-  ingestJobService: { onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args) },
+  ingestJobService: {
+    onVideoTerminal: (...args: unknown[]) => mockOnVideoTerminal(...args),
+    videoFailureAttempt: (...args: unknown[]) => mockVideoFailureAttempt(...args),
+  },
 }));
 
 import { TranscriptMemoryService } from '../../../../src/services/transcription/transcriptMemoryService';
@@ -572,7 +577,7 @@ describe('TranscriptMemoryService - updateWidgetQdrantStatus', () => {
 
 describe('TranscriptMemoryService - ingest job accounting hook (T1)', () => {
   let service: TranscriptMemoryService;
-  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?];
+  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?, string?];
   const updateVideoStatus = (...args: StatusArgs) =>
     (service as unknown as { updateVideoStatus(...a: StatusArgs): Promise<void> }).updateVideoStatus(...args);
 
@@ -583,9 +588,29 @@ describe('TranscriptMemoryService - ingest job accounting hook (T1)', () => {
     (Video.findByPk as MockFn).mockImplementation(() => Promise.resolve({ id: 'vid-1', youtubeId: 'yt-1' }));
   });
 
-  it.each(['completed', 'failed'] as const)('reports %s to the ingest job service', async (status) => {
-    await updateVideoStatus('vid-1', status, 100, 'done', status === 'failed' ? 'boom' : undefined);
-    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', status, status === 'failed' ? 'boom' : undefined);
+  it('reports completed to the ingest job service', async () => {
+    await updateVideoStatus('vid-1', 'completed', 100, 'done');
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'completed', undefined);
+  });
+
+  it('reports failed to the ingest job service, refunding the current attempt (#34 R22)', async () => {
+    await updateVideoStatus('vid-1', 'failed', 100, 'done', 'boom', '2026-10-22T15:00:00Z');
+    expect(mockVideoFailureAttempt).toHaveBeenCalledWith('vid-1', '2026-10-22T15:00:00Z');
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: true });
+  });
+
+  it('#34 R22: a stale failure (an earlier attempt) writes nothing and reports nothing', async () => {
+    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve('stale'));
+    await updateVideoStatus('vid-1', 'failed', 100, 'done', 'old', '2026-10-22T15:00:00Z');
+    expect(Video.update).not.toHaveBeenCalled();
+    expect(mockOnVideoTerminal).not.toHaveBeenCalled();
+  });
+
+  it('#34 R22: an unattributed failure (no timestamp) fails the video without a refund and warns', async () => {
+    mockVideoFailureAttempt.mockImplementationOnce(() => Promise.resolve('unattributed'));
+    await updateVideoStatus('vid-1', 'failed', 100, 'done', 'boom');
+    expect(mockOnVideoTerminal).toHaveBeenCalledWith('vid-1', 'failed', 'boom', { refund: false });
+    expect(logger.warn).toHaveBeenCalledWith('refund_unattributed', expect.objectContaining({ kind: 'video', resourceId: 'vid-1' }));
   });
 
   it('does not report processing updates', async () => {
@@ -778,11 +803,12 @@ describe('TranscriptMemoryService - every emit carries its owner (issue #6)', ()
 
 describe('TranscriptMemoryService - updateVideoStatus never writes over a final outcome (issue #8 D3)', () => {
   let service: TranscriptMemoryService;
-  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?];
+  type StatusArgs = [string, 'processing' | 'completed' | 'failed', number, string?, string?, string?];
   const updateVideoStatus = (...args: StatusArgs) =>
     (service as unknown as { updateVideoStatus(...a: StatusArgs): Promise<void> }).updateVideoStatus(...args);
   const notFinal = { [Op.notIn]: ['completed', 'failed'] };
   const notCompleted = { [Op.ne]: 'completed' };
+  const inFlight = { [Op.in]: ['pending', 'processing'] }; // #34 R22: only an in-flight row becomes failed
   let emitted: unknown[];
 
   beforeEach(() => {
@@ -797,7 +823,7 @@ describe('TranscriptMemoryService - updateVideoStatus never writes over a final 
   const guards: Array<['processing' | 'completed' | 'failed', object]> = [
     ['processing', notFinal],
     ['completed', notCompleted],
-    ['failed', notCompleted],
+    ['failed', inFlight],
   ];
   it.each(guards)('a %s write is guarded', async (status, guard) => {
     await updateVideoStatus('vid-1', status, 90, 'memory_import');

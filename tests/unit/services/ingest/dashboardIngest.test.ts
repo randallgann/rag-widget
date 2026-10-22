@@ -239,7 +239,7 @@ describe('acceptExisting', () => {
       { transaction: tx }
     );
     expect(mockDebitUsd).toHaveBeenCalledWith(OWNER, 120_000, expect.stringContaining('dashboard'), null, 'job-1', tx);
-    expect(rows.find(r => r.id === 'v2')).toMatchObject({ processingStatus: 'pending', ingestJobId: 'job-1' });
+    expect(rows.find(r => r.id === 'v2')).toMatchObject({ processingStatus: 'processing', processingStage: 'queued', ingestJobId: 'job-1' });
     expect(mockQueue.mock.calls.map(c => c[0])).toEqual([['v1'], ['v2']]);
     expect(tx.commit).toHaveBeenCalled();
     expect(job.id).toBe('job-1');
@@ -270,6 +270,22 @@ describe('acceptExisting', () => {
     rows[0].processingStatus = 'processing';
     await expect(ingestJobService.acceptExisting(OWNER, channel, ['v1'], quote.quote_id!)).rejects.toBeInstanceOf(DashboardQuoteConflict);
     expect(mockDebitUsd).not.toHaveBeenCalled();
+  });
+
+  it('R20: another quote claims the row between our read and our claim: 409, rolled back with no debit, quote given back', async () => {
+    const quote = await ingestJobService.dashboardQuote(OWNER, channel, ['v1']);
+    const reads = VideoMock.findAll.getMockImplementation()!;
+    VideoMock.findAll.mockImplementation(async (q: unknown) => {
+      const snapshot = await reads(q);
+      rows[0].processingStatus = 'processing'; // the other acceptance commits after our read
+      return snapshot;
+    });
+
+    await expect(ingestJobService.acceptExisting(OWNER, channel, ['v1'], quote.quote_id!)).rejects.toBeInstanceOf(DashboardQuoteConflict);
+    expect(mockDebitUsd).not.toHaveBeenCalled();
+    expect(tx.rollback).toHaveBeenCalled();
+    expect(store.has(`dash:quote:${OWNER}:${quote.quote_id}`)).toBe(true);
+    expect(mockQueue).not.toHaveBeenCalled();
   });
 
   it('a double click: the second use of the same quote is a 409 and charges nothing', async () => {

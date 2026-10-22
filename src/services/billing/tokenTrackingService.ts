@@ -1,4 +1,4 @@
-import { Transaction } from 'sequelize';
+import { Op, Transaction } from 'sequelize';
 import sequelize from '../../config/db';
 import User from '../../db/models/User';
 import TokenTransaction from '../../db/models/TokenTransaction';
@@ -98,10 +98,19 @@ export interface FeeChargeParams {
   /** Recorded unpriced, for a later cost analysis (§1.4). */
   modelId?: string | null;
   actualTokensUsed?: number | null;
+  /**
+   * A widget fee's daily cap (Issue #34 R19): with the owner row locked, the widget's net spend
+   * since `capSince` (its widget_fee debits less their refunds) plus this fee must stay within
+   * it, or nothing is debited ('cap_reached'). Requires widgetId.
+   */
+  capUsdMicros?: number;
+  capSince?: Date;
+  /** Refuse (debit nothing) on payment_required too, as a reservation must (R19). */
+  refuseWhenPaymentRequired?: boolean;
 }
 
 export interface FeeChargeResult {
-  outcome: 'charged' | 'already_charged' | 'short_balance' | 'user_not_found';
+  outcome: 'charged' | 'already_charged' | 'short_balance' | 'cap_reached' | 'user_not_found';
   usdMicros: number;
   balanceUsdMicros: number;
   tokenTransactionId: string | null;
@@ -309,6 +318,8 @@ export class TokenTrackingService {
       stripeChargeId?: string | null;
       stripeCheckoutSessionId?: string | null;
       idempotencyKey?: string | null;
+      /** A widget fee's refund carries its widget, so the widget's daily net stays right. */
+      widgetId?: string | null;
       transaction?: Transaction;
     } = {}
   ): Promise<CreditResult> {
@@ -349,7 +360,8 @@ export class TokenTrackingService {
         description,
         stripeChargeId: options.stripeChargeId ?? null,
         stripeCheckoutSessionId: options.stripeCheckoutSessionId ?? null,
-        idempotencyKey: options.idempotencyKey ?? null
+        idempotencyKey: options.idempotencyKey ?? null,
+        widgetId: options.widgetId ?? null
       }, { transaction });
 
       if (own) {
@@ -436,6 +448,29 @@ export class TokenTrackingService {
         }
       }
 
+      if (params.refuseWhenPaymentRequired && user.subscriptionStatus === 'payment_required') {
+        await transaction.commit();
+        return { outcome: 'short_balance', usdMicros: 0, balanceUsdMicros: user.balanceUsdMicros, tokenTransactionId: null };
+      }
+
+      // R19: the cap is checked here, under the owner row lock, so concurrent answers serialise on
+      // it and a widget can never be charged past its cap.
+      if (params.capUsdMicros !== undefined && params.widgetId) {
+        const net = await TokenTransaction.sum('amountUsdMicros', {
+          where: {
+            widgetId: params.widgetId,
+            transactionType: ['widget_fee', 'refund'],
+            createdAt: { [Op.gte]: params.capSince ?? new Date(0) }
+          },
+          transaction
+        });
+        const spent = Math.max(0, -(Number(net) || 0));
+        if (spent + params.usdMicros > params.capUsdMicros) {
+          await transaction.commit();
+          return { outcome: 'cap_reached', usdMicros: 0, balanceUsdMicros: user.balanceUsdMicros, tokenTransactionId: null };
+        }
+      }
+
       if (user.balanceUsdMicros < params.usdMicros) {
         await transaction.commit();
         logger.warn(
@@ -471,6 +506,24 @@ export class TokenTrackingService {
       }
       throw error;
     }
+  }
+
+  /**
+   * Give back a reserved widget fee whose answer was not delivered (guardrail rejection, error,
+   * SSE abort before 'done'). Once per reservation: the refund carries the same key (and the
+   * widget), and the ledger's unique (transaction_type, idempotency_key) index stops a second.
+   */
+  async releaseWidgetFee(ownerUserId: string, widgetId: string, key: string, reason: string): Promise<boolean> {
+    const reservation = await TokenTransaction.findOne({ where: { transactionType: 'widget_fee', idempotencyKey: key } });
+    if (!reservation || reservation.userId !== ownerUserId) return false;
+    const usdMicros = Math.abs(reservation.amountUsdMicros ?? 0);
+    if (usdMicros <= 0) return false;
+    // R19: the release's own key, 'widget:' + the request id, once-only by the 020 unique index.
+    const result = await this.creditBalance(ownerUserId, usdMicros, 'refund', `Widget answer not delivered (${reason})`, {
+      idempotencyKey: `widget:${key}`,
+      widgetId,
+    });
+    return !result.alreadyCredited;
   }
 
   /** The wallet as the customer sees it. */

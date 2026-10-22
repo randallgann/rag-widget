@@ -100,27 +100,29 @@ jest.mock('@/db/models/ChatSession', () => ({
   default: { update: mockChatSessionUpdate }
 }));
 
-// The fee gate and the charge are spied on; their rules are tested in widgetBilling.test.ts.
+// The reservation (R19), its keep and its release are spied on; their rules are tested in widgetBilling.test.ts.
 const mockPreflight = jest.fn<AsyncFn>();
 const mockCharge = jest.fn<AsyncFn>();
+const mockRelease = jest.fn<AsyncFn>();
 const order: string[] = [];
 jest.mock('@/services/billing/widgetBilling', () => ({
   __esModule: true,
   ASSISTANT_UNAVAILABLE: { status: 'error', code: 'assistant_unavailable', message: 'This assistant is unavailable right now.' },
   isBillingExemptWidget: (w: { isDemo?: boolean }) => Boolean(w.isDemo),
   widgetPreflight: (...a: unknown[]) => mockPreflight(...a),
-  chargeWidgetAnswer: (...a: unknown[]) => { order.push('charge'); return mockCharge(...a); },
+  chargeWidgetAnswer: (...a: unknown[]) => { order.push('keep'); return mockCharge(...a); },
+  releaseWidgetAnswer: (...a: unknown[]) => { order.push('release'); return mockRelease(...a); },
 }));
 
 import { sendWidgetMessage, queryWidget } from '@/api/controllers/publicWidgetController';
 import { intentClassifier } from '@/services/guardrails/intentClassifier';
 
 /**
- * Issue #34 D6 / P3-R7 in the public widget: the owner pays $0.02 per delivered answer. The
- * pre-flight runs before the guardrail and any model work; when it fails the visitor gets one
- * 402 line (no billing words) and nothing runs. A guardrail rejection is free, demo widgets are
- * exempt, the SSE fee comes after 'done', the JSON fee before the response, keyed on the
- * assistant message id.
+ * Issue #34 D6 / P3-R7 / R19 in the public widget: the owner pays $0.02 per delivered answer. The
+ * fee is RESERVED before the guardrail and any model work; when that is refused the visitor gets
+ * one 402 line (no billing words) and nothing runs. A delivered answer (the JSON response, or the
+ * SSE 'done') keeps the reservation; a guardrail rejection, an error or an SSE abort before 'done'
+ * releases it, once. Demo widgets take no reservation.
  */
 
 const OWNER = 'owner-1';
@@ -128,8 +130,13 @@ const widget = (overrides: Record<string, unknown> = {}) => ({
   id: 'w1', isDemo: false, userId: OWNER, guardrailMode: 'disabled', guardrailConfig: null, ...overrides,
 });
 
+const KEY = 'widget-answer:req-1';
+let closeHandlers: Array<() => void> = [];
+const visitorLeaves = () => closeHandlers.forEach(h => h());
+
 function makeReq(overrides: Record<string, unknown> = {}, sse = false) {
   return {
+    on: (event: string, handler: () => void) => { if (event === 'close') closeHandlers.push(handler); },
     params: { widgetId: 'w1', sessionId: 's1' },
     body: { message: 'hello', question: 'hello', sessionId: 's1' },
     headers: sse ? { accept: 'text/event-stream', origin: 'https://site.example' } : { origin: 'https://site.example' },
@@ -153,12 +160,14 @@ function makeRes() {
 beforeEach(() => {
   jest.clearAllMocks();
   order.length = 0;
+  closeHandlers = [];
+  mockRelease.mockResolvedValue(true);
   mockValidateSession.mockResolvedValue(true);
   mockExecuteQuery.mockResolvedValue({ answer: 'an answer', sources: [], usage: { promptTokens: 1, completionTokens: 2 } });
   mockChatMessageCreate.mockImplementation((...a: unknown[]) => Promise.resolve({ id: (a[0] as { authorRole: string }).authorRole === 'assistant' ? 'msg-assistant-1' : 'msg-user-1' }) as never);
   mockChatSessionUpdate.mockResolvedValue([1] as never);
   mockRecordUsage.mockResolvedValue(undefined as never);
-  mockPreflight.mockResolvedValue({ ok: true });
+  mockPreflight.mockResolvedValue({ ok: true, key: KEY });
   mockCharge.mockResolvedValue({ outcome: 'charged' });
 });
 
@@ -177,6 +186,7 @@ describe('sendWidgetMessage', () => {
     expect(intentClassifier.classify).not.toHaveBeenCalled();
     expect(mockExecuteQuery).not.toHaveBeenCalled();
     expect(mockCharge).not.toHaveBeenCalled();
+    expect(mockRelease).not.toHaveBeenCalled();
   });
 
   it('a daily-cap pause is the same line', async () => {
@@ -187,59 +197,100 @@ describe('sendWidgetMessage', () => {
     expect((res.json.mock.calls[0] as unknown[])[0]).toMatchObject({ code: 'assistant_unavailable' });
   });
 
-  it('JSON: the owner pays once, before the answer is sent, keyed on the assistant message', async () => {
+  it('JSON: the reservation made before the answer is kept once the answer is sent; nothing released', async () => {
     const res = makeRes();
     await sendWidgetMessage(makeReq(), res as never, jest.fn() as never);
 
     expect(mockPreflight).toHaveBeenCalledWith(expect.objectContaining({ id: 'w1' }), OWNER);
     expect(mockCharge).toHaveBeenCalledTimes(1);
-    expect(mockCharge).toHaveBeenCalledWith(expect.objectContaining({ id: 'w1' }), OWNER, 'widget-message:msg-assistant-1');
-    expect(order).toEqual(['charge', 'json']);
+    expect(mockCharge).toHaveBeenCalledWith(expect.objectContaining({ id: 'w1' }), OWNER, KEY);
+    expect(mockRelease).not.toHaveBeenCalled();
+    expect(order).toEqual(['keep', 'json']);
   });
 
-  it("SSE: the fee comes after 'done' is sent", async () => {
+  it("SSE: after 'done' the reservation is kept, and a later close releases nothing", async () => {
     mockExecuteQuery.mockImplementation((...a: unknown[]) => {
       (a[0] as { onChunk: (c: string) => void }).onChunk('an ');
       return Promise.resolve({ answer: 'an answer', sources: [], usage: {} });
     });
     const res = makeRes();
     await sendWidgetMessage(makeReq({}, true), res as never, jest.fn() as never);
+    visitorLeaves();
 
-    expect(order).toEqual(['chunk', 'done', 'end', 'charge']);
-    expect(mockCharge).toHaveBeenCalledWith(expect.anything(), OWNER, 'widget-message:msg-assistant-1');
+    expect(order).toEqual(['chunk', 'done', 'end', 'keep']);
+    expect(mockCharge).toHaveBeenCalledWith(expect.anything(), OWNER, KEY);
+    expect(mockRelease).not.toHaveBeenCalled();
   });
 
-  it('a guardrail rejection is free', async () => {
+  it("SSE: a visitor who leaves before 'done' gets the fee released, once", async () => {
+    mockExecuteQuery.mockImplementation((...a: unknown[]) => {
+      (a[0] as { onChunk: (c: string) => void }).onChunk('an ');
+      visitorLeaves();
+      visitorLeaves();
+      return Promise.reject(new Error('aborted'));
+    });
+    const res = makeRes();
+    await sendWidgetMessage(makeReq({}, true), res as never, jest.fn() as never);
+
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, expect.stringContaining('disconnected'));
+    expect(mockCharge).not.toHaveBeenCalled();
+  });
+
+  it('an error before the answer is delivered releases the fee once', async () => {
+    mockExecuteQuery.mockRejectedValue(new Error('model down'));
+    const res = makeRes();
+    await sendWidgetMessage(makeReq(), res as never, jest.fn() as never);
+
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, 'error');
+    expect(mockCharge).not.toHaveBeenCalled();
+  });
+
+  it('a guardrail rejection is free: its reservation is released', async () => {
     (intentClassifier.classify as jest.Mock<AsyncFn>).mockResolvedValue({ isOnTopic: false, rejectionReason: 'off_topic', confidence: 0.9, topDocuments: [], processingTimeMs: 1 });
     (intentClassifier.getDefaultRejectionMessage as jest.Mock<() => string>).mockReturnValue('I can only help with this channel.');
     const res = makeRes();
     await sendWidgetMessage(makeReq({ widget: widget({ guardrailMode: 'balanced' }) }), res as never, jest.fn() as never);
 
     expect(mockPreflight).toHaveBeenCalled();
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, 'guardrail rejection');
     expect(mockCharge).not.toHaveBeenCalled();
   });
 
-  it('a demo widget is exempt: no pre-flight, no fee', async () => {
+  it('a demo widget is exempt: no reservation, no fee', async () => {
     mockChatMessageCount.mockResolvedValue(0);
     const res = makeRes();
     await sendWidgetMessage(makeReq({ widget: widget({ isDemo: true }), apiKey: undefined }), res as never, jest.fn() as never);
 
     expect(mockPreflight).not.toHaveBeenCalled();
     expect(mockCharge).not.toHaveBeenCalled();
+    expect(mockRelease).not.toHaveBeenCalled();
   });
 });
 
 describe('queryWidget', () => {
-  it('pays once per answer (a fresh key), and refuses with the same line when the owner cannot pay', async () => {
+  it('keeps the reservation for a delivered answer, and refuses with the same line when the owner cannot pay', async () => {
     const res = makeRes();
     await queryWidget(makeReq(), res as never, jest.fn() as never);
-    expect(mockCharge).toHaveBeenCalledWith(expect.anything(), OWNER, expect.stringMatching(/^widget-query:[0-9a-f-]{36}$/));
-    expect(order).toEqual(['charge', 'json']);
+    expect(mockCharge).toHaveBeenCalledWith(expect.anything(), OWNER, KEY);
+    expect(order).toEqual(['keep', 'json']);
 
     mockPreflight.mockResolvedValue({ ok: false, reason: 'balance_empty' });
     const refused = makeRes();
     await queryWidget(makeReq(), refused as never, jest.fn() as never);
     expect(refused.status).toHaveBeenCalledWith(402);
     expect(mockExecuteQuery).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('queryWidget releases what it did not deliver', () => {
+  it('an error releases the reservation once', async () => {
+    mockExecuteQuery.mockRejectedValue(new Error('model down'));
+    await queryWidget(makeReq(), makeRes() as never, jest.fn() as never);
+    expect(mockRelease).toHaveBeenCalledTimes(1);
+    expect(mockRelease).toHaveBeenCalledWith(expect.anything(), OWNER, KEY, 'error');
+    expect(mockCharge).not.toHaveBeenCalled();
   });
 });

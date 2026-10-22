@@ -7,7 +7,7 @@ import {
   DEFAULT_WIDGET_DAILY_CAP_USD_MICROS,
   isBillingExemptWidget,
   widgetFeeUsdMicros,
-  widgetPreflight,
+  widgetSpendStatus,
 } from '../../services/billing/widgetBilling';
 import { microsToUsdString, usdToMicros } from '../../services/pricing/pricingService';
 
@@ -33,7 +33,7 @@ async function ownedWidget(req: Request): Promise<{ widget: Widget; ownerUserId:
 
 async function billingView(widget: Widget, ownerUserId: string) {
   const exempt = isBillingExemptWidget(widget, ownerUserId);
-  const preflight = await widgetPreflight(widget, ownerUserId);
+  const preflight = await widgetSpendStatus(widget, ownerUserId);
   return {
     exempt,
     feeUsd: microsToUsdString(widgetFeeUsdMicros()),

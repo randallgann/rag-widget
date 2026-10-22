@@ -10,6 +10,8 @@ import { extractTextFile } from './extractors/textExtractor';
 import { chunkText, getChunkStats } from './chunker';
 import { logger } from '../../config/logger';
 import { config } from '../../config/environment';
+import { Op } from 'sequelize';
+import { IN_FLIGHT_STATUSES } from '../billing/attemptGuard';
 
 const storage = new Storage({
   projectId: config.gcp.projectId,
@@ -389,7 +391,7 @@ export async function processDocument(request: DocumentProcessingRequest): Promi
           processingStage: 'failed',
           processingLastUpdated: new Date()
         },
-        { where: { id: uploadId } }
+        { where: { id: uploadId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
       );
     } catch (updateError: any) {
       logger.error(`Failed to update upload status: ${updateError.message}`);
@@ -579,7 +581,7 @@ export async function processWidgetDocument(request: WidgetDocumentProcessingReq
           processingStage: 'failed',
           processingLastUpdated: new Date()
         },
-        { where: { id: contentSourceId } }
+        { where: { id: contentSourceId, processingStatus: { [Op.in]: [...IN_FLIGHT_STATUSES] } } }
       );
     } catch (updateError: any) {
       logger.error(`Failed to update content source status: ${updateError.message}`);

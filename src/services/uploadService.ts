@@ -5,6 +5,7 @@ import Folder from '../db/models/Folder';
 import { logger } from '../config/logger';
 import { AppError } from '../api/middlewares/errorHandler';
 import { Op } from 'sequelize';
+import sequelize from '../config/db';
 import path from 'path';
 import crypto from 'crypto';
 import { probeMediaDuration } from './uploads/mediaDurationProbe';
@@ -315,31 +316,44 @@ class UploadService {
   async startProcessing(options: ProcessUploadOptions): Promise<Upload> {
     const { uploadId, quoteId, modelType = 'fast', speakerDiarization = false, customVocabulary = [] } = options;
     
-    // Get upload
-    const upload = await Upload.findByPk(uploadId);
-    if (!upload) {
-      throw new AppError('Upload not found', 404);
-    }
-    
-    // Check if already processing
-    if (upload.processingStatus === 'processing') {
-      throw new AppError('Upload is already being processed', 400);
+    // Issue #34 R20b: one transaction locks the upload, refuses it if it is already processing (or
+    // another start holds it),
+    // debits a media upload's quote (documents are free) and claims it (processing,
+    // processingStartedAt = this attempt's start). Two requests can't both pass, and a failure
+    // anywhere in here rolls the debit back with the claim: nothing charged, still eligible.
+    let upload: Upload;
+    let chargedAttempt: string | null = null;
+    const transaction = await sequelize.transaction();
+    try {
+      // SKIP LOCKED: a row another start holds mid-transaction is already being processed (409 at
+      // once, never a wait); a row that isn't there at all is a 404.
+      const locked = await Upload.findByPk(uploadId, { transaction, lock: transaction.LOCK.UPDATE, skipLocked: true });
+      if (!locked) {
+        const exists = await Upload.findByPk(uploadId, { attributes: ['id'], transaction });
+        throw exists ? new AppError('Upload is already being processed', 409) : new AppError('Upload not found', 404);
+      }
+      upload = locked;
+      if (upload.processingStatus === 'processing') {
+        throw new AppError('Upload is already being processed', 409);
+      }
+      // Stamped under the lock, before the debit: this attempt's debit is the only one at or after it.
+      const startedAt = new Date();
+      if (!isDocumentUpload(upload)) {
+        chargedAttempt = await chargeUploadAttempt(upload.userId, upload, modelType, quoteId, transaction);
+      }
+      await upload.update({
+        processingStatus: 'processing',
+        processingStartedAt: startedAt,
+        processingProgress: 0,
+        processingStage: 'Initializing',
+        processingError: null,
+      }, { transaction });
+      await transaction.commit();
+    } catch (error) {
+      await transaction.rollback();
+      throw error;
     }
 
-    // Issue #34 P3-R6: a media upload is paid for before it is published (documents are free).
-    // Throws (nothing charged) on an unreadable length, a stale quote or a short balance.
-    const chargedAttempt = isDocumentUpload(upload)
-      ? null
-      : await chargeUploadAttempt(upload.userId, upload, modelType, quoteId);
-
-    // Update status to processing
-    await upload.update({
-      processingStatus: 'processing',
-      processingStartedAt: new Date(),
-      processingProgress: 0,
-      processingStage: 'Initializing',
-    });
-    
     // Publish to Pub/Sub for processing
     const message = {
       uploadId: upload.id,
@@ -371,7 +385,7 @@ class UploadService {
         processingError: 'Failed to start processing',
       });
       if (chargedAttempt) {
-        await refundUploadAttempt(upload.id, 'could not be published for processing');
+        await refundUploadAttempt(upload.id, 'could not be published for processing', chargedAttempt);
       }
       
       throw new AppError('Failed to start processing', 500);
