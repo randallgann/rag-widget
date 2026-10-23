@@ -127,7 +127,7 @@ function mcpAuthText(status: number, detail: string | undefined, authState: Auth
   switch (authState) {
     case 'none':
       return 'Authentication required: send the header "Authorization: Bearer <your LLMExpert API key>" with the MCP request '
-        + '(a ct_ collection token works for that collection\'s reads). Without a key, only transcribe and query_collection '
+        + '(a ct_ collection token works for that collection\'s reads). Without a key, only transcribe, query_collection and search_talks '
         + 'can be paid per call with x402.';
     case 'malformed':
       return 'The Authorization header was empty or not a Bearer token. Send "Authorization: Bearer <your LLMExpert API key>".';

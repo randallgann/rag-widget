@@ -107,6 +107,16 @@ const mockQuery = jest.fn<(...a: unknown[]) => Promise<unknown>>();
 jest.mock('../../../../src/services/v1/v1QueryService', () => ({ __esModule: true, v1QueryService: { query: (...a: unknown[]) => mockQuery(...a) } }));
 // TC1: the keyless free branch has no allowance in this suite, so an unsigned query always gets its 402.
 jest.mock('../../../../src/services/v1/publicAllowance', () => ({ __esModule: true, consumeFree: async () => null }));
+// TC3: the talks adapter's SQL is faked; its filter validation is the real one.
+const mockTalksResolve = jest.fn<(...a: unknown[]) => Promise<unknown>>();
+jest.mock('../../../../src/services/search/adapters/talks', () => {
+  const actual = jest.requireActual('../../../../src/services/search/adapters/talks') as typeof import('../../../../src/services/search/adapters/talks');
+  return {
+    __esModule: true,
+    ...actual,
+    talksAdapter: { ...actual.talksAdapter, resolve: (...a: unknown[]) => mockTalksResolve(...a), facets: async () => new Map([['v-1', { conference: 'PyCon US' }]]) },
+  };
+});
 const mockTouch = jest.fn<(...a: unknown[]) => Promise<boolean>>();
 jest.mock('../../../../src/services/x402/collectionAccess', () => ({ __esModule: true, touchAccess: (...a: unknown[]) => mockTouch(...a) }));
 const TX = { id: 'tx' };
@@ -213,10 +223,13 @@ beforeEach(() => {
 afterEach(() => { process.env = { ...ORIGINAL_ENV }; });
 
 const TRANSCRIBE = { url: 'https://youtu.be/aaaaaaaaaaa' };
+const TALKS_ID = '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f';
 
 // T3 live rework 1: the signed payment (which echoes Bazaar) must fit nginx's default
 // large_client_header_buffers (8k per header line) at ingress-nginx and APISIX.
-it.each([['/transcribe', TRANSCRIBE], ['/collections/col-1/query', { query: 'q' }]])('%s: PAYMENT-SIGNATURE (echoing the extensions) stays under 8 KiB', async (path, body) => {
+it.each([['/transcribe', TRANSCRIBE], ['/collections/col-1/query', { query: 'q' }], ['/search/talks', { question: 'q', filters: { year: 2026 } }]])('%s: PAYMENT-SIGNATURE (echoing the extensions) stays under 8 KiB', async (path, body) => {
+  process.env.TALKS_COLLECTION_ID = TALKS_ID;
+  mockTalksResolve.mockImplementation(async () => ({ videoIds: ['v-1'], youtubeIds: ['aaaaaaaaaa1'] }));
   const s = await signFor(path, body);
   expect(JSON.stringify(JSON.parse(Buffer.from(s.header, 'base64').toString('utf8')).extensions ?? null)).toContain('bazaar');
   expect(s.header.length).toBeLessThan(8 * 1024);
@@ -724,6 +737,81 @@ describe('settled query on a PUBLIC collection (TC1)', () => {
     mockVideoCount.mockImplementation(async () => 0);
     expect((await run('POST', '/collections/col-1/query', x402Headers({ 'payment-signature': s.header }), QUERY)).status).toBe(409);
     expect(mockSettle).not.toHaveBeenCalled();
+  });
+});
+
+describe('settled search of a house collection (TC3)', () => {
+  const SEARCH = { question: 'What about evals?', filters: { conference: 'pycon-us' } };
+  const HOUSE = { id: TALKS_ID, userId: 'house', kind: 'collection', visibility: 'public' };
+  beforeEach(() => {
+    process.env.TALKS_COLLECTION_ID = TALKS_ID;
+    mockChannelFindOne.mockImplementation(async () => ({ ...HOUSE }));
+    mockTalksResolve.mockImplementation(async () => ({ videoIds: ['v-1'], youtubeIds: ['aaaaaaaaaa1'] }));
+    mockQuery.mockImplementation(async () => ({
+      answer: 'yes', citations: [{ type: 'video', source_id: 'v-1', locator: {} }], session_id: 's1',
+      usage: { input_tokens: 1, output_tokens: 1, cost_usd: 0.02, fee_usd: '0.02' },
+    }));
+  });
+
+  it('a non-owner pays the public fee; the answer is the restricted search with facets and matched, plus the payment', async () => {
+    const unpaid = await run('POST', '/search/talks', x402Headers(), SEARCH);
+    expect((unpaid.body as { accepts: Row[] }).accepts[0].amount).toBe('20000');
+    const s = await signFor('/search/talks', SEARCH); payer = s.payer; valid(); settled();
+    const out = await run('POST', '/search/talks', x402Headers({ 'payment-signature': s.header }), SEARCH);
+
+    expect(out.status).toBe(200);
+    expect(mockSettle).toHaveBeenCalledTimes(1);
+    expect(mockCreditUsd).toHaveBeenCalledWith('payer-1', 20_000, 'x402:pay-1', 'pay-1', TX);
+    expect(mockQuery).toHaveBeenCalledWith(expect.objectContaining({
+      principal: expect.objectContaining({ authMode: 'x402', ownerUserId: 'payer-1' }), route: 'collection',
+      channel: expect.objectContaining({ id: TALKS_ID }), question: 'What about evals?',
+      restrictContentIds: ['v-1', 'aaaaaaaaaa1'],
+      caller: { kind: 'payer', ip: undefined, payerAddress: payer, x402PaymentId: 'pay-1' },
+    }));
+    expect(out.body).toMatchObject({ answer: 'yes', matched: 1, citations: [{ source_id: 'v-1', facets: { conference: 'PyCon US' } }], payment: { amount_atomic: '20000' } });
+    expect(out.headers['PAYMENT-RESPONSE']).toBeDefined();
+    expect(mockTouch).toHaveBeenCalledWith(TALKS_ID);
+  });
+
+  it('a filter that matches nothing: 200 answer:null before the nonce is claimed; never settled, nothing credited', async () => {
+    const s = await signFor('/search/talks', SEARCH); payer = s.payer; valid(); settled();
+    mockTalksResolve.mockImplementation(async () => ({ videoIds: [], youtubeIds: [] }));
+    const out = await run('POST', '/search/talks', x402Headers({ 'payment-signature': s.header }), SEARCH);
+    expect(out.status).toBe(200);
+    expect(out.body).toMatchObject({ answer: null, matched: 0, usage: { fee_usd: '0.00' } });
+    expect(out.headers['PAYMENT-RESPONSE']).toBeUndefined();
+    expect(mockSettle).not.toHaveBeenCalled();
+    expect(payments).toHaveLength(0);
+    expect(mockCreditUsd).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalled();
+  });
+
+  it('an invalid filter is a 400 before settle (and before any 402 when unsigned)', async () => {
+    const bad = { question: 'q', filters: { conference: 'nope' } };
+    const unsigned = await run('POST', '/search/talks', x402Headers(), bad);
+    expect((unsigned.nextError as { status?: number }).status).toBe(400);
+    const s = await signFor('/search/talks', SEARCH); payer = s.payer; valid(); settled();
+    const out = await run('POST', '/search/talks', x402Headers({ 'payment-signature': s.header }), bad);
+    expect(out.status).toBe(400);
+    expect(mockSettle).not.toHaveBeenCalled();
+  });
+
+  it('a PRIVATE house collection: a paying non-owner is refused 403 before settle; its owner is answered', async () => {
+    mockChannelFindOne.mockImplementation(async () => ({ ...HOUSE, visibility: 'private' }));
+    const s = await signFor('/search/talks', SEARCH); payer = s.payer; valid(); settled();
+    const refused = await run('POST', '/search/talks', x402Headers({ 'payment-signature': s.header }), SEARCH);
+    expect(refused.status).toBe(403);
+    expect(refused.body).toMatchObject({ detail: 'This search is not public yet.' });
+    expect(mockSettle).not.toHaveBeenCalled();
+
+    mockChannelFindOne.mockImplementation(async () => ({ ...HOUSE, visibility: 'private', userId: 'payer-1' }));
+    const s2 = await signFor('/search/talks', SEARCH); payer = s2.payer; valid(); settled();
+    expect((await run('POST', '/search/talks', x402Headers({ 'payment-signature': s2.header }), SEARCH)).status).toBe(200);
+  });
+
+  it('an unknown slug is 404, before any payment work', async () => {
+    const out = await run('POST', '/search/nope', x402Headers(), SEARCH);
+    expect((out.nextError as { status?: number }).status).toBe(404);
   });
 });
 

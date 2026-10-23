@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import { getRedisClient } from '../../config/redis';
 import { logger } from '../../config/logger';
+import { searchTargetCollectionId } from '../search/houseCollections';
 
 /**
  * Daily free allowance on PUBLIC collections (TC1 D4). Redis counters per UTC day:
@@ -149,6 +150,15 @@ export async function refundFree(unit: FreeUnit): Promise<void> {
 
 /** POST /v1/collections/{id}/query, as the pre-gates see the path (with or without the /v1 prefix). */
 export const COLLECTION_QUERY_PATH = /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/;
+
+/**
+ * The collection a POST may query under the public rules: a collection query's id, or the house
+ * collection behind a search path (TC3, /v1/search/{slug}). Null for any other path.
+ */
+export function publicQueryTarget(path: string): string | null {
+  const collectionQuery = COLLECTION_QUERY_PATH.exec(path);
+  return collectionQuery ? collectionQuery[1] : searchTargetCollectionId(path);
+}
 
 /**
  * For the keyed spend pre-gates (forward-auth, v1SpendPreGate): true only when the target is a

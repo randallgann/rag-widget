@@ -34,7 +34,10 @@ per-session state.
 Every charge comes from the key owner's one prepaid dollar balance; `get_usage` reports it
 as `wallet_usd`, with the period's spend as `consumed_usd`.
 
-Collection tools (T4). `transcribe` and `query_collection` are also payable by
+Collection tools (T4), and TC3's `search_talks`: a question across the curated 2026 conference
+talks, with optional `conference` (a slug), `year` and `speaker` filters (speakers are known for
+about half the talks) that the shim sends as `/v1`'s `filters`; a filter that matches no talk
+answers `answer: null` and costs nothing. `transcribe`, `query_collection` and `search_talks` are also payable by
 x402 without a key (see Paid MCP below). Prices are the service **defaults**; `quote` returns the
 exact price for a given request, and its `quote_id` (valid 15 minutes) charges
 exactly that price on `transcribe` / `add_sources`.
@@ -48,6 +51,7 @@ exactly that price on `transcribe` / `add_sources`.
 | `get_status`        | `GET /v1/jobs/{id}`                          | `read`  | free                                              |
 | `get_transcript`    | `GET /v1/videos/{youtubeId}/transcript`      | `read`  | free                                              |
 | `query_collection`  | `POST /v1/collections/{id}/query`            | `query` | $0.02 flat per call                               |
+| `search_talks`      | `POST /v1/search/talks`                      | `query` | $0.02 flat per call, or the daily free allowance  |
 
 After `transcribe` or `add_sources`, poll `get_status` every 10–30 s until
 `status` is `completed`, `partial` or `failed`; `completed` means every accepted
@@ -80,7 +84,7 @@ by the `ct_` prefix alone.
 
 - `initialize` → advertises **tools** capability only (no resources / prompts /
   sampling / subscriptions).
-- `tools/list` → the thirteen tools above.
+- `tools/list` → the fourteen tools above.
 - `tools/call` → maps to the `/v1` request, forwards the credential, returns content
   (`get_transcript` with `format: text` returns the plain-text transcript).
 - **Stateless**: `sessionIdGenerator: undefined`, `enableJsonResponse: true`.
@@ -88,7 +92,7 @@ by the `ct_` prefix alone.
 
 ## Paid MCP (x402)
 
-Without an API key, `transcribe` and `query_collection` are payable in USDC by
+Without an API key, `transcribe`, `query_collection` and `search_talks` are payable in USDC by
 [x402](https://www.x402.org) over MCP (the transports-v2 MCP binding). The shim
 **translates and never pays**: verify and settle stay in `/v1`.
 

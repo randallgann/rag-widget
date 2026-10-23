@@ -417,6 +417,23 @@ Agents without an API key can pay per call in USDC through **x402 v2** (`@x402/c
   (on-chain domain check, `/supported`, an unpaid verify) and is run by the owner before a
   live check, with values in the shell only.
 
+## /v1 House-collection search (TC3)
+
+`POST /v1/search/{slug}` (`{question, filters?}`, scope `query`) is a collection query of one curated
+collection, restricted by filters. `src/services/search/houseCollections.ts` is the only registry: a slug
+maps to an env variable holding its collection id (`talks` → `TALKS_COLLECTION_ID`, in `gcp-config`) and an
+adapter (`src/services/search/adapters/*.ts`: `filterFields`, `validate` → 400 listing valid values,
+`resolve` → both ids per matched video or null for no filter, `facets` per citation). Unknown slug 404,
+unconfigured 503. `searchService` runs the steps for the keyed controller and both x402 halves:
+prepare (400s before any 402) → authorize (public: anyone; private: owner only, else 403) → resolve →
+run. A filter that matches nothing answers 200 `{answer: null, citations: [], matched: 0}` with no
+charge and no free unit (on the paid x402 path, before the nonce is claimed). Otherwise it is
+`v1QueryService.query` with `restrictContentIds`, so pricing, the free allowance, events, the snippet
+cap and single-turn are the collection query's. rag-widget sends chat-copilot the `contentIds`
+variable (a JSON array string) only when restricted; chat-copilot ORs one `content_id` filter per id
+(cap 2000) on the transcript search only. A new house collection is one registry entry, one adapter
+and one MCP tool (`search_talks` in mcp-shim 0.3.0).
+
 ## GCP Billing Queries
 
 BigQuery billing export is configured for programmatic cost access.

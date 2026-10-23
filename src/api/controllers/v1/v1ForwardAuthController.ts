@@ -4,7 +4,7 @@ import { requireScope } from '../../../services/programmaticApiKey/authorization
 import { budgetDenialProblem, checkQueryBudget, preGatePriceUsdMicros } from '../../../services/programmaticApiKey/costGovernance';
 import { consumeRateLimit, rateLimitExceededDetail } from '../../../services/programmaticApiKey/rateLimit';
 import { problems } from '../../middlewares/problemDetails';
-import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../../services/v1/publicAllowance';
+import { freePublicQueryAvailable, publicQueryTarget } from '../../../services/v1/publicAllowance';
 import {
   verifyGatewaySecret,
   PRINCIPAL_HEADERS,
@@ -40,7 +40,8 @@ export function requiredScopeFor(method: string, path: string): ProgrammaticApiK
   if (method === 'POST' && (
     path === '/v1/query' ||
     path === '/v1/chat' ||
-    /^\/v1\/collections\/[^/]+\/query$/.test(path)
+    /^\/v1\/collections\/[^/]+\/query$/.test(path) ||
+    /^\/v1\/search\/[^/]+$/.test(path)
   )) {
     return 'query';
   }
@@ -72,7 +73,8 @@ export function isSpendingRoute(method: string, path: string): boolean {
     /^\/v1\/channels\/[^/]+\/sources$/.test(path) ||
     path === '/v1/collections' ||
     path === '/v1/transcribe' ||
-    /^\/v1\/collections\/[^/]+\/(sources|query)$/.test(path)
+    /^\/v1\/collections\/[^/]+\/(sources|query)$/.test(path) ||
+    /^\/v1\/search\/[^/]+$/.test(path)
   );
 }
 
@@ -113,9 +115,10 @@ export const authenticateGatewayRequest = async (req: Request, res: Response, ne
       res.setHeader('X-RateLimit-Remaining', String(rate.remaining));
     }
 
-    // TC1: a public collection's query while the account's free allowance lasts (peek) skips the wallet check.
-    const publicTarget = method === 'POST' ? COLLECTION_QUERY_PATH.exec(path) : null;
-    const freeAhead = publicTarget !== null && await freePublicQueryAvailable(publicTarget[1], principal.ownerUserId);
+    // TC1: a public collection's query (or a house-collection search, TC3) while the account's free
+    // allowance lasts (peek) skips the wallet check.
+    const publicTarget = method === 'POST' ? publicQueryTarget(path) : null;
+    const freeAhead = publicTarget !== null && await freePublicQueryAvailable(publicTarget, principal.ownerUserId);
     if (isSpendingRoute(method, path) && !freeAhead) {
       const budget = await checkQueryBudget(principal, preGatePriceUsdMicros(method, path));
       if (!budget.allowed) {

@@ -1,4 +1,4 @@
-// The MCP tools (the six M4 tools plus the seven T4 collection tools), each mapping 1:1 onto a /v1 operation. Input schemas are
+// The MCP tools (the six M4 tools, the seven T4 collection tools and TC3's search_talks), each mapping 1:1 onto a /v1 operation. Input schemas are
 // derived from openapi/openapi-v1.yaml (the source of truth). The shim adds no
 // business logic: a tool call is validated against its schema, translated to a
 // /v1 request, and the key is forwarded. Scopes shown here are the SAME scopes
@@ -21,8 +21,8 @@ export interface ToolDefinition {
   /** Whether the tool only reads (surfaced as an MCP readOnlyHint annotation). */
   readOnly: boolean;
   /**
-   * Whether a keyless caller may pay for it by x402 (`_meta['x402/payment']`): only the two paid
-   * /v1 routes (T3 R11). A payment on any other tool is refused before any /v1 call.
+   * Whether a keyless caller may pay for it by x402 (`_meta['x402/payment']`): only the paid /v1
+   * routes (T3 R11, TC3). A payment on any other tool is refused before any /v1 call.
    */
   payable: boolean;
   /** Translate validated tool args into the corresponding /v1 request. */
@@ -66,13 +66,18 @@ export const PRICE_NOTE = 'Prices are the service defaults; `quote` returns the 
 export const INGEST_PRICES =
   '$0.01/min standard, $0.03/min whisper by default, 1-minute minimum per video.';
 /** Polling guidance for the ingest tools and get_status. */
-/** The keyless (x402) sentence for the two payable tools (T4 R2). */
+/** The keyless (x402) sentence for the payable tools (T4 R2). */
 export const X402_PAYABLE =
   'Without an API key this tool is payable in USDC via x402: the first call returns a ' +
   'payment-required result (`isError` with the payment requirements in `structuredContent`); an ' +
   "x402-aware MCP client signs and retries the same call with `_meta['x402/payment']`, and the " +
   "receipt returns in the result's `_meta['x402/payment-response']`. Never pay again after a 409 " +
   '(already presented) or 502 (settlement unknown) result.';
+/** The conferences of the Conference Talks collection, in /v1's order (src/services/search/adapters/talks.ts). */
+export const TALK_CONFERENCE_SLUGS = [
+  'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
+  'pycon-us', 'google-io', 'code-with-claude', 'openai-devday',
+] as const;
 export const POLLING =
   'Poll `get_status` every 10–30 s until `status` is completed, partial or failed; ' +
   '`completed` means every accepted video is transcribed and indexed, so the collection is queryable.';
@@ -404,6 +409,45 @@ export const TOOLS: ToolDefinition[] = [
       const { body, idempotencyKey } = withIdempotency(args);
       const { collection_id, ...rest } = body;
       return { method: 'POST', path: `/collections/${seg(collection_id)}/query`, body: rest, idempotencyKey };
+    },
+  },
+  {
+    // TC3: a house-collection search, POST /v1/search/talks. The conference slugs are listed in the
+    // description, not as an enum, so /v1 stays the one validator (an unknown slug is its 400).
+    name: 'search_talks',
+    title: 'Search 2026 conference talks',
+    description:
+      'Ask a question across about 490 curated 2026 conference talks and get a generated answer whose ' +
+      'citations give each talk\'s video URL (with t=) and start_seconds, plus its conference, year and speakers. ' +
+      'Optional filters: conference (one of ' + TALK_CONFERENCE_SLUGS.join(', ') + '), year, and speaker ' +
+      '(part of a name, case-insensitive; speakers are known for about half the talks, so a speaker filter ' +
+      'misses the rest). A filter that matches no talk answers `answer: null` and costs nothing. ' +
+      'Maps to POST /v1/search/talks. Charged: $0.02 flat per call by default, or free within the daily free ' +
+      "allowance. With an API key it needs the key's `query` scope. " + X402_PAYABLE + ' ' + PRICE_NOTE,
+    scope: 'query',
+    readOnly: true,
+    payable: true,
+    inputShape: {
+      question: z.string().min(1).max(4000).describe('The natural-language question.'),
+      conference: z.string().optional().describe(`Conference slug: ${TALK_CONFERENCE_SLUGS.join(', ')}.`),
+      year: z.number().int().optional().describe('Conference year, e.g. 2026.'),
+      speaker: z.string().min(1).max(200).optional().describe('Part of a speaker name, case-insensitive.'),
+      ...idempotencyShape,
+    },
+    toRequest(args) {
+      const { body, idempotencyKey } = withIdempotency(args);
+      const { question, conference, year, speaker } = body;
+      const filters = {
+        ...(conference !== undefined && { conference }),
+        ...(year !== undefined && { year }),
+        ...(speaker !== undefined && { speaker }),
+      };
+      return {
+        method: 'POST',
+        path: '/search/talks',
+        body: { question, ...(Object.keys(filters).length > 0 && { filters }) },
+        idempotencyKey,
+      };
     },
   },
 ];

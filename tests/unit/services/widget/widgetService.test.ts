@@ -336,6 +336,30 @@ describe('WidgetService', () => {
       expect(body.variables).toContainEqual({ key: 'messageType', value: 'Message' });
     });
 
+    it('TC3: sends contentIds (a JSON array string) only when the query is restricted', async () => {
+      const sendQuery = async (contentIds?: string[]) => {
+        mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ chatSession: { id: 'chat-session-tc3' } }) } as Response);
+        const session = await widgetService.createSession({ widget: mockWidget as never, channel: mockChannel as never, apiKeyId: 'api-key-123' });
+        mockFetch.mockResolvedValueOnce({ ok: true, json: async () => ({ variables: [{ key: 'input', value: 'Response' }] }) } as Response);
+        await widgetService.executeQuery({
+          widget: mockWidget as never, channel: mockChannel as never, question: 'q', sessionId: session.id, streaming: false,
+          ...(contentIds && { contentIds }),
+        });
+        const postCall = mockFetch.mock.calls.filter(
+          (call) => String(call[0]).endsWith('/messages') && (call[1] as RequestInit)?.method === 'POST'
+        ).pop()!;
+        return JSON.parse((postCall[1] as RequestInit).body as string).variables as Array<{ key: string; value: string }>;
+      };
+
+      const restricted = await sendQuery(['11111111-1111-4111-8111-111111111111', 'jNQXAC9IVRw']);
+      expect(restricted).toContainEqual({ key: 'contentIds', value: '["11111111-1111-4111-8111-111111111111","jNQXAC9IVRw"]' });
+      expect(restricted).toContainEqual({ key: 'messageType', value: 'Message' });
+
+      for (const unrestricted of [await sendQuery(), await sendQuery([])]) {
+        expect(unrestricted.map(v => v.key)).toEqual(['messageType', 'systemPrompt']);
+      }
+    });
+
     it('extracts the answer from top-level value (current ChatCopilotAgent shape)', async () => {
       mockFetch.mockResolvedValueOnce({
         ok: true,

@@ -81,6 +81,17 @@ export async function main(
   }
 }
 
+/**
+ * End the CLI with `run`'s exit code once stdout has drained. process.exit() ends the process at
+ * once, and a large CSV still buffered for a pipe (kubectl exec ... > talks.csv) is cut off; setting
+ * process.exitCode lets Node exit by itself after the write completes (TC3 rider, §11.2.9a).
+ */
+export function finish(run: Promise<number>): Promise<void> {
+  return run.then(code => {
+    process.exitCode = code;
+  });
+}
+
 if (require.main === module) {
-  main().then(code => process.exit(code));
+  void finish(main());
 }

@@ -193,6 +193,11 @@ export interface V1QueryParams {
    */
   route?: 'channel' | 'collection';
   caller?: PublicQueryCaller;
+  /**
+   * A house-collection search (TC3): retrieval is restricted to passages whose content_id is one
+   * of these (both videos.id and youtube_id per video). Absent or empty: the whole collection.
+   */
+  restrictContentIds?: string[];
 }
 
 /**
@@ -235,7 +240,8 @@ class V1QueryService {
         question,
         sessionId,
         streaming: params.streaming ?? false,
-        onChunk: params.onChunk
+        onChunk: params.onChunk,
+        ...(params.restrictContentIds && params.restrictContentIds.length > 0 && { contentIds: params.restrictContentIds })
       });
     } catch (error: unknown) {
       if (publicCaller) {

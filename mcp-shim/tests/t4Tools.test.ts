@@ -240,14 +240,14 @@ describe('T4 tool descriptions and annotations', () => {
     for (const name of ['transcribe', 'create_collection']) expect(byName(name).description).toContain('shown once');
   });
 
-  it('tools/list returns 13 tools with readOnlyHint matching each definition', async () => {
+  it('tools/list returns 14 tools with readOnlyHint matching each definition', async () => {
     const harness = await startHarness(() => jsonResponse(200, {}));
     const client = await connectClient(harness.url, KEY);
     const { tools } = await client.listTools();
-    expect(tools).toHaveLength(13);
+    expect(tools).toHaveLength(14);
     const hints = Object.fromEntries(tools.map((t) => [t.name, t.annotations?.readOnlyHint]));
     expect(hints).toMatchObject({
-      quote: true, get_status: true, get_transcript: true, query_collection: true,
+      quote: true, get_status: true, get_transcript: true, query_collection: true, search_talks: true,
       transcribe: false, create_collection: false, add_sources: false,
     });
     for (const t of TOOLS) expect(hints[t.name]).toBe(t.readOnly);

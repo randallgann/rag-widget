@@ -21,6 +21,10 @@ const mockFreeAvailable = jest.fn((..._a: unknown[]) => Promise.resolve(false));
 jest.mock('../../../../src/services/v1/publicAllowance', () => ({
   __esModule: true,
   COLLECTION_QUERY_PATH: /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/,
+  // TC3: the real path decision (a collection query, or a search slug's house collection from env).
+  publicQueryTarget: (path: string) =>
+    /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/.exec(path)?.[1]
+    ?? jest.requireActual<typeof import('../../../../src/services/search/houseCollections')>('../../../../src/services/search/houseCollections').searchTargetCollectionId(path),
   freePublicQueryAvailable: (...a: unknown[]) => mockFreeAvailable(...a),
 }));
 
@@ -61,6 +65,26 @@ describe('v1SpendPreGate (TC1)', () => {
     await run('POST', '/query');
     expect(mockFreeAvailable).not.toHaveBeenCalled();
     expect(mockCheckQueryBudget).toHaveBeenCalledTimes(2);
+  });
+
+  it('TC3: a house-collection search peeks at its collection, like a collection query', async () => {
+    const talks = '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f';
+    process.env.TALKS_COLLECTION_ID = talks;
+    try {
+      mockFreeAvailable.mockImplementation(() => Promise.resolve(true));
+      const next = await run('POST', '/search/talks');
+      expect(mockFreeAvailable).toHaveBeenCalledWith(talks, 'u-caller');
+      expect(mockCheckQueryBudget).not.toHaveBeenCalled();
+      expect(next).toHaveBeenCalledWith();
+
+      // An unknown slug has no collection: the budget check runs as for any spending route.
+      jest.clearAllMocks();
+      await run('POST', '/search/nope');
+      expect(mockFreeAvailable).not.toHaveBeenCalled();
+      expect(mockCheckQueryBudget).toHaveBeenCalledTimes(1);
+    } finally {
+      delete process.env.TALKS_COLLECTION_ID;
+    }
   });
 
   it('no principal: 401 as before', async () => {

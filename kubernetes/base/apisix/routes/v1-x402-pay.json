@@ -1,9 +1,10 @@
 {
   "name": "v1-x402-pay",
-  "desc": "x402 pay route (T3, R15): keyless POST /v1/transcribe and /v1/collections/{id}/query reach the x402 middleware (no forward-auth); 10/min per client address. Keyed requests fall through to v1-programmatic-api. Managed by apply-config.sh.",
+  "desc": "x402 pay route (T3, R15; TC3): keyless POST /v1/transcribe, /v1/collections/{id}/query and /v1/search/{slug} reach the x402 middleware (no forward-auth); 10/min per address. Keyed requests fall through to v1-programmatic-api.",
   "uris": [
     "/v1/transcribe",
-    "/v1/collections/*"
+    "/v1/collections/*",
+    "/v1/search/*"
   ],
   "methods": [
     "POST",
@@ -20,7 +21,7 @@
     [
       "uri",
       "~~",
-      "^/v1/(transcribe|collections/[^/]+/query)/?$"
+      "^/v1/(transcribe|collections/[^/]+/query|search/[^/]+)/?$"
     ]
   ],
   "plugins": {

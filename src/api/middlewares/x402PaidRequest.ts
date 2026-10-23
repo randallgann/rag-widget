@@ -11,7 +11,7 @@ import IngestJob from '../../db/models/IngestJob';
 import Video from '../../db/models/Video';
 import X402Payment from '../../db/models/X402Payment';
 import { ProblemError, problems, sendProblem } from './problemDetails';
-import { Eligible, priceQuery, sendPaymentRequired, unavailable, X402_QUOTE_PRINCIPAL } from './x402Payment';
+import { Eligible, priceQuery, priceSearch, sendPaymentRequired, unavailable, X402_QUOTE_PRINCIPAL } from './x402Payment';
 import { mapJob } from '../controllers/v1/mappers';
 import { microsToUsdString } from '../../services/pricing/pricingService';
 import { tokenTrackingService } from '../../services/billing/tokenTrackingService';
@@ -27,6 +27,8 @@ import {
 } from '../../services/x402/x402Outcomes';
 import type { ProgrammaticPrincipal } from '../../types/programmaticApi';
 import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
+import type { PreparedSearch } from '../../services/search/searchService';
+import type { SearchRestriction } from '../../services/search/houseCollections';
 
 /**
  * The paid half of the x402 rail (T3-P3, T3_BASELINE.md section 10), in this order and no
@@ -42,7 +44,9 @@ import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
  *   4. the payer's shadow user (P1 ensurePayerUser) and principal (R1)
  *   5. cheap pre-validation BEFORE settle: the body; for a query the payer must own the
  *      collection (403) unless it is PUBLIC (TC1; then session_id is refused, 400), and it must
- *      hold a completed video (409); the quote store must be up
+ *      hold a completed video (409); the quote store must be up. A search (TC3) is the same
+ *      check on its house collection, after its body and filters (400); a filter that matches
+ *      nothing answers 200 answer:null here, before the nonce is claimed: nothing is charged
  *   -- the nonce is CLAIMED: a `verified` ledger row (UNIQUE (network, nonce)). A concurrent
  *      copy of the same payment loses the insert and gets 409, so one nonce is never settled
  *      twice. Then the QUOTE is spent (atomic consumeQuote): a second payment for the same
@@ -55,7 +59,7 @@ import type { QuoteSnapshot } from '../../services/ingest/ingestJobService';
  *      From here the money is the payer's wallet credit whatever happens next.
  *   8. the existing code: createCollectionRow + ingestJobService.accept (idempotency key =
  *      the nonce, built from the quote snapshot read before it was spent), or
- *      v1QueryService.query (flat fee), both debiting that credit. A failure
+ *      v1QueryService.query (flat fee; a search through searchService.runSearch), both debiting that credit. A failure
  *      here -> ledger credited + 500 with credited_usd. NEVER a 402 after settle.
  *   9. PAYMENT-RESPONSE + 202 (job + collection_token + payment) / 200 (answer + payment).
  */
@@ -176,6 +180,8 @@ async function bind(req: Request, ctx: Context, payload: PaymentPayload): Promis
     priceUsdMicros = quote.priceUsdMicros;
     quoteId = quote.quoteId;
     snapshot = quote.snapshot;
+  } else if (ctx.eligible.kind === 'search') {
+    priceUsdMicros = (await priceSearch(ctx.eligible.slug)).priceUsdMicros;
   } else {
     priceUsdMicros = (await priceQuery(ctx.eligible.collectionId)).priceUsdMicros;
   }
@@ -270,10 +276,27 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
   let title = '';
   let query: { query: string; session_id?: string } | null = null;
   let collection: Channel | null = null;
+  let search: { prepared: PreparedSearch; restriction: SearchRestriction | null } | null = null;
   try {
     if (eligible.kind === 'transcribe') {
       title = controller.transcribeTitle((req.body ?? {}) as Record<string, unknown>);
       if (!getRedisClient()) throw unavailable('quote store unavailable; nothing was charged', RETRY_AFTER_SECONDS);
+    } else if (eligible.kind === 'search') {
+      const searchService = await import('../../services/search/searchService');
+      const prepared = await searchService.prepareSearch(eligible.slug, req.body);
+      collection = prepared.collection;
+      if (collection.userId !== payerUser.id && collection.visibility !== 'public') {
+        throw problems.forbidden('This search is not public yet.');
+      }
+      const ready = await Video.count({ where: { channelId: collection.id, processingStatus: 'completed' } });
+      if (ready === 0) throw problems.conflict('The collection is not ready: it has no completed video yet.');
+      const restriction = await searchService.resolveSearch(prepared);
+      if (searchService.isEmptyMatch(restriction)) {
+        // Nothing to ask: answered before the nonce is claimed or anything settles.
+        res.status(200).json(searchService.emptySearchResult());
+        return;
+      }
+      search = { prepared, restriction };
     } else {
       query = controller.validateCollectionQueryBody(req.body);
       collection = await Channel.findOne({ where: { id: eligible.collectionId } });
@@ -462,16 +485,22 @@ export async function handleSignedPayment(req: Request, res: Response, _next: Ne
 
   let result: unknown;
   try {
-    const { v1QueryService } = await import('../../services/v1/v1QueryService');
-    result = await v1QueryService.query({
-      principal: payer,
-      channel: collection!,
-      question: query!.query,
-      sessionId: query!.session_id,
-      route: 'collection',
-      // A public collection bills the payer the public fee the credit just covered (TC1 D3).
-      caller: { kind: 'payer', ip: req.ip, payerAddress: verified.payer, x402PaymentId: payment.id },
-    });
+    // A public collection bills the payer the public fee the credit just covered (TC1 D3).
+    const caller = { kind: 'payer' as const, ip: req.ip, payerAddress: verified.payer, x402PaymentId: payment.id };
+    if (search) {
+      const { runSearch } = await import('../../services/search/searchService');
+      result = await runSearch(search.prepared, search.restriction, payer, caller);
+    } else {
+      const { v1QueryService } = await import('../../services/v1/v1QueryService');
+      result = await v1QueryService.query({
+        principal: payer,
+        channel: collection!,
+        question: query!.query,
+        sessionId: query!.session_id,
+        route: 'collection',
+        caller,
+      });
+    }
   } catch (error: unknown) {
     await keepCredit(error);
     return credited();

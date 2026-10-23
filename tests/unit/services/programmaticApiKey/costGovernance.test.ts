@@ -215,7 +215,9 @@ describe('budgetDenialProblem (the D1 402s)', () => {
 describe('preGatePriceUsdMicros', () => {
   it.each([
     ['POST', '/v1/query'], ['POST', '/v1/chat'], ['POST', '/v1/collections/c1/query'],
-    ['POST', '/query'], ['POST', '/chat'], ['POST', '/collections/c1/query']
+    ['POST', '/query'], ['POST', '/chat'], ['POST', '/collections/c1/query'],
+    // TC3: a house-collection search is a query
+    ['POST', '/v1/search/talks'], ['POST', '/search/talks']
   ])('%s %s is priced at the flat query fee', (method, path) => {
     delete process.env.PRICE_QUERY_USD;
     expect(preGatePriceUsdMicros(method, path)).toBe(20_000);

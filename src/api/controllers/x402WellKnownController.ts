@@ -1,5 +1,6 @@
 import { Request, Response } from 'express';
 import { x402Config, x402Problem } from '../../config/x402';
+import { configuredHouseCollections } from '../../services/search/houseCollections';
 
 /**
  * GET /.well-known/x402 (T3, ruling R9): a small, static description of what this deployment
@@ -7,7 +8,8 @@ import { x402Config, x402Problem } from '../../config/x402';
  * by the facilitator after a settlement); this file is the cheap, unofficial companion.
  *
  * Never advertise a price we cannot take: with x402 disabled or misconfigured (x402Problem)
- * the list is empty. Prices are per request (a quote), so none is listed here.
+ * the list is empty. Prices are per request (a quote), so none is listed here. A house-collection
+ * search (TC3) is listed only when its collection is configured.
  */
 
 export interface WellKnownResource {
@@ -30,6 +32,11 @@ export function wellKnownX402Body(env: NodeJS.ProcessEnv = process.env): { versi
     resources: [
       { url: `${config.publicOrigin}/v1/transcribe`, ...common, description: 'Transcribe YouTube videos into a searchable collection; priced per quote (402 carries the amount and extra.quote_id).' },
       { url: `${config.publicOrigin}/v1/collections/{id}/query`, ...common, description: 'Ask a question of a collection you paid for; flat fee per query.' },
+      ...configuredHouseCollections(env).map(house => ({
+        url: `${config.publicOrigin}/v1/search/${house.slug}`,
+        ...common,
+        description: `${house.description}; flat fee per question, cited with video URL and start time.`,
+      })),
     ],
   };
 }

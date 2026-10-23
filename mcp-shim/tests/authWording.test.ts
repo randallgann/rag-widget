@@ -55,7 +55,7 @@ describe('401 wording by what the request presented', () => {
     expect(result.isError).toBe(true);
     const [first] = result.content[0].text.split('\n');
     expect(first).toBe('Authentication required: send the header "Authorization: Bearer <your LLMExpert API key>" with the MCP request '
-      + "(a ct_ collection token works for that collection's reads). Without a key, only transcribe and query_collection "
+      + "(a ct_ collection token works for that collection's reads). Without a key, only transcribe, query_collection and search_talks "
       + 'can be paid per call with x402. (upstream HTTP 401; request id req_1)');
     expect(first).not.toContain('X-API-Key');
     expect(result.structuredContent).toMatchObject({ status: 401, detail: expect.stringContaining('Authorization: Bearer'),
