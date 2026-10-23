@@ -42,10 +42,24 @@ export type SearchResult = Omit<V1QueryResult, 'answer' | 'citations' | 'session
   session_id?: string;
 };
 
-/** The body: a question (1-4000 characters) and optional filters. Single-turn: session_id is refused. */
-export function validateSearchBody(body: unknown): { question: string; filters: unknown } {
+/** The top-level body fields a search accepts; anything else is refused (§11.10 R-a). */
+export const SEARCH_BODY_FIELDS = ['question', 'filters'] as const;
+
+/**
+ * The body: a question (1-4000 characters) and optional filters. Single-turn: session_id is refused.
+ * Any other top-level field is a 400 (R-a): ignoring it silently turned a filtered, paid request into
+ * an unfiltered one when a filter was sent beside `filters` instead of inside it. A field named like
+ * one of the adapter's filters (`filterNames`) is told to go in `filters`.
+ */
+export function validateSearchBody(body: unknown, filterNames: readonly string[] = []): { question: string; filters: unknown } {
   const b = (body ?? {}) as Record<string, unknown>;
   const errors: ProblemFieldError[] = [];
+  for (const key of Object.keys(b)) {
+    if ((SEARCH_BODY_FIELDS as readonly string[]).includes(key) || key === 'session_id') continue;
+    errors.push(filterNames.includes(key)
+      ? { field: key, message: `${key} is a filter: send it inside filters, e.g. {"question": "…", "filters": {"${key}": …}}` }
+      : { field: key, message: `unknown field; the fields are ${SEARCH_BODY_FIELDS.join(', ')}` });
+  }
   if (typeof b.question !== 'string' || b.question.trim().length === 0) {
     errors.push({ field: 'question', message: 'question is required' });
   } else if (b.question.length > MAX_SEARCH_QUESTION_LENGTH) {
@@ -63,7 +77,7 @@ export function validateSearchBody(body: unknown): { question: string; filters: 
 /** The slug, the body and the filters validated, and the house collection loaded. Nothing is charged. */
 export async function prepareSearch(slug: string, body: unknown): Promise<PreparedSearch> {
   const house = houseCollection(slug);
-  const { question, filters } = validateSearchBody(body);
+  const { question, filters } = validateSearchBody(body, house.adapter.filterFields.map(f => f.name));
   const validFilters = house.adapter.validate(filters);
   // Lazy: suites that mock config/db must not load the model graph unless a search runs.
   const { default: ChannelModel } = await import('../../db/models/Channel');

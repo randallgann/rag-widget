@@ -424,7 +424,8 @@ collection, restricted by filters. `src/services/search/houseCollections.ts` is 
 maps to an env variable holding its collection id (`talks` → `TALKS_COLLECTION_ID`, in `gcp-config`) and an
 adapter (`src/services/search/adapters/*.ts`: `filterFields`, `validate` → 400 listing valid values,
 `resolve` → both ids per matched video or null for no filter, `facets` per citation). Unknown slug 404,
-unconfigured 503. `searchService` runs the steps for the keyed controller and both x402 halves:
+unconfigured 503. Unknown top-level body fields are a 400 (a filter sent beside `filters` is told to go
+inside), so a filter can never be dropped silently. `searchService` runs the steps for the keyed controller and both x402 halves:
 prepare (400s before any 402) → authorize (public: anyone; private: owner only, else 403) → resolve →
 run. A filter that matches nothing answers 200 `{answer: null, citations: [], matched: 0}` with no
 charge and no free unit (on the paid x402 path, before the nonce is claimed). Otherwise it is

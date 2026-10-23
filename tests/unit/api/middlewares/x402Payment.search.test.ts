@@ -106,6 +106,8 @@ describe('an unsigned search, before any price', () => {
     ['an invalid filter (the 400 lists the conferences)', { question: 'q', filters: { conference: 'nope' } }],
     ['no question', { filters: { year: 2026 } }],
     ['session_id', { question: 'q', session_id: 's' }],
+    ['a filter beside filters, not inside (R-a)', { question: 'q', conference: 'pycon-us' }],
+    ['an unknown top-level field (R-a)', { question: 'q', colour: 'red' }],
   ])('%s is a 400 before any 402, public or private', async (_label, body) => {
     for (const visibility of ['public', 'private']) {
       collection = { ...PUBLIC, visibility };

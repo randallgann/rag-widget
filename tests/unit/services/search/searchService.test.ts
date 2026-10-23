@@ -129,6 +129,26 @@ describe('the body', () => {
     expect(problem.errors?.map(e => e.field)).toEqual([field]);
   });
 
+  it('R-a: an unknown top-level field is a 400 naming the fields; a filter sent beside filters is told to go inside', async () => {
+    const unknown = await problemOf(() => validateSearchBody({ question: 'q', colour: 'red' }));
+    expect(unknown.status).toBe(400);
+    expect(unknown.errors).toEqual([{ field: 'colour', message: 'unknown field; the fields are question, filters' }]);
+
+    // The lead's first live call: conference at the top level. Refused, never run unfiltered.
+    const misplaced = await problemOf(() => prepareSearch('talks', { question: 'How should you evaluate AI coding agents?', conference: 'ai-engineer-worlds-fair' }));
+    expect(misplaced.status).toBe(400);
+    expect(misplaced.errors).toEqual([{ field: 'conference', message: expect.stringContaining('conference is a filter: send it inside filters') }]);
+    expect(mockChannelFindOne).not.toHaveBeenCalled();
+
+    const several = await problemOf(() => prepareSearch('talks', { question: 'q', year: 2026, speaker: 'Ada', extra: 1 }));
+    expect(several.errors?.map(e => e.field)).toEqual(['year', 'speaker', 'extra']);
+
+    // The documented shape is unchanged.
+    await expect(prepareSearch('talks', { question: 'q', filters: { conference: 'ai-engineer-worlds-fair' } })).resolves.toMatchObject({
+      filters: { conference: 'ai-engineer-worlds-fair' },
+    });
+  });
+
   it('prepareSearch validates the filters too, before any lookup', async () => {
     const problem = await problemOf(() => prepareSearch('talks', { question: 'q', filters: { conference: 'nope' } }));
     expect(problem.status).toBe(400);
