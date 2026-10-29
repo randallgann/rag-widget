@@ -19,7 +19,7 @@ jest.mock('../../../../src/services/programmaticApiKey/costGovernance', () => ({
   checkQueryBudget: (...args: unknown[]) => mockCheckQueryBudget(...args),
   // Issue #34: the pre-gate names the flat fee on query routes; the denial maps to the real 402s.
   preGatePriceUsdMicros: (method: string, path: string) =>
-    method === 'POST' && /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query)\/?$/.test(path) ? 20_000 : null,
+    method === 'POST' && /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query|search\/[^/]+)\/?$/.test(path) ? 20_000 : null,
   budgetDenialProblem: (result: { reason?: string; detail?: string; requiredUsdMicros?: number | null; balanceUsdMicros?: number }) => {
     const { problems } = jest.requireActual('../../../../src/api/middlewares/problemDetails') as typeof import('../../../../src/api/middlewares/problemDetails');
     return result.reason === 'key_budget_exhausted'
@@ -37,6 +37,10 @@ const mockFreeAvailable = jest.fn((..._a: unknown[]) => Promise.resolve(false));
 jest.mock('../../../../src/services/v1/publicAllowance', () => ({
   __esModule: true,
   COLLECTION_QUERY_PATH: /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/,
+  // TC3: the real path decision (a collection query, or a search slug's house collection from env).
+  publicQueryTarget: (path: string) =>
+    /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/.exec(path)?.[1]
+    ?? jest.requireActual<typeof import('../../../../src/services/search/houseCollections')>('../../../../src/services/search/houseCollections').searchTargetCollectionId(path),
   freePublicQueryAvailable: (...args: unknown[]) => mockFreeAvailable(...args),
 }));
 jest.mock('../../../../src/api/middlewares/v1GatewayTrust', () => ({
@@ -72,6 +76,9 @@ describe('requiredScopeFor', () => {
     ['GET', '/v1/videos/abcdefghijk/transcript', 'read'],
     // a nested path must not be mistaken for a collection query
     ['POST', '/v1/collections/col-1/query/extra', 'write'],
+    // TC3: a house-collection search is a query
+    ['POST', '/v1/search/talks', 'query'],
+    ['POST', '/v1/search/talks/extra', 'write'],
   ])('%s %s -> %s', (method, path, scope) => {
     expect(requiredScopeFor(method, path)).toBe(scope);
   });
@@ -93,6 +100,9 @@ describe('isSpendingRoute', () => {
     ['GET', '/v1/collections/col-1/sources', false],
     ['GET', '/v1/videos/abcdefghijk/transcript', false],
     ['POST', '/v1/collections/col-1/sources/extra', false],
+    // TC3
+    ['POST', '/v1/search/talks', true],
+    ['GET', '/v1/search/talks', false],
   ])('%s %s -> %s', (method, path, spending) => {
     expect(isSpendingRoute(method, path)).toBe(spending);
   });
@@ -177,6 +187,25 @@ describe('TC1: a public collection with free allowance left skips the wallet che
     const { next } = await run('POST', '/v1/collections/col-priv/query');
     expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal, 20_000); // a query: the flat fee
     expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
+  });
+
+  it('TC3: a house-collection search peeks at its collection; an empty wallet gets the free answer', async () => {
+    const talks = '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f';
+    process.env.TALKS_COLLECTION_ID = talks;
+    try {
+      mockFreeAvailable.mockImplementation(() => Promise.resolve(true));
+      const { res } = await run('POST', '/v1/search/talks');
+      expect(mockFreeAvailable).toHaveBeenCalledWith(talks, 'u');
+      expect(mockCheckQueryBudget).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(204);
+
+      mockFreeAvailable.mockImplementation(() => Promise.resolve(false));
+      const { next } = await run('POST', '/v1/search/talks');
+      expect(mockCheckQueryBudget).toHaveBeenCalledWith(principal, 20_000); // the flat fee, as a query
+      expect(next).toHaveBeenCalledWith(expect.objectContaining({ status: 402 }));
+    } finally {
+      delete process.env.TALKS_COLLECTION_ID;
+    }
   });
 
   it('only the collection query route peeks', async () => {

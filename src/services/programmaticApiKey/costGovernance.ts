@@ -114,7 +114,7 @@ export async function recordSpendInRedis(keyId: string, usdMicros: number): Prom
   }
 }
 
-const QUERY_ROUTE = /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query)\/?$/;
+const QUERY_ROUTE = /^(?:\/v1)?\/(?:query|chat|collections\/[^/]+\/query|search\/[^/]+)\/?$/;
 
 /**
  * The charge a pre-gate can name before the handler runs: the flat query fee on a query route

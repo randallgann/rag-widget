@@ -330,6 +330,11 @@ patches:
               configMapKeyRef:
                 name: gcp-config
                 key: X402_RETENTION_BATCH
+          - name: TALKS_COLLECTION_ID
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: TALKS_COLLECTION_ID
           - name: CDP_API_KEY_ID
             valueFrom:
               secretKeyRef:

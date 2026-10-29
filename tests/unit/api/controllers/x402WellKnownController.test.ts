@@ -38,6 +38,16 @@ describe('/.well-known/x402', () => {
     });
   });
 
+  it('TC3: a configured house-collection search is listed too; an unconfigured one never is', () => {
+    const listed = wellKnownX402Body({ ...x402Env(), TALKS_COLLECTION_ID: '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f' }).resources;
+    expect(listed.map(r => r.url)).toEqual([
+      'https://llmexpert.test/v1/transcribe', 'https://llmexpert.test/v1/collections/{id}/query', 'https://llmexpert.test/v1/search/talks',
+    ]);
+    expect(listed[2]).toMatchObject({ method: 'POST', network: 'eip155:84532', payTo: PAY_TO, description: expect.stringContaining('conference talks') });
+    expect(wellKnownX402Body({ ...x402Env(), TALKS_COLLECTION_ID: 'not-a-uuid' }).resources.map(r => r.url)).not.toContain('https://llmexpert.test/v1/search/talks');
+    expect(wellKnownX402Body({ ...x402Env({ X402_ENABLED: 'false' }), TALKS_COLLECTION_ID: '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f' }).resources).toEqual([]);
+  });
+
   it.each([
     ['x402 disabled', { X402_ENABLED: 'false' }],
     ['misconfigured (no pay-to)', { X402_PAY_TO: undefined }],

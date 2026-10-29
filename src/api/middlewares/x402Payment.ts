@@ -18,14 +18,17 @@ import { logPaymentFailure } from '../../services/x402/x402Outcomes';
  *      gateway never reach the branches below.
  *   2. A configuration problem -> 503 "x402 is not configured: <fixed text>", before any
  *      outbound call; logged once per cause.
- *   3. Eligible (ruling R11): POST /v1/transcribe and POST /v1/collections/:id/query only.
+ *   3. Eligible (ruling R11): POST /v1/transcribe and POST /v1/collections/:id/query, plus
+ *      POST /v1/search/:slug (TC3, a house collection's query, priced like it).
  *      Any other path: a collection token passes to v1EdgeAuth (free reads, P1), else 401.
  *   4. Price: transcribe = ingestJobService.quote for the body (the same quote a keyed caller
  *      is charged; cached under the x402 sentinel, R10); query = the flat fee.
  *   5. No PAYMENT-SIGNATURE -> 402 with PAYMENT-REQUIRED and the identical JSON body (R6). Not
  *      logged: it is price discovery. Except (TC1 §8.4): a query on a PUBLIC collection with a
  *      completed video is answered free (200, no PAYMENT-REQUIRED, no PAYMENT-RESPONSE) while
- *      the client IP's daily allowance lasts; then the 402 at the public price.
+ *      the client IP's daily allowance lasts; then the 402 at the public price. A search (TC3)
+ *      validates its body and filters first (400 before any 402); a filter that matches nothing
+ *      on a public house collection answers 200 answer:null, free, using no unit.
  *   6. PAYMENT-SIGNATURE: the paid half, in x402PaidRequest.ts (P3): replay guard, binding,
  *      verify, payer, pre-validation, settle, ledger + credit, then the job or the query.
  *
@@ -68,6 +71,13 @@ async function discoveryFor(eligible: Eligible): Promise<Record<string, unknown>
       inputSchema: { properties: { url: { type: 'string' }, quality: { enum: ['standard', 'whisper'] } }, required: ['url'] },
     }));
   }
+  if (eligible.kind === 'search') {
+    return withPost(declareDiscoveryExtension({
+      bodyType: 'json',
+      input: { question: 'What did speakers say about evals?', filters: { year: 2026 } },
+      inputSchema: { properties: { question: { type: 'string' }, filters: { type: 'object' } }, required: ['question'] },
+    }));
+  }
   return withPost(declareDiscoveryExtension({
     bodyType: 'json',
     input: { query: 'What is said about pricing?' },
@@ -78,7 +88,7 @@ async function discoveryFor(eligible: Eligible): Promise<Record<string, unknown>
 /**
  * declareDiscoveryExtension leaves info.input.method to the SDK's HTTP server extension,
  * which fills it from the request at 402 time. We drive the protocol ourselves, so we fill it:
- * both paid routes are POST (and the extension's schema requires it).
+ * every paid route is POST (and the extension's schema requires it).
  */
 function withPost(extensions: Record<string, unknown>): Record<string, unknown> {
   const bazaar = extensions.bazaar as { info: { input: Record<string, unknown> } };
@@ -102,6 +112,7 @@ export const X402_QUOTE_PRINCIPAL: Readonly<ProgrammaticPrincipal> = Object.free
 });
 
 const COLLECTION_QUERY_PATH = /^\/collections\/([^/]+)\/query\/?$/;
+const SEARCH_PATH = /^\/search\/([^/]+)\/?$/;
 const loggedProblems = new Set<string>();
 let lastUnavailableWarnMs = 0;
 
@@ -113,13 +124,15 @@ function isActive(req: Request, config: X402Config): boolean {
   return config.enabled && verifyGatewaySecret(req) && req.header(X402_AUTH_MODE_HEADER) === 'x402';
 }
 
-export type Eligible = { kind: 'transcribe' } | { kind: 'query'; collectionId: string };
+export type Eligible = { kind: 'transcribe' } | { kind: 'query'; collectionId: string } | { kind: 'search'; slug: string };
 
 function eligibility(req: Request): Eligible | null {
   if (req.method !== 'POST') return null;
   if (req.path === '/transcribe' || req.path === '/transcribe/') return { kind: 'transcribe' };
   const match = COLLECTION_QUERY_PATH.exec(req.path);
-  return match ? { kind: 'query', collectionId: match[1] } : null;
+  if (match) return { kind: 'query', collectionId: match[1] };
+  const search = SEARCH_PATH.exec(req.path);
+  return search ? { kind: 'search', slug: search[1] } : null;
 }
 
 interface Priced {
@@ -260,6 +273,14 @@ export async function priceQuery(collectionId: string): Promise<Priced> {
   return { priceUsdMicros: fee, quote: null, description: `Query collection ${collectionId}` };
 }
 
+/** A search is priced as a query of its house collection (TC3): 404 for an unknown slug, 503 unconfigured. */
+export async function priceSearch(slug: string): Promise<Priced> {
+  const { houseCollection } = await import('../../services/search/houseCollections');
+  const house = houseCollection(slug);
+  const priced = await priceQuery(house.collectionId);
+  return { ...priced, description: house.description };
+}
+
 function warnUnavailableThrottled(): void {
   const now = Date.now();
   if (now - lastUnavailableWarnMs >= 60_000) {
@@ -302,6 +323,9 @@ export const x402Payment = async (req: Request, res: Response, next: NextFunctio
       return await handleSignedPayment(req, res, next, { config, eligible, signature });
     }
     if (eligible.kind === 'query' && await answerFreePublicQuery(req, res, eligible.collectionId)) {
+      return;
+    }
+    if (eligible.kind === 'search' && await answerUnpaidSearch(req, res, eligible.slug)) {
       return;
     }
     await sendPaymentRequired(req, res, config, eligible);
@@ -373,6 +397,43 @@ async function answerFreePublicQuery(req: Request, res: Response, collectionId: 
 }
 
 /**
+ * TC3, an unsigned keyless search. The slug (404 / 503), the body and the filters (400) are
+ * checked first, so an invalid request never gets a 402. On a PUBLIC house collection: a filter
+ * that matched nothing answers 200 answer:null, free, using no unit; otherwise, with a completed
+ * video and a unit of the client IP's free allowance, the search is answered free (the unit is
+ * refunded if it fails). Returns false, having sent nothing, for a private house collection, one
+ * not ready, or no unit left: the caller sends the 402.
+ */
+async function answerUnpaidSearch(req: Request, res: Response, slug: string): Promise<boolean> {
+  const search = await import('../../services/search/searchService');
+  const prepared = await search.prepareSearch(slug, req.body);
+  if (prepared.collection.visibility !== 'public') {
+    return false;
+  }
+  const restriction = await search.resolveSearch(prepared);
+  if (search.isEmptyMatch(restriction)) {
+    res.status(200).json(search.emptySearchResult());
+    return true;
+  }
+  const [{ default: Video }, { consumeFree }] = await Promise.all([
+    import('../../db/models/Video'),
+    import('../../services/v1/publicAllowance'),
+  ]);
+  if (await Video.count({ where: { channelId: prepared.collection.id, processingStatus: 'completed' } }) === 0) {
+    return false;
+  }
+  const unit = await consumeFree({ kind: 'ip', ip: req.ip });
+  if (!unit) {
+    return false;
+  }
+  const result = await search.runSearch(prepared, restriction, { ...ANONYMOUS_QUERY_PRINCIPAL, allowedChannelIds: [] }, {
+    kind: 'anon', ip: req.ip, freeUnit: unit,
+  });
+  res.status(200).json(result);
+  return true;
+}
+
+/**
  * A fresh 402 for this request: re-priced now (a new quote for transcribe), with
  * PAYMENT-REQUIRED and the identical JSON body (R6). `error` names why a payment was not
  * accepted; `extraHeaders` carries a PAYMENT-RESPONSE on a refused settle.
@@ -385,7 +446,9 @@ export async function sendPaymentRequired(
   error?: string,
   extraHeaders: Record<string, string> = {}
 ): Promise<void> {
-  const priced = eligible.kind === 'transcribe' ? await priceTranscribe(req) : await priceQuery(eligible.collectionId);
+  const priced = eligible.kind === 'transcribe'
+    ? await priceTranscribe(req)
+    : eligible.kind === 'search' ? await priceSearch(eligible.slug) : await priceQuery(eligible.collectionId);
   const protocol = await import('../../services/x402/x402Protocol');
   const resourceUrl = `${config.publicOrigin}${req.originalUrl}`;
   const requirements = await protocol.buildRequirements({

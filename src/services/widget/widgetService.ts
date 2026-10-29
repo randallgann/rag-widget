@@ -45,6 +45,8 @@ interface QueryOptions {
   sessionId?: string;
   streaming?: boolean;
   onChunk?: (chunk: string) => void;
+  /** Restrict retrieval to these content_id tags (TC3 search); sent to chat-copilot only when non-empty. */
+  contentIds?: string[];
 }
 
 /**
@@ -222,7 +224,7 @@ class WidgetService {
    * Requires a valid session with chatId
    */
   async executeQuery(options: QueryOptions): Promise<QueryResult> {
-    const { widget, channel, question, sessionId, streaming, onChunk } = options;
+    const { widget, channel, question, sessionId, streaming, onChunk, contentIds } = options;
 
     // Session is required for queries
     if (!sessionId) {
@@ -271,7 +273,9 @@ class WidgetService {
         contextId,
         variables: [
           { key: 'messageType', value: 'Message' },
-          { key: 'systemPrompt', value: systemPrompt }
+          { key: 'systemPrompt', value: systemPrompt },
+          // TC3: chat-copilot restricts its transcript search to these content ids (absent: today's search).
+          ...(contentIds && contentIds.length > 0 ? [{ key: 'contentIds', value: JSON.stringify(contentIds) }] : [])
         ]
       };
 

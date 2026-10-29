@@ -59,6 +59,9 @@ data:
   X402_RETENTION_DAYS: "30"
   X402_RETENTION_SWEEP_MINUTES: "60"
   X402_RETENTION_BATCH: "50"
+  # House-collection search (TC3): POST /v1/search/talks answers from this collection (public id,
+  # not a secret). Unset or malformed, the search answers 503 and /.well-known/x402 omits it.
+  TALKS_COLLECTION_ID: "4282d397-a7f1-4e9f-bd3a-cdb4fc81887f"
   # The x402 routes' real-ip trusted_addresses: the k3s node's pod CIDR.
   # LEAD FILLS AT DEPLOY: kubectl get node -o jsonpath='{.items[0].spec.podCIDR}'
   # (apply-config.sh refuses this placeholder, so the configure Job fails loudly until set)

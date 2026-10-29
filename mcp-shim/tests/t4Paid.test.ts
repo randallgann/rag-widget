@@ -86,9 +86,9 @@ describe('paid MCP: the x402 key constants', () => {
     expect(MCP_PAYMENT_RESPONSE_META_KEY).toBe('x402/payment-response');
   });
 
-  it('only transcribe and query_collection are payable, and they say how', () => {
-    expect(TOOLS.filter((t) => t.payable).map((t) => t.name).sort()).toEqual(['query_collection', 'transcribe']);
-    for (const name of ['transcribe', 'query_collection']) {
+  it('only transcribe, query_collection and search_talks are payable, and they say how', () => {
+    expect(TOOLS.filter((t) => t.payable).map((t) => t.name).sort()).toEqual(['query_collection', 'search_talks', 'transcribe']);
+    for (const name of ['transcribe', 'query_collection', 'search_talks']) {
       const d = TOOLS.find((t) => t.name === name)!.description;
       expect(d).toContain(X402_PAYABLE);
       expect(d).not.toContain('API key required');

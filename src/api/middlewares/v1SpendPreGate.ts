@@ -1,6 +1,6 @@
 import { Request, Response, NextFunction } from 'express';
 import { budgetDenialProblem, checkQueryBudget, preGatePriceUsdMicros } from '../../services/programmaticApiKey/costGovernance';
-import { COLLECTION_QUERY_PATH, freePublicQueryAvailable } from '../../services/v1/publicAllowance';
+import { freePublicQueryAvailable, publicQueryTarget } from '../../services/v1/publicAllowance';
 import { problems } from './problemDetails';
 
 /**
@@ -30,8 +30,9 @@ export const v1SpendPreGate = async (req: Request, _res: Response, next: NextFun
       throw problems.unauthorized('Missing X-API-Key header.');
     }
 
-    const target = req.method === 'POST' ? COLLECTION_QUERY_PATH.exec(req.path) : null;
-    if (target && await freePublicQueryAvailable(target[1], principal.ownerUserId)) {
+    // A collection query, or a house-collection search (TC3), of a public collection.
+    const target = req.method === 'POST' ? publicQueryTarget(req.path) : null;
+    if (target && await freePublicQueryAvailable(target, principal.ownerUserId)) {
       return next();
     }
 
