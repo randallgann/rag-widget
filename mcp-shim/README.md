@@ -203,7 +203,7 @@ this entry lists the one `/mcp` remote. The remote must be publicly accessible (
 `/mcp`). The registry verifies the namespace in `name`, not control of the remote URL. The schema
 has **no** paid / x402 / pricing field, so the description carries that fact.
 
-**x402 Bazaar.** The HTTP resources (`/v1/transcribe`, `/v1/collections/{id}/query`) are
+**x402 Bazaar.** The HTTP resources (`/v1/transcribe`, `/v1/collections/{id}/query`, `/v1/search/talks`) are
 catalogued automatically by the CDP facilitator after a settled mainnet payment whose
 `PaymentRequired` carries `extensions.bazaar` (T3); nothing to register, and it can be checked
 read-only with the CDP discovery listing (`GET …/x402/discovery/resources`, cited in
