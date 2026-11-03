@@ -14,7 +14,7 @@ import {
 import {
   AllowanceStatus,
   allowanceResetsAt,
-  consumeFreeWeb,
+  consumeFreeWebResult,
   freePublicQueryAvailable,
   remainingFree,
 } from '../../services/v1/publicAllowance';
@@ -32,7 +32,8 @@ import type { ProgrammaticPrincipal } from '../../types/programmaticApi';
  *
  * Anonymous: the WEB allowance (its own Redis keys, 10/IP and 1,000/day by default), then a
  * 402 `web_allowance_reached` that is a sign-in prompt, never an x402 payment document (no
- * PAYMENT-REQUIRED, no `accepts`). Signed in (the dashboard's Bearer): the account allowance,
+ * PAYMENT-REQUIRED, no `accepts`). When Redis cannot tell (#52) it is a 503
+ * `web_allowance_unavailable` with Retry-After: still not free, but not "used up" either. Signed in (the dashboard's Bearer): the account allowance,
  * then $0.02 from the wallet, behind the same pre-gate as /v1, else 402 insufficient balance.
  * Every outcome writes a collection_query_events row with source 'web' (refusals as 'refused').
  */
@@ -75,6 +76,21 @@ export function webAllowanceReached(status: AllowanceStatus, pagePath: string): 
       resets_at: allowanceResetsAt(),
       sign_in_url: signInUrl(pagePath),
     },
+  });
+}
+
+/**
+ * The web allowance could not be read (#52): Redis is not connected yet or failed. Not "used up":
+ * nothing was asked and nothing refused, so it is a short 503 with Retry-After, never the sign-in card.
+ */
+export function webAllowanceUnavailable(): ProblemError {
+  return new ProblemError({
+    status: 503,
+    title: 'Search is briefly unavailable',
+    detail: 'Try again in a moment.',
+    typeSlug: 'web-allowance-unavailable',
+    retryAfterSeconds: 10,
+    extensions: { code: 'web_allowance_unavailable' },
   });
 }
 
@@ -125,13 +141,18 @@ export const postPublicSearch = async (req: Request, res: Response, next: NextFu
         res.json(pageAnswer(emptySearchResult(), await remainingFree({ kind: 'anon', ip: req.ip })));
         return;
       }
-      const unit = await consumeFreeWeb(req.ip);
-      if (!unit) {
+      const free = await consumeFreeWebResult(req.ip);
+      if (!free.ok && free.reason === 'unavailable') {
+        // #52: Redis cannot tell (e.g. a pod's first seconds). No key touched, no event: a retry, not a refusal.
+        logger.warn('public search: the web allowance is unavailable (Redis); answering 503');
+        throw webAllowanceUnavailable();
+      }
+      if (!free.ok) {
         await recordRefusal(prepared.collection.id, 'anon', null, req.ip);
         throw webAllowanceReached(await remainingFree({ kind: 'anon', ip: req.ip }), pagePath);
       }
       const result = await runSearch(prepared, restriction, { ...WEB_ANONYMOUS_PRINCIPAL, allowedChannelIds: [] }, {
-        kind: 'anon', ip: req.ip, freeUnit: unit, source: 'web',
+        kind: 'anon', ip: req.ip, freeUnit: free.unit, source: 'web',
       });
       res.json(pageAnswer(result, await remainingFree({ kind: 'anon', ip: req.ip })));
       return;

@@ -223,12 +223,37 @@ describe('anonymous search (the web allowance)', () => {
     expect(third.body.code).toBe('web_allowance_reached');
   });
 
-  it('Redis down: no free search (fail closed), still a sign-in prompt', async () => {
+  it('#52: Redis unable to tell is a 503 with Retry-After, not the sign-in prompt: nothing asked, no event, no key', async () => {
     redisUp = false;
     const res = await anon().search({ question: 'q' });
-    expect(res.status).toBe(402);
-    expect(res.body.code).toBe('web_allowance_reached');
+    expect(res.status).toBe(503);
+    expect(res.headers['retry-after']).toBe('10');
+    expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
+    expect(res.body).toMatchObject({
+      type: expect.stringMatching(/\/web-allowance-unavailable$/), code: 'web_allowance_unavailable',
+      title: 'Search is briefly unavailable', detail: 'Try again in a moment.',
+    });
+    expect(res.body).not.toHaveProperty('sign_in_url');
     expect(mockExecute).not.toHaveBeenCalled();
+    expect(events).toEqual([]);
+    expect(counters.size).toBe(0);
+  });
+
+  it('#52: a Redis error on the consume is the same 503; a real 0 grant is still the 402', async () => {
+    const original = fakeRedis.eval;
+    fakeRedis.eval = async () => { throw new Error('connection is closed'); };
+    try {
+      const res = await anon().search({ question: 'q' });
+      expect(res.status).toBe(503);
+      expect(res.body.code).toBe('web_allowance_unavailable');
+      expect(events).toEqual([]);
+    } finally {
+      fakeRedis.eval = original;
+    }
+    process.env.PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY = '0';
+    const exhausted = await anon().search({ question: 'q' });
+    expect(exhausted.status).toBe(402);
+    expect(exhausted.body.code).toBe('web_allowance_reached');
   });
 
   it('a failed answer gives the unit back', async () => {
@@ -372,6 +397,12 @@ describe('GET /:slug/meta', () => {
     await anon().meta();
     await signedIn().meta();
     expect(mockSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('#52: with Redis unable to tell, the allowance is remaining null ("unknown"), not 0', async () => {
+    redisUp = false;
+    expect((await anon().meta()).body.allowance).toEqual({ kind: 'anon', limit: 10, remaining: null });
+    expect((await signedIn().meta()).body.allowance).toEqual({ kind: 'account', limit: 20, remaining: null });
   });
 
   it('a summary failure is 503; an unknown slug 404', async () => {

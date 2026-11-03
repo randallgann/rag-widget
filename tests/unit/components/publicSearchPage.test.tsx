@@ -79,6 +79,9 @@ describe('helpers', () => {
     expect(problemOf(402, { type: 'https://api.llmexpert.io/errors/insufficient-balance', balance_usd: '0.00' })).toEqual({ kind: 'funds', balance: '0.00' });
     expect(problemOf(400, { detail: 'x', errors: [{ field: 'filters.conference', message: 'must be one of: a, b' }] })).toEqual({ kind: 'invalid', message: 'must be one of: a, b' });
     expect(problemOf(500, null).kind).toBe('error');
+    // #52
+    expect(problemOf(503, { code: 'web_allowance_unavailable' })).toEqual({ kind: 'unavailable' });
+    expect(problemOf(503, null)).toEqual({ kind: 'unavailable' });
   });
 });
 
@@ -170,6 +173,27 @@ describe('the page', () => {
     expect(calls).toEqual([]);
     rerender(<PublicSearchPage slug="talks" pagePath="/talks" isAuthenticated isAuthLoading={false} authenticatedFetch={authenticatedFetch} />);
     await waitFor(() => expect(calls[0]?.via).toBe('auth'));
+  });
+
+  it('#52: a 503 shows "briefly unavailable" with Retry (re-running the same question), never the sign-in card', async () => {
+    let attempts = 0;
+    searchResponse = () => (++attempts === 1 ? json(503, { code: 'web_allowance_unavailable', title: 'Search is briefly unavailable' }) : json(200, ANSWER));
+    window.history.replaceState({}, '', '/talks?q=evals');
+    renderPage();
+    const card = await screen.findByTestId('problem');
+    expect(card).toHaveTextContent('Search is briefly unavailable. Try again in a moment.');
+    expect(screen.queryByRole('link', { name: 'Sign in or create an account' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    expect(await screen.findByTestId('answer')).toBeInTheDocument();
+    expect(calls.filter(c => c.url === '/api/public/search/talks').map(c => c.body)).toEqual([{ question: 'evals' }, { question: 'evals' }]);
+  });
+
+  it('#52: the counter is hidden while the allowance is unknown (remaining null)', async () => {
+    const metaUnknown = { ...META, allowance: { kind: 'anon', limit: 10, remaining: null } };
+    (globalThis as { fetch: unknown }).fetch = jest.fn((url: string) => (url.endsWith('/meta') ? json(200, metaUnknown) : json(200, ANSWER)));
+    renderPage();
+    await screen.findByText('Conference Talks 2026');
+    expect(screen.queryByTestId('allowance')).toBeNull();
   });
 
   it('an empty filter match says nothing was charged', async () => {

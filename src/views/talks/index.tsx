@@ -26,7 +26,7 @@ export interface PublicSearchPageProps {
 }
 
 interface Conference { slug: string; label: string; count: number }
-interface Allowance { kind: 'anon' | 'account'; limit: number; remaining: number }
+interface Allowance { kind: 'anon' | 'account'; limit: number; remaining: number | null }
 interface Meta {
   slug: string;
   title: string;
@@ -62,6 +62,7 @@ export interface SearchFilters { conference?: string; year?: number; speaker?: s
 export type SearchProblem =
   | { kind: 'allowance'; limit: number }
   | { kind: 'funds'; balance: string }
+  | { kind: 'unavailable' }
   | { kind: 'invalid'; message: string }
   | { kind: 'error'; message: string };
 
@@ -114,6 +115,8 @@ export function problemOf(status: number, body: Record<string, unknown> | null):
   if (status === 402 && typeof body?.type === 'string' && body.type.endsWith('/insufficient-balance')) {
     return { kind: 'funds', balance: typeof body.balance_usd === 'string' ? body.balance_usd : '0.00' };
   }
+  // #52: the allowance could not be read (Redis); a retry, never the sign-in card.
+  if (status === 503 || body?.code === 'web_allowance_unavailable') return { kind: 'unavailable' };
   if (status === 400) {
     const errors = Array.isArray(body?.errors) ? (body!.errors as Array<{ message?: string }>).map(e => e.message).filter(Boolean) : [];
     return { kind: 'invalid', message: errors.length ? errors.join(' ') : String(body?.detail ?? 'The search is not valid.') };
@@ -331,7 +334,7 @@ const PublicSearchPage: React.FC<PublicSearchPageProps> = ({ slug, pagePath, isA
               />
             </div>
           </div>
-          {allowance && (
+          {allowance && allowance.remaining !== null && (
             <p className="text-sm text-muted-foreground" data-testid="allowance">
               {allowance.remaining > 0
                 ? `${allowance.remaining} free search${allowance.remaining === 1 ? '' : 'es'} left today`
@@ -370,6 +373,12 @@ const PublicSearchPage: React.FC<PublicSearchPageProps> = ({ slug, pagePath, isA
                 <p className="mt-1 text-muted-foreground">Today&apos;s free searches are used; each search costs $0.02.</p>
                 <a href="/settings/billing" className="mt-4 inline-block rounded-lg bg-primary px-4 py-2 font-semibold text-primary-foreground">Top up</a>
               </>
+            )}
+            {problem.kind === 'unavailable' && (
+              <p>
+                Search is briefly unavailable. Try again in a moment.{' '}
+                <button type="button" className={linkClass} onClick={() => void search(question, filters, false)}>Retry</button>
+              </p>
             )}
             {(problem.kind === 'invalid' || problem.kind === 'error') && (
               <p>

@@ -23,7 +23,8 @@ jest.mock('../../../../src/config/redis', () => ({
 jest.mock('../../../../src/config/logger', () => ({ __esModule: true, logger: { info: jest.fn(), debug: jest.fn(), warn: jest.fn(), error: jest.fn() } }));
 
 import {
-  allowanceResetsAt, consumeFreeWeb, DEFAULT_WEB_ALLOWANCE, FREE_CONSUME_LUA, ipHash, remainingFree, utcDay, webAllowanceLimits,
+  allowanceResetsAt, consumeFree, consumeFreeResult, consumeFreeWeb, consumeFreeWebResult, DEFAULT_WEB_ALLOWANCE, FREE_CONSUME_LUA, ipHash,
+  peekFree, peekFreeResult, remainingFree, utcDay, webAllowanceLimits,
 } from '../../../../src/services/v1/publicAllowance';
 
 const NOW = new Date('2026-11-03T15:00:00Z');
@@ -86,13 +87,50 @@ describe('remainingFree (the page\'s read; never consumes)', () => {
     expect(await remainingFree({ kind: 'account', userId: 'user-1' }, NOW, {})).toEqual({ kind: 'account', limit: 20, remaining: 15 });
   });
 
-  it('Redis down or no IP: 0 left, matching consume', async () => {
+  it('#52: no IP or the tier off is 0 left; Redis unable to tell is null ("unknown"), never a misleading 0', async () => {
     expect((await remainingFree({ kind: 'anon', ip: undefined }, NOW, {})).remaining).toBe(0);
+    expect((await remainingFree({ kind: 'anon', ip: '203.0.113.7' }, NOW, { PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: '0' })).remaining).toBe(0);
     redisUp = false;
-    expect((await remainingFree({ kind: 'anon', ip: '203.0.113.7' }, NOW, {})).remaining).toBe(0);
+    expect(await remainingFree({ kind: 'anon', ip: '203.0.113.7' }, NOW, {})).toEqual({ kind: 'anon', limit: 10, remaining: null });
+    expect((await remainingFree({ kind: 'account', userId: 'user-1' }, NOW, {})).remaining).toBeNull();
   });
 
   it('allowanceResetsAt is the next UTC midnight', () => {
     expect(allowanceResetsAt(NOW)).toBe('2026-11-04T00:00:00.000Z');
+  });
+});
+
+describe('#52: the result variants tell "used up" from "Redis cannot tell"', () => {
+  it('consumeFreeWebResult: ok on a grant, exhausted on a 0 grant / no IP / tier off, unavailable with no client or a throw', async () => {
+    expect(await consumeFreeWebResult('203.0.113.7', NOW, { PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: '1' })).toEqual({
+      ok: true, unit: { callerKey: `v1:free:web:ip:${ipHash('203.0.113.7')}:${day}`, globalKey: `v1:free:web:all:${day}` },
+    });
+    expect(await consumeFreeWebResult('203.0.113.7', NOW, { PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: '1' })).toEqual({ ok: false, reason: 'exhausted' });
+    expect(await consumeFreeWebResult(undefined, NOW, {})).toEqual({ ok: false, reason: 'exhausted' });
+    expect(await consumeFreeWebResult('203.0.113.8', NOW, { PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: '0' })).toEqual({ ok: false, reason: 'exhausted' });
+    mockEval.mockRejectedValueOnce(new Error('connection is closed'));
+    expect(await consumeFreeWebResult('203.0.113.9', NOW, {})).toEqual({ ok: false, reason: 'unavailable' });
+    redisUp = false;
+    expect(await consumeFreeWebResult('203.0.113.9', NOW, {})).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('consumeFreeResult / peekFreeResult (the API allowance) tell the same two apart', async () => {
+    expect(await consumeFreeResult({ kind: 'ip', ip: '203.0.113.7' }, NOW, { PUBLIC_FREE_QUERIES_PER_IP_DAY: '1' })).toMatchObject({ ok: true });
+    expect(await consumeFreeResult({ kind: 'ip', ip: '203.0.113.7' }, NOW, { PUBLIC_FREE_QUERIES_PER_IP_DAY: '1' })).toEqual({ ok: false, reason: 'exhausted' });
+    expect(await peekFreeResult({ kind: 'ip', ip: '203.0.113.7' }, NOW, { PUBLIC_FREE_QUERIES_PER_IP_DAY: '1' })).toEqual({ ok: false, reason: 'exhausted' });
+    expect(await peekFreeResult({ kind: 'user', userId: 'u2' }, NOW, {})).toEqual({ ok: true });
+    redisUp = false;
+    expect(await consumeFreeResult({ kind: 'user', userId: 'u2' }, NOW, {})).toEqual({ ok: false, reason: 'unavailable' });
+    expect(await peekFreeResult({ kind: 'user', userId: 'u2' }, NOW, {})).toEqual({ ok: false, reason: 'unavailable' });
+  });
+
+  it('the /v1 wrappers are unchanged: both reasons are "not free" (null / false), so an API caller still gets its 402', async () => {
+    redisUp = false;
+    expect(await consumeFree({ kind: 'ip', ip: '203.0.113.7' }, NOW, {})).toBeNull();
+    expect(await peekFree({ kind: 'user', userId: 'u2' }, NOW, {})).toBe(false);
+    expect(await consumeFreeWeb('203.0.113.7', NOW, {})).toBeNull();
+    redisUp = true;
+    mockEval.mockRejectedValueOnce(new Error('NOSCRIPT'));
+    expect(await consumeFree({ kind: 'ip', ip: '203.0.113.7' }, NOW, {})).toBeNull();
   });
 });

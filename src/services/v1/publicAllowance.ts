@@ -101,40 +101,66 @@ function globalKey(day: string): string {
   return `v1:free:all:${day}`;
 }
 
-/** Whether a free unit would be available now. Never consumes; false on any doubt. */
-export async function peekFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
-  const limits = allowanceLimits(env);
-  const day = utcDay(now);
-  const counter = callerCounter(caller, day, limits);
-  if (!counter || counter.limit <= 0 || limits.global <= 0) return false;
+/**
+ * Why no free unit (#52): 'exhausted' = none is left, or the tier gives none (a limit of 0, no caller
+ * identity); 'unavailable' = Redis cannot tell (no client yet, or the call threw). Both still mean
+ * "not free" (fail closed); a caller that shows people a message tells them apart.
+ */
+export type FreeResult = { ok: true; unit: FreeUnit } | { ok: false; reason: 'exhausted' | 'unavailable' };
+export type PeekResult = { ok: true } | { ok: false; reason: 'exhausted' | 'unavailable' };
+
+/** The shared consume: the caller's counter and its limit, and the global key and its limit. */
+async function consumeUnit(callerKey: string, callerLimit: number, globalCounterKey: string, globalLimit: number, label: string): Promise<FreeResult> {
+  if (callerLimit <= 0 || globalLimit <= 0) return { ok: false, reason: 'exhausted' };
   const redis = getRedisClient();
-  if (!redis) return false;
+  if (!redis) return { ok: false, reason: 'unavailable' };
   try {
-    const [mine, all] = await redis.mget(counter.key, globalKey(day));
-    return Number(mine ?? 0) < counter.limit && Number(all ?? 0) < limits.global;
+    const granted = await redis.eval(FREE_CONSUME_LUA, 2, callerKey, globalCounterKey,
+      String(callerLimit), String(globalLimit), String(FREE_COUNTER_TTL_SECONDS));
+    return Number(granted) === 1
+      ? { ok: true, unit: { callerKey, globalKey: globalCounterKey } }
+      : { ok: false, reason: 'exhausted' };
   } catch (error: unknown) {
-    logger.warn(`v1 public allowance: peek failed, treating as paid: ${error instanceof Error ? error.message : error}`);
-    return false;
+    logger.warn(`${label}: consume failed, treating as not free: ${error instanceof Error ? error.message : error}`);
+    return { ok: false, reason: 'unavailable' };
   }
 }
 
-/** Consume one free unit atomically. The unit, or null when none is left or Redis cannot tell. */
-export async function consumeFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeUnit | null> {
+/** peekFree, telling "none left" from "Redis cannot tell" (#52). Never consumes. */
+export async function peekFreeResult(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<PeekResult> {
   const limits = allowanceLimits(env);
   const day = utcDay(now);
   const counter = callerCounter(caller, day, limits);
-  if (!counter || counter.limit <= 0 || limits.global <= 0) return null;
+  if (!counter || counter.limit <= 0 || limits.global <= 0) return { ok: false, reason: 'exhausted' };
   const redis = getRedisClient();
-  if (!redis) return null;
-  const unit: FreeUnit = { callerKey: counter.key, globalKey: globalKey(day) };
+  if (!redis) return { ok: false, reason: 'unavailable' };
   try {
-    const granted = await redis.eval(FREE_CONSUME_LUA, 2, unit.callerKey, unit.globalKey,
-      String(counter.limit), String(limits.global), String(FREE_COUNTER_TTL_SECONDS));
-    return Number(granted) === 1 ? unit : null;
+    const [mine, all] = await redis.mget(counter.key, globalKey(day));
+    return Number(mine ?? 0) < counter.limit && Number(all ?? 0) < limits.global ? { ok: true } : { ok: false, reason: 'exhausted' };
   } catch (error: unknown) {
-    logger.warn(`v1 public allowance: consume failed, treating as paid: ${error instanceof Error ? error.message : error}`);
-    return null;
+    logger.warn(`v1 public allowance: peek failed, treating as paid: ${error instanceof Error ? error.message : error}`);
+    return { ok: false, reason: 'unavailable' };
   }
+}
+
+/** Whether a free unit would be available now. Never consumes; false on any doubt (the /v1 callers). */
+export async function peekFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  return (await peekFreeResult(caller, now, env)).ok;
+}
+
+/** consumeFree, telling "none left" from "Redis cannot tell" (#52). */
+export async function consumeFreeResult(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeResult> {
+  const limits = allowanceLimits(env);
+  const day = utcDay(now);
+  const counter = callerCounter(caller, day, limits);
+  if (!counter) return { ok: false, reason: 'exhausted' };
+  return consumeUnit(counter.key, counter.limit, globalKey(day), limits.global, 'v1 public allowance');
+}
+
+/** Consume one free unit atomically. The unit, or null when none is left or Redis cannot tell (the /v1 callers: both are "pay"). */
+export async function consumeFree(caller: FreeCaller, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeUnit | null> {
+  const result = await consumeFreeResult(caller, now, env);
+  return result.ok ? result.unit : null;
 }
 
 /** Give a consumed unit back (the query failed). Best effort: never throws. */
@@ -176,33 +202,32 @@ function webKeys(ip: string, day: string): { ipKey: string; allKey: string } {
   return { ipKey: `v1:free:web:ip:${ipHash(ip)}:${day}`, allKey: `v1:free:web:all:${day}` };
 }
 
+/** Consume one web unit for this IP atomically, telling "none left" from "Redis cannot tell" (#52). */
+export async function consumeFreeWebResult(ip: string | undefined, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeResult> {
+  if (!ip) return { ok: false, reason: 'exhausted' };
+  const limits = webAllowanceLimits(env);
+  const { ipKey, allKey } = webKeys(ip, utcDay(now));
+  return consumeUnit(ipKey, limits.perIp, allKey, limits.global, 'web allowance');
+}
+
 /** Consume one web unit for this IP atomically; null when none is left, the IP is unknown or Redis cannot tell. */
 export async function consumeFreeWeb(ip: string | undefined, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeUnit | null> {
-  const limits = webAllowanceLimits(env);
-  if (!ip || limits.perIp <= 0 || limits.global <= 0) return null;
-  const redis = getRedisClient();
-  if (!redis) return null;
-  const { ipKey, allKey } = webKeys(ip, utcDay(now));
-  try {
-    const granted = await redis.eval(FREE_CONSUME_LUA, 2, ipKey, allKey,
-      String(limits.perIp), String(limits.global), String(FREE_COUNTER_TTL_SECONDS));
-    return Number(granted) === 1 ? { callerKey: ipKey, globalKey: allKey } : null;
-  } catch (error: unknown) {
-    logger.warn(`web allowance: consume failed, treating as none left: ${error instanceof Error ? error.message : error}`);
-    return null;
-  }
+  const result = await consumeFreeWebResult(ip, now, env);
+  return result.ok ? result.unit : null;
 }
 
 export interface AllowanceStatus {
   kind: 'anon' | 'account';
   limit: number;
-  remaining: number;
+  /** null = unknown: Redis cannot tell right now (#52), so the page shows no count rather than "0 left". */
+  remaining: number | null;
 }
 
 /**
  * What is left today, for the page (never consumes). Anonymous: the IP's web counter (and 0 when
  * the global web cap is reached). Signed in: the account counter (and 0 when the API's global cap is
- * reached). On any doubt (no Redis, an error) remaining is 0, matching consume's fail-closed rule.
+ * reached). A tier that gives nothing (a limit of 0, no IP) is 0; when Redis cannot tell (no client,
+ * an error) remaining is null, "unknown" (#52), never a misleading 0.
  */
 export async function remainingFree(
   caller: { kind: 'anon'; ip: string | undefined } | { kind: 'account'; userId: string },
@@ -224,15 +249,16 @@ export async function remainingFree(
     globalLimit = api.global;
     keys = caller.userId ? [`v1:free:u:${caller.userId}:${day}`, globalKey(day)] : null;
   }
-  const status = (remaining: number): AllowanceStatus => ({ kind: caller.kind, limit, remaining: Math.max(0, remaining) });
+  const status = (remaining: number | null): AllowanceStatus => ({ kind: caller.kind, limit, remaining: remaining === null ? null : Math.max(0, remaining) });
+  if (!keys || limit <= 0 || globalLimit <= 0) return status(0);
   const redis = getRedisClient();
-  if (!keys || !redis || limit <= 0 || globalLimit <= 0) return status(0);
+  if (!redis) return status(null);
   try {
     const [mine, all] = await redis.mget(keys[0], keys[1]);
     return Number(all ?? 0) >= globalLimit ? status(0) : status(limit - Number(mine ?? 0));
   } catch (error: unknown) {
     logger.warn(`allowance status unavailable: ${error instanceof Error ? error.message : error}`);
-    return status(0);
+    return status(null);
   }
 }
 
