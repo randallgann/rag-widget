@@ -119,6 +119,7 @@ import telemetryRoutes from './api/routes/telemetryRoutes';
 import guardrailRoutes from './api/routes/guardrailRoutes';
 import evalRoutes from './api/routes/evalRoutes';
 import demoRoutes from './api/routes/demoRoutes';
+import publicSearchRoutes from './api/routes/publicSearchRoutes';
 import internalRoutes from './api/routes/internalRoutes';
 import v1Routes from './api/routes/v1Routes';
 import { wellKnownX402 } from './api/controllers/x402WellKnownController';
@@ -376,6 +377,9 @@ app.use('/api/v1/widget', publicWidgetRoutes);
 // Mounted AFTER express.json() so the JSON body is parsed for POST /paste-url
 app.use('/api/v1/demo', demoRoutes);
 
+// The public search page's API (#51): same-origin, no API key (anonymous or the session's Bearer)
+app.use('/api/public/search', publicSearchRoutes);
+
 // Internal service routes — authenticated via X-Internal-Service header (controller enforces)
 // NOT in the SPA fallback array — this is an API route for server-to-server calls
 app.use('/api/internal', internalRoutes);
@@ -396,7 +400,7 @@ app.use('/internal/v1', internalV1Routes);
 // SPA fallback routes
 // This sends the index.html for any route except API and static files,
 // allowing React Router to handle client-side routing
-app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/collections', '/collections/*', '/widgets', '/widgets/*', '/knowledge', '/knowledge/*', '/settings', '/settings/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*'], (req: Request, res: Response) => {
+app.get(['/', '/dashboard', '/dashboard/*', '/channels', '/channels/*', '/collections', '/collections/*', '/widgets', '/widgets/*', '/knowledge', '/knowledge/*', '/settings', '/settings/*', '/user-api-keys', '/user-api-keys/*', '/library', '/library/*', '/upload', '/upload/*', '/telemetry', '/telemetry/*', '/talks', '/talks/*', '/ai-career', '/ai-career/*'], (req: Request, res: Response) => {
   res.sendFile(path.join(__dirname, '../public/index.html'));
 });
 

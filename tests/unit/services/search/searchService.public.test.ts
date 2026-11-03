@@ -67,7 +67,7 @@ const houseOwner: ProgrammaticPrincipal = { ...keyed, keyId: 'key-owner', ownerU
 /** The facets read is a fake runner: no talk_metadata rows, so no facets. */
 const adapter = createTalksAdapter(async () => []);
 const prepared = (visibility: 'public' | 'private'): PreparedSearch => ({
-  house: { slug: 'talks', collectionId: TALKS, adapter: adapter as never, description: 'Search talks' },
+  house: { slug: 'talks', collectionId: TALKS, adapter: adapter as never, description: 'Search talks', title: 'Talks', exampleQuestions: [], pagePath: '/talks' },
   collection: { id: TALKS, userId: 'house-owner', kind: 'collection', visibility } as unknown as Channel,
   question: 'What about evals?',
   filters: { conference: 'pycon-us' },

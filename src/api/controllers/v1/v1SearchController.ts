@@ -3,6 +3,7 @@ import { logger } from '../../../config/logger';
 import { programmaticApiKeyService } from '../../../services/programmaticApiKey/programmaticApiKeyService';
 import { requireScope } from '../../../services/programmaticApiKey/authorization';
 import { authorizeSearch, prepareSearch, resolveSearch, runSearch } from '../../../services/search/searchService';
+import { isSynthesizedPrincipal } from '../../../types/programmaticApi';
 
 /**
  * POST /v1/search/{slug} (scope: query; TC3, TALKS_COLLECTION_PLAN.md §11): a house collection's
@@ -23,7 +24,7 @@ export const postSearch = async (req: Request, res: Response, next: NextFunction
       ip: req.ip,
     });
 
-    if (principal.authMode !== 'x402') {
+    if (!isSynthesizedPrincipal(principal)) {
       programmaticApiKeyService.recordUsage(principal.keyId, req.ip).catch(err => {
         logger.warn(`Failed to record key usage: ${err.message}`);
       });

@@ -25,18 +25,29 @@ export interface ProgrammaticPrincipal {
    * the x402 rail's payer (keyId 'x402', ruling R1) or a collection token (keyId 'ct').
    * Neither has a programmatic_api_keys row, so key-only writes (allowlist rows, usage
    * stamps) are skipped for it.
+   * 'web' (#51) = a dashboard session searching a public house collection from the /talks page
+   * (keyId 'web'): the account is real, but there is no key row either.
    */
-  authMode?: 'api_key' | 'x402';
+  authMode?: 'api_key' | 'x402' | 'web';
+}
+
+/**
+ * True for a principal the app synthesized rather than loaded from a programmatic_api_keys row
+ * (authMode 'x402' or 'web'). Such a principal has no key row: no usage stamp, no allowlist row,
+ * no per-key spend counter, and its sentinel key id never reaches an api_key_id column.
+ */
+export function isSynthesizedPrincipal(principal: ProgrammaticPrincipal): boolean {
+  return principal.authMode === 'x402' || principal.authMode === 'web';
 }
 
 /**
  * The programmatic_api_keys.id to attribute a write to, or null. A synthesized principal
- * (authMode 'x402': the payer or a collection token) has no key row, and the sentinel key id
- * must never reach an api_key_id column (finding F13: ingest_jobs and token_transactions both
- * reference programmatic_api_keys).
+ * (authMode 'x402': the payer or a collection token; 'web': a /talks session) has no key row,
+ * and the sentinel key id must never reach an api_key_id column (finding F13: ingest_jobs and
+ * token_transactions both reference programmatic_api_keys).
  */
 export function attributedKeyId(principal: ProgrammaticPrincipal): string | null {
-  return principal.authMode === 'x402' ? null : principal.keyId;
+  return isSynthesizedPrincipal(principal) ? null : principal.keyId;
 }
 
 export type ProgrammaticAction = ProgrammaticApiKeyScope;

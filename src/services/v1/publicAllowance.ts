@@ -148,6 +148,99 @@ export async function refundFree(unit: FreeUnit): Promise<void> {
   }
 }
 
+/**
+ * The web allowance (#51): anonymous searches from the /talks page (POST /api/public/search/:slug),
+ * on their OWN counters, so the page and the /v1 API never spend each other's free units:
+ *
+ *   v1:free:web:ip:{ipHash}:{yyyymmdd}  per client IP   (PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY, 10)
+ *   v1:free:web:all:{yyyymmdd}          global, web only (PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY, 1000)
+ *
+ * Same Lua, same TTL, same fail-closed rule and same refund as the API's allowance. A signed-in
+ * visitor uses the account allowance (v1:free:u:…), unchanged.
+ */
+export interface WebAllowanceLimits {
+  perIp: number;
+  global: number;
+}
+
+export const DEFAULT_WEB_ALLOWANCE: Readonly<WebAllowanceLimits> = Object.freeze({ perIp: 10, global: 1000 });
+
+export function webAllowanceLimits(env: NodeJS.ProcessEnv = process.env): WebAllowanceLimits {
+  return {
+    perIp: readLimit(env, 'PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY', DEFAULT_WEB_ALLOWANCE.perIp),
+    global: readLimit(env, 'PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY', DEFAULT_WEB_ALLOWANCE.global),
+  };
+}
+
+function webKeys(ip: string, day: string): { ipKey: string; allKey: string } {
+  return { ipKey: `v1:free:web:ip:${ipHash(ip)}:${day}`, allKey: `v1:free:web:all:${day}` };
+}
+
+/** Consume one web unit for this IP atomically; null when none is left, the IP is unknown or Redis cannot tell. */
+export async function consumeFreeWeb(ip: string | undefined, now: Date = new Date(), env: NodeJS.ProcessEnv = process.env): Promise<FreeUnit | null> {
+  const limits = webAllowanceLimits(env);
+  if (!ip || limits.perIp <= 0 || limits.global <= 0) return null;
+  const redis = getRedisClient();
+  if (!redis) return null;
+  const { ipKey, allKey } = webKeys(ip, utcDay(now));
+  try {
+    const granted = await redis.eval(FREE_CONSUME_LUA, 2, ipKey, allKey,
+      String(limits.perIp), String(limits.global), String(FREE_COUNTER_TTL_SECONDS));
+    return Number(granted) === 1 ? { callerKey: ipKey, globalKey: allKey } : null;
+  } catch (error: unknown) {
+    logger.warn(`web allowance: consume failed, treating as none left: ${error instanceof Error ? error.message : error}`);
+    return null;
+  }
+}
+
+export interface AllowanceStatus {
+  kind: 'anon' | 'account';
+  limit: number;
+  remaining: number;
+}
+
+/**
+ * What is left today, for the page (never consumes). Anonymous: the IP's web counter (and 0 when
+ * the global web cap is reached). Signed in: the account counter (and 0 when the API's global cap is
+ * reached). On any doubt (no Redis, an error) remaining is 0, matching consume's fail-closed rule.
+ */
+export async function remainingFree(
+  caller: { kind: 'anon'; ip: string | undefined } | { kind: 'account'; userId: string },
+  now: Date = new Date(),
+  env: NodeJS.ProcessEnv = process.env
+): Promise<AllowanceStatus> {
+  const day = utcDay(now);
+  let limit: number;
+  let globalLimit: number;
+  let keys: [string, string] | null;
+  if (caller.kind === 'anon') {
+    const web = webAllowanceLimits(env);
+    limit = web.perIp;
+    globalLimit = web.global;
+    keys = caller.ip ? (({ ipKey, allKey }) => [ipKey, allKey] as [string, string])(webKeys(caller.ip, day)) : null;
+  } else {
+    const api = allowanceLimits(env);
+    limit = api.perUser;
+    globalLimit = api.global;
+    keys = caller.userId ? [`v1:free:u:${caller.userId}:${day}`, globalKey(day)] : null;
+  }
+  const status = (remaining: number): AllowanceStatus => ({ kind: caller.kind, limit, remaining: Math.max(0, remaining) });
+  const redis = getRedisClient();
+  if (!keys || !redis || limit <= 0 || globalLimit <= 0) return status(0);
+  try {
+    const [mine, all] = await redis.mget(keys[0], keys[1]);
+    return Number(all ?? 0) >= globalLimit ? status(0) : status(limit - Number(mine ?? 0));
+  } catch (error: unknown) {
+    logger.warn(`allowance status unavailable: ${error instanceof Error ? error.message : error}`);
+    return status(0);
+  }
+}
+
+/** The next UTC midnight, when every allowance rolls. */
+export function allowanceResetsAt(now: Date = new Date()): string {
+  return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + 1)).toISOString();
+}
+
 /** POST /v1/collections/{id}/query, as the pre-gates see the path (with or without the /v1 prefix). */
 export const COLLECTION_QUERY_PATH = /^(?:\/v1)?\/collections\/([^/]+)\/query\/?$/;
 

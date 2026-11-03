@@ -1,6 +1,6 @@
 import { problems, ProblemFieldError } from '../../../api/middlewares/problemDetails';
 import { TALK_SOURCES } from '../../../scripts/talks/sources';
-import type { SearchAdapter, SearchFilterField, SearchRestriction } from '../houseCollections';
+import type { SearchAdapter, SearchFilterField, SearchRestriction, SearchSummary } from '../houseCollections';
 
 /**
  * The Conference Talks adapter (TC3; TALKS_COLLECTION_PLAN.md §11.2): filters on talk_metadata
@@ -110,6 +110,45 @@ export function createTalksAdapter(run: SqlRunner = defaultRunner): SearchAdapte
       return {
         videoIds: rows.map(r => String(r.video_id)),
         youtubeIds: rows.map(r => r.youtube_id).filter((id): id is string => typeof id === 'string' && id.length > 0),
+      };
+    },
+
+    /**
+     * The page's header and filter values (#51): the talks with metadata in this collection, per
+     * conference (in §3 order, labelled with the conference name) and the years. One query.
+     */
+    async summary(collectionId: string): Promise<SearchSummary> {
+      const rows = await run(
+        'SELECT tm.conference_slug, MIN(tm.conference) AS conference, tm.year, COUNT(*)::int AS n '
+        + 'FROM talk_metadata tm JOIN videos v ON v.id = tm.video_id '
+        + 'WHERE tm.collection_id = :collectionId AND v.channel_id = :collectionId '
+        + 'GROUP BY tm.conference_slug, tm.year',
+        { collectionId },
+      );
+      const bySlug = new Map<string, { slug: string; label: string; count: number }>();
+      const years = new Set<number>();
+      let count = 0;
+      for (const r of rows) {
+        const slug = String(r.conference_slug);
+        const n = Number(r.n) || 0;
+        count += n;
+        years.add(Number(r.year));
+        const entry = bySlug.get(slug) ?? { slug, label: String(r.conference), count: 0 };
+        entry.count += n;
+        bySlug.set(slug, entry);
+      }
+      const order = (slug: string) => {
+        const i = TALK_CONFERENCES.indexOf(slug);
+        return i === -1 ? TALK_CONFERENCES.length : i;
+      };
+      const conferences = [...bySlug.values()].sort((a, b) => order(a.slug) - order(b.slug) || a.slug.localeCompare(b.slug));
+      const sortedYears = [...years].filter(Number.isFinite).sort((a, b) => a - b);
+      const yearText = sortedYears.length === 1 ? `${sortedYears[0]}` : sortedYears.length > 1 ? `${sortedYears[0]}–${sortedYears[sortedYears.length - 1]}` : '';
+      return {
+        count,
+        tagline: `Ask ${count} talks from ${conferences.length} conference${conferences.length === 1 ? '' : 's'}${yearText ? ` of ${yearText}` : ''}`,
+        conferences,
+        years: sortedYears,
       };
     },
 

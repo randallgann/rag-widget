@@ -16,7 +16,7 @@ import {
   ensureKnowledgeContext,
   collectionName,
 } from '../../../services/context/knowledgeContextResolver';
-import { ProgrammaticPrincipal } from '../../../types/programmaticApi';
+import { ProgrammaticPrincipal, isSynthesizedPrincipal } from '../../../types/programmaticApi';
 import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
 import { mapCollection, mapJob } from './mappers';
 import { listChannelsOfKind, videoCountsByChannel } from './v1ChannelController';
@@ -32,9 +32,9 @@ import { validateCreateChannelBody } from './v1WriteController';
 
 const MAX_QUERY_LENGTH = 4000;
 
-/** Stamp the key's last use. An x402 principal (R1) has no key row, so nothing to stamp. */
+/** Stamp the key's last use. A synthesized principal (x402, web) has no key row, so nothing to stamp. */
 function recordUsageQuietly(principal: ProgrammaticPrincipal, ip?: string): void {
-  if (principal.authMode === 'x402') return;
+  if (isSynthesizedPrincipal(principal)) return;
   programmaticApiKeyService.recordUsage(principal.keyId, ip).catch(err => {
     logger.warn(`Failed to record key usage: ${err.message}`);
   });
@@ -76,8 +76,8 @@ export async function createCollectionRow(
       knowledgeContextId: kc.id,
     }, { transaction: t });
 
-    // An x402 principal (R1) has no key row to allowlist; it owns by user id.
-    if (!principal.allChannels && principal.authMode !== 'x402') {
+    // A synthesized principal (R1) has no key row to allowlist; it owns by user id.
+    if (!principal.allChannels && !isSynthesizedPrincipal(principal)) {
       await ApiKeyChannel.create({ apiKeyId: principal.keyId, channelId: created.id }, { transaction: t });
     }
     // Lazy: keeps the token model out of this controller's import graph until it is used.

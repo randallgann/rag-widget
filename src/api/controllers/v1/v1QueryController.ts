@@ -5,6 +5,7 @@ import { v1QueryService } from '../../../services/v1/v1QueryService';
 import { problems, ProblemFieldError } from '../../middlewares/problemDetails';
 import { SOURCE_TYPES } from './mappers';
 import { logger } from '../../../config/logger';
+import { isSynthesizedPrincipal } from '../../../types/programmaticApi';
 
 const MAX_QUERY_LENGTH = 4000;
 
@@ -70,9 +71,9 @@ export const postQuery = async (req: Request, res: Response, next: NextFunction)
       sessionId: body.session_id
     });
 
-    // Fire-and-forget: bump last_used_at + audit trail. A synthesized principal (x402 payer
-    // or collection token) has no key row to stamp (R1, F13).
-    if (principal.authMode !== 'x402') {
+    // Fire-and-forget: bump last_used_at + audit trail. A synthesized principal (x402 payer,
+    // collection token, web session) has no key row to stamp (R1, F13).
+    if (!isSynthesizedPrincipal(principal)) {
       programmaticApiKeyService.recordUsage(principal.keyId, req.ip).catch(err => {
         logger.warn(`Failed to record key usage: ${err.message}`);
       });

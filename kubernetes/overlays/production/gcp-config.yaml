@@ -62,6 +62,10 @@ data:
   # House-collection search (TC3): POST /v1/search/talks answers from this collection (public id,
   # not a secret). Unset or malformed, the search answers 503 and /.well-known/x402 omits it.
   TALKS_COLLECTION_ID: "4282d397-a7f1-4e9f-bd3a-cdb4fc81887f"
+  # The public search page's anonymous allowance (#51), separate from the /v1 API's: free searches
+  # per client IP per UTC day, and for all web visitors together. Signed-in visitors use their account's.
+  PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: "10"
+  PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY: "1000"
   # The x402 routes' real-ip trusted_addresses: the k3s node's pod CIDR.
   # LEAD FILLS AT DEPLOY: kubectl get node -o jsonpath='{.items[0].spec.podCIDR}'
   # (apply-config.sh refuses this placeholder, so the configure Job fails loudly until set)

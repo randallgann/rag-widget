@@ -335,6 +335,16 @@ patches:
               configMapKeyRef:
                 name: gcp-config
                 key: TALKS_COLLECTION_ID
+          - name: PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY
+          - name: PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY
+            valueFrom:
+              configMapKeyRef:
+                name: gcp-config
+                key: PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY
           - name: CDP_API_KEY_ID
             valueFrom:
               secretKeyRef:

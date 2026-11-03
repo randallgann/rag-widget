@@ -8,7 +8,7 @@ import Channel from '../../db/models/Channel';
 import IngestJob, { IngestJobStatus, IngestRejection } from '../../db/models/IngestJob';
 import Video from '../../db/models/Video';
 import { problems, ProblemError } from '../../api/middlewares/problemDetails';
-import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
+import { ProgrammaticPrincipal, attributedKeyId, isSynthesizedPrincipal } from '../../types/programmaticApi';
 import { InsufficientBalanceError, tokenTrackingService } from '../billing/tokenTrackingService';
 import { budgetDenialProblem, checkIngestBudget, recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { sourceList } from './sourceList';
@@ -860,7 +860,7 @@ class IngestJobService {
       if (microsDebited > 0) {
         await tokenTrackingService.broadcastBalanceUpdate(principal.ownerUserId);
         // Key spend counters are per key; a payer has none (F13).
-        if (principal.authMode !== 'x402') {
+        if (!isSynthesizedPrincipal(principal)) {
           await recordSpendInRedis(principal.keyId, microsDebited);
         }
       }

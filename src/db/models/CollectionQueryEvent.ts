@@ -8,10 +8,15 @@ import sequelize from '../../config/db';
  * account, an x402 payer, or an anonymous keyless caller), whether it was free or paid,
  * and the fee. Private collections write nothing. ipHash is the sha256 hex of the client
  * IP: pseudonymous, not anonymous. v1 code imports this model lazily (await import).
+ *
+ * Migration 022 (#51): `source` ('v1' default | 'web', the public search page) and the 'refused'
+ * outcome (a web search refused for the visitor's allowance). The /v1 writers never name `source`
+ * (recordPublicQueryEvent leaves it out of the insert), so they work with or without 022.
  */
 
 export type CollectionQueryCallerKind = 'key' | 'payer' | 'anon';
-export type CollectionQueryOutcome = 'free' | 'paid' | 'uncharged' | 'failed';
+export type CollectionQueryOutcome = 'free' | 'paid' | 'uncharged' | 'failed' | 'refused';
+export type CollectionQuerySource = 'v1' | 'web';
 
 export interface CollectionQueryEventAttributes {
   id: string;
@@ -24,12 +29,13 @@ export interface CollectionQueryEventAttributes {
   outcome: CollectionQueryOutcome;
   feeUsdMicros: number;
   x402PaymentId: string | null;
+  source: CollectionQuerySource;
   createdAt: Date;
 }
 
 interface CollectionQueryEventCreationAttributes
   extends Optional<CollectionQueryEventAttributes,
-    'id' | 'createdAt' | 'userId' | 'apiKeyId' | 'payerAddress' | 'ipHash' | 'feeUsdMicros' | 'x402PaymentId'> {}
+    'id' | 'createdAt' | 'userId' | 'apiKeyId' | 'payerAddress' | 'ipHash' | 'feeUsdMicros' | 'x402PaymentId' | 'source'> {}
 
 class CollectionQueryEvent
   extends Model<CollectionQueryEventAttributes, CollectionQueryEventCreationAttributes>
@@ -45,6 +51,7 @@ class CollectionQueryEvent
   public outcome!: CollectionQueryOutcome;
   public feeUsdMicros!: number;
   public x402PaymentId!: string | null;
+  public source!: CollectionQuerySource;
   public createdAt!: Date;
 }
 
@@ -101,6 +108,13 @@ CollectionQueryEvent.init(
       type: DataTypes.UUID,
       allowNull: true,
       field: 'x402_payment_id'
+    },
+    source: {
+      // Migration 022; the database default is 'v1'. No model default, so an insert that leaves it
+      // out (every /v1 writer) does not name the column at all.
+      type: DataTypes.TEXT,
+      allowNull: true,
+      field: 'source'
     },
     createdAt: {
       type: DataTypes.DATE,

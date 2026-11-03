@@ -293,7 +293,7 @@ describe('ingress (both files) and the overlay', () => {
     const rendered = execFileSync('kustomize', ['build', path.join(ROOT, 'kubernetes/overlays/k3s')], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
     const docs = rendered.split(/^---$/m);
     const api = docs.find(d => /kind: Deployment/.test(d) && /\n {2}name: api-service\n/.test(d))!;
-    for (const key of ['X402_ENABLED', 'X402_NETWORK', 'X402_PAY_TO', 'X402_FACILITATOR_URL', 'X402_PUBLIC_ORIGIN', 'X402_MAX_TIMEOUT_SECONDS', 'X402_RPC_URL', 'X402_RETENTION_DAYS', 'X402_RETENTION_SWEEP_MINUTES', 'X402_RETENTION_BATCH', 'TALKS_COLLECTION_ID']) {
+    for (const key of ['X402_ENABLED', 'X402_NETWORK', 'X402_PAY_TO', 'X402_FACILITATOR_URL', 'X402_PUBLIC_ORIGIN', 'X402_MAX_TIMEOUT_SECONDS', 'X402_RPC_URL', 'X402_RETENTION_DAYS', 'X402_RETENTION_SWEEP_MINUTES', 'X402_RETENTION_BATCH', 'TALKS_COLLECTION_ID', 'PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY', 'PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY']) {
       expect(api).toMatch(new RegExp(`- name: ${key}\\n\\s+valueFrom:\\n\\s+configMapKeyRef:\\n\\s+key: ${key}\\n\\s+name: gcp-config`));
     }
     for (const key of ['CDP_API_KEY_ID', 'CDP_API_KEY_SECRET']) {
@@ -306,6 +306,8 @@ describe('ingress (both files) and the overlay', () => {
     expect(cm).toMatch(/X402_PAY_TO: "?0xE83376A42D248166Df738112D922fb4f9a656B30"?/);
     expect(cm).toMatch(/X402_NETWORK: eip155:8453\n/); // production is Base mainnet (lead, 1f6bf39)
     expect(cm).toMatch(/TALKS_COLLECTION_ID: "?4282d397-a7f1-4e9f-bd3a-cdb4fc81887f"?\n/); // TC3
+    expect(cm).toMatch(/PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY: "10"\n/); // #51
+    expect(cm).toMatch(/PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY: "1000"\n/);
     const routes = docs.find(d => /kind: ConfigMap/.test(d) && /name: apisix-config/.test(d))!;
     for (const f of ['mcp-shim.json', 'mcp-shim-keyed.json', 'v1-x402-pay.json', 'v1-x402-read.json', 'well-known.json']) expect(routes).toContain(`${f}: `);
     expect(docs.find(d => /kind: Ingress/.test(d) && /\n {2}name: rag-widget-ingress\n/.test(d))).toMatch(/nginx\.ingress\.kubernetes\.io\/proxy-buffer-size: "?16k"?\n/);

@@ -14,13 +14,13 @@ import {
 } from '../../../services/context/knowledgeContextResolver';
 import sequelize from '../../../config/db';
 import { parseYouTubeUrl } from '../../../services/youtube/urlResolver';
-import type { ProgrammaticPrincipal } from '../../../types/programmaticApi';
+import { isSynthesizedPrincipal, type ProgrammaticPrincipal } from '../../../types/programmaticApi';
 
 const MAX_TITLE_LENGTH = 255;
 
 /** Stamp the key's last use. A synthesized principal (R1, F13) has no key row to stamp. */
 function recordUsageQuietly(principal: ProgrammaticPrincipal, ip?: string): void {
-  if (principal.authMode === 'x402') return;
+  if (isSynthesizedPrincipal(principal)) return;
   programmaticApiKeyService.recordUsage(principal.keyId, ip).catch(err => {
     logger.warn(`Failed to record key usage: ${err.message}`);
   });
@@ -131,7 +131,7 @@ export const createChannel = async (req: Request, res: Response, next: NextFunct
         knowledgeContextId: kc.id,
       }, { transaction: t });
 
-      if (!principal.allChannels && principal.authMode !== 'x402') {
+      if (!principal.allChannels && !isSynthesizedPrincipal(principal)) {
         await ApiKeyChannel.create(
           { apiKeyId: principal.keyId, channelId: created.id },
           { transaction: t },

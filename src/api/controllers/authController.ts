@@ -34,7 +34,29 @@ declare module "express-session" {
     checkoutIntent?: { plan: string };
     // D-10: demo widget adoption intent — persisted across Auth0 round-trip
     demoIntent?: { demoWidgetId: string; youtubeUrl?: string };
+    // #51: where a public page's visitor returns after signing in (an allowlisted same-origin path)
+    returnTo?: string;
   }
+}
+
+/**
+ * The public pages a login may return to (#51): a same-origin path and its query, nothing else.
+ * No scheme, no host, no `//`, no fragment; only /talks and /ai-career (and their queries).
+ */
+const RETURN_TO = /^\/(talks|ai-career)(\?[^#]*)?$/;
+
+/** The validated return path, or undefined (anything else falls back to the dashboard). */
+export function safeReturnTo(value: unknown): string | undefined {
+  if (typeof value !== 'string' || value.length > 2000 || value.includes('\\') || value.startsWith('//')) return undefined;
+  // No control characters: the value ends up in a Location header.
+  // eslint-disable-next-line no-control-regex
+  if (/[\u0000-\u001f\u007f]/.test(value)) return undefined;
+  return RETURN_TO.test(value) ? value : undefined;
+}
+
+/** The return path with the state token added to its query. */
+export function returnToWithStateToken(returnTo: string, stateToken: string): string {
+  return `${returnTo}${returnTo.includes('?') ? '&' : '?'}state_token=${encodeURIComponent(stateToken)}`;
 }
 
 /**
@@ -80,6 +102,15 @@ export const initiateLogin = (req: Request, res: Response) => {
   } else if (req.session!.demoIntent) {
     // Clear stale demoIntent when demoWidgetId is absent or invalid on this login attempt.
     delete req.session!.demoIntent;
+  }
+
+  // #51: a public page's visitor comes back to that page. Only an allowlisted same-origin path is
+  // kept; a missing or rejected one clears any stale value, so the default stays the dashboard.
+  const returnTo = safeReturnTo(req.query.returnTo);
+  if (returnTo) {
+    req.session!.returnTo = returnTo;
+  } else if (req.session!.returnTo) {
+    delete req.session!.returnTo;
   }
 
   // Use configured callback URL when explicitly set (production/SIT).
@@ -317,6 +348,13 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       }
     }
 
+    // #51: read & consume the one-time return path (validated again: the session is server-side,
+    // but the allowlist is the contract).
+    const returnTo = safeReturnTo(req.session?.returnTo);
+    if (req.session?.returnTo) {
+      delete req.session!.returnTo;
+    }
+
     // Save session explicitly to ensure it's persisted
     req.session!.save((err) => {
       if (err) {
@@ -333,11 +371,15 @@ export const handleCallback = async (req: Request, res: Response, next: NextFunc
       // Phase 16 D-P3: when checkoutIntent is set, append intent=checkout&plan=<plan>.
       // demoIntent branch takes precedence so both cannot simultaneously appear in the URL
       // (the session fields are independent but a user unlikely holds both at once).
+      // #51: a public page's return path comes after the demo and checkout intents, which keep
+      // their dashboard landing.
       const redirectUrl = demoIntent
         ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&demo_widget_id=${encodeURIComponent(demoIntent.demoWidgetId)}`
         : checkoutIntent
           ? `${requestBaseUrl}/dashboard?state_token=${stateToken}&intent=checkout&plan=${encodeURIComponent(checkoutIntent.plan)}`
-          : `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
+          : returnTo
+            ? `${requestBaseUrl}${returnToWithStateToken(returnTo, stateToken)}`
+            : `${requestBaseUrl}/dashboard?state_token=${stateToken}`;
       logger.info('Redirecting to', { url: redirectUrl });
       res.redirect(redirectUrl);
     });

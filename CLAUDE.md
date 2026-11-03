@@ -435,6 +435,20 @@ variable (a JSON array string) only when restricted; chat-copilot ORs one `conte
 (cap 2000) on the transcript search only. A new house collection is one registry entry, one adapter
 and one MCP tool (`search_talks` in mcp-shim 0.3.0).
 
+## Public search page (#51)
+
+`/talks` is a public SPA route (declared before `App.tsx`'s catch-all; in `app.ts`'s SPA list and both
+ingress files) rendering `src/views/talks`, slug-parametrized. Its API is same-origin, with no API key:
+`GET /api/public/search/:slug/meta` (the adapter's `summary()`, cached 60 s, plus the visitor's allowance
+left) and `POST /api/public/search/:slug` (`publicSearchController`, the `searchService` steps as `/v1`).
+An anonymous visitor uses the **web allowance** (`v1:free:web:ip|all:…`, `PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY`
+10 / `_GLOBAL_DAY` 1000, separate from the API's), then gets 402 `web_allowance_reached`: a sign-in prompt,
+never an x402 document. A signed-in visitor (`optionalAuth0User`: a bad Bearer is 401, never anonymous)
+runs as `authMode: 'web'` (no key row: `isSynthesizedPrincipal`), on the account allowance, then $0.02
+behind the `/v1` pre-gate (402 insufficient balance with `top_up_url`). Events carry `source: 'web'` and
+refusals `outcome: 'refused'` (migration 022; `/v1` rows never name `source`, so they work without it).
+Login takes `returnTo`, allowlisted to `/talks` or `/ai-career` plus a query.
+
 ## GCP Billing Queries
 
 BigQuery billing export is configured for programmatic cost access.

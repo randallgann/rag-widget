@@ -204,6 +204,14 @@ spec:
                 name: api-service
                 port:
                   number: 3001
+          # #51: the public Conference Talks search page (SPA route, open to visitors with no session)
+          - path: /talks
+            pathType: Prefix
+            backend:
+              service:
+                name: api-service
+                port:
+                  number: 3001
           - path: /user-api-keys
             pathType: Prefix
             backend:

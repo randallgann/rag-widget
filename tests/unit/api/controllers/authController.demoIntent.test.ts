@@ -146,7 +146,7 @@ function buildMockResponse(): Partial<Response> {
 
 // ── import controller under test ──────────────────────────────────────────────
 
-import { initiateLogin, handleCallback, getUserProfile } from '../../../../src/api/controllers/authController';
+import { initiateLogin, handleCallback, getUserProfile, safeReturnTo, returnToWithStateToken } from '../../../../src/api/controllers/authController';
 
 /** Response double that captures status() + json() for assertions. */
 function buildJsonResponse(): { res: Response; status: jest.Mock; json: jest.Mock } {
@@ -377,5 +377,94 @@ describe('authController — demoIntent session passthrough', () => {
         })
       );
     });
+  });
+});
+
+// ── #51: the sign-in return path for public pages ──────────────────────────────
+
+describe('authController — returnTo (#51)', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  it.each([
+    ['/talks', '/talks'],
+    ['/talks?q=evals', '/talks?q=evals'],
+    ['/talks?q=evals&conference=pycon-us&year=2026', '/talks?q=evals&conference=pycon-us&year=2026'],
+    ['/ai-career?q=x', '/ai-career?q=x'],
+  ])('accepts %s', (value, expected) => {
+    expect(safeReturnTo(value)).toBe(expected);
+  });
+
+  it.each([
+    ['https://evil.example/talks'],
+    ['//evil.example/talks'],
+    ['/dashboard'],
+    ['/talks#frag'],
+    ['/talks/../dashboard'],
+    ['/talksX'],
+    ['talks'],
+    ['/talks?q=a\r\nSet-Cookie: x=1'],
+    ['/\\evil.example'],
+    [`/talks?q=${'a'.repeat(2001)}`],
+    [undefined],
+    [['/talks']],
+  ])('rejects %p', (value) => {
+    expect(safeReturnTo(value)).toBeUndefined();
+  });
+
+  it('adds the state token to the query', () => {
+    expect(returnToWithStateToken('/talks', 'st')).toBe('/talks?state_token=st');
+    expect(returnToWithStateToken('/talks?q=evals', 'st')).toBe('/talks?q=evals&state_token=st');
+  });
+
+  function login(query: Record<string, unknown>, sessionValues: Record<string, unknown> = {}) {
+    const session = buildMockSession(sessionValues);
+    const req = buildMockRequest({ query: query as never, session: session as never, sessionID: 'sid' }) as Request;
+    initiateLogin(req, buildMockResponse() as Response);
+    return session;
+  }
+
+  it('initiateLogin keeps an allowed returnTo in the session and drops anything else (and a stale value)', () => {
+    expect(login({ returnTo: '/talks?q=evals' }).returnTo).toBe('/talks?q=evals');
+    expect(login({ returnTo: 'https://evil.example' }).returnTo).toBeUndefined();
+    expect(login({}, { returnTo: '/talks?q=old' }).returnTo).toBeUndefined();
+    // Independent of the other intents.
+    const both = login({ returnTo: '/talks', demoWidgetId: 'd1' }, { checkoutIntent: { plan: 'creator' } });
+    expect(both.returnTo).toBe('/talks');
+    expect(both.demoIntent).toEqual({ demoWidgetId: 'd1', youtubeUrl: undefined });
+    expect(both.checkoutIntent).toEqual({ plan: 'creator' });
+  });
+
+  async function callback(sessionValues: Record<string, unknown>) {
+    const session = buildMockSession({ authState: 'valid-csrf-state', codeVerifier: 'mock-code-verifier', ...sessionValues });
+    const req = buildMockRequest({
+      query: { code: 'auth-code-123', state: 'valid-csrf-state' } as never,
+      headers: { host: 'localhost:3001' },
+      session: session as never,
+      sessionID: 'sid',
+    }) as Request;
+    const res = buildMockResponse() as Response;
+    const next = jest.fn();
+    await handleCallback(req, res, next);
+    expect(next).not.toHaveBeenCalledWith(expect.any(Error));
+    return { url: (res.redirect as jest.Mock).mock.calls[0]?.[0] as string, session };
+  }
+
+  it('handleCallback returns to the page with the state token, consuming returnTo once', async () => {
+    const { url, session } = await callback({ returnTo: '/talks?q=evals' });
+    expect(url).toMatch(/^http:\/\/localhost:3001\/talks\?q=evals&state_token=[^&]+$/);
+    expect(session.returnTo).toBeUndefined();
+  });
+
+  it('without returnTo, or with a value that fails the allowlist, it is the dashboard as before', async () => {
+    expect((await callback({})).url).toMatch(/^http:\/\/localhost:3001\/dashboard\?state_token=[^&]+$/);
+    expect((await callback({ returnTo: '//evil.example' })).url).toMatch(/\/dashboard\?state_token=/);
+  });
+
+  it('a demo intent keeps its dashboard landing over a returnTo', async () => {
+    const { url } = await callback({ returnTo: '/talks', demoIntent: { demoWidgetId: 'd1' } });
+    expect(url).toContain('/dashboard?state_token=');
+    expect(url).toContain('demo_widget_id=d1');
   });
 });

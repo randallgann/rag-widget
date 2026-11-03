@@ -33,6 +33,8 @@ const TelemetryPage = React.lazy(() => import('./telemetry'));
 const KnowledgePage = React.lazy(() => import('./knowledge'));
 const WidgetsPage = React.lazy(() => import('./widgets'));
 const WidgetDetailPage = React.lazy(() => import('./widgets/detail'));
+// #51: the public house-collection search page, open to visitors with no session.
+const PublicSearchPage = React.lazy(() => import('./talks'));
 
 // Configuration interface
 interface AppConfig {
@@ -883,6 +885,20 @@ const App: React.FC = () => {
           <Switch>
             {/* Guest route for home/landing page */}
             <GuestRoute exact path="/" component={HomePage} />
+
+            {/* #51: the public Conference Talks search. Before the catch-all, which sends a
+                visitor without a session to the landing page: this route renders for anyone. */}
+            <Route exact path="/talks" render={() => (
+              <React.Suspense fallback={<PageLoader message="Loading search..." />}>
+                <PublicSearchPage
+                  slug="talks"
+                  pagePath="/talks"
+                  isAuthenticated={authState.isAuthenticated}
+                  isAuthLoading={authState.isLoading}
+                  authenticatedFetch={authenticatedFetch}
+                />
+              </React.Suspense>
+            )} />
 
             {/* All authenticated routes wrapped in DashboardLayout */}
             <Route path="*" render={() => {

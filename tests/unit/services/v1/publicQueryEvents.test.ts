@@ -37,7 +37,7 @@ describe('recordPublicQueryEvent', () => {
       collectionId: 'col-pub', callerKind, userId: callerKind === 'anon' ? null : 'u1', apiKeyId: callerKind === 'key' ? 'key-1' : null,
       payerAddress: callerKind === 'payer' ? '0xabc' : null, ipHash: ipHash('203.0.113.7'), outcome, feeUsdMicros: fee,
       x402PaymentId: callerKind === 'payer' ? 'pay-1' : null,
-    });
+    }, { fields: ['collectionId', 'callerKind', 'userId', 'apiKeyId', 'payerAddress', 'ipHash', 'outcome', 'feeUsdMicros', 'x402PaymentId'] });
     expect(JSON.stringify(mockCreate.mock.calls[0])).not.toContain('203.0.113.7');
   });
 
@@ -46,7 +46,17 @@ describe('recordPublicQueryEvent', () => {
     expect(mockCreate).toHaveBeenCalledWith({
       collectionId: 'col-pub', callerKind: 'key', userId: null, apiKeyId: null, payerAddress: null, ipHash: null,
       outcome: 'free', feeUsdMicros: 0, x402PaymentId: null,
-    });
+    }, { fields: ['collectionId', 'callerKind', 'userId', 'apiKeyId', 'payerAddress', 'ipHash', 'outcome', 'feeUsdMicros', 'x402PaymentId'] });
+  });
+
+  it('#51: a /v1 row never names source (the database default applies, with or without 022); a web row does', async () => {
+    await recordPublicQueryEvent({ collectionId: 'col-pub', callerKind: 'anon', outcome: 'free' });
+    expect(mockCreate.mock.calls[0][0]).not.toHaveProperty('source');
+    expect((mockCreate.mock.calls[0][1] as { fields: string[] }).fields).not.toContain('source');
+
+    await recordPublicQueryEvent({ collectionId: 'col-pub', callerKind: 'anon', ip: '203.0.113.7', outcome: 'refused', source: 'web' });
+    expect(mockCreate.mock.calls[1][0]).toMatchObject({ outcome: 'refused', source: 'web', ipHash: ipHash('203.0.113.7') });
+    expect((mockCreate.mock.calls[1][1] as { fields: string[] }).fields).toContain('source');
   });
 
   it('an insert failure is logged and swallowed', async () => {

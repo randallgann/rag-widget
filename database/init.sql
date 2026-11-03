@@ -1568,3 +1568,24 @@ CREATE INDEX IF NOT EXISTS idx_talk_metadata_speakers ON talk_metadata USING GIN
 
 COMMENT ON TABLE talk_metadata IS
     'Conference-talk facts for a video in a talks collection (TC2): conference, year, speakers. Loaded from the reviewed docs/talks CSV by dist/scripts/talks-metadata.js; re-derivable.';
+
+-- ============================================================================
+-- Query event source and allowance refusals (migration 022, #51)
+-- ============================================================================
+-- These are the SAME idempotent statements as database/migrations/022_query_events_source.sql
+-- (do not edit one without the other).
+
+ALTER TABLE collection_query_events ADD COLUMN IF NOT EXISTS source TEXT NOT NULL DEFAULT 'v1';
+
+ALTER TABLE collection_query_events DROP CONSTRAINT IF EXISTS collection_query_events_source_check;
+ALTER TABLE collection_query_events ADD CONSTRAINT collection_query_events_source_check
+    CHECK (source IN ('v1', 'web'));
+
+ALTER TABLE collection_query_events DROP CONSTRAINT IF EXISTS collection_query_events_outcome_check;
+ALTER TABLE collection_query_events ADD CONSTRAINT collection_query_events_outcome_check
+    CHECK (outcome IN ('free', 'paid', 'uncharged', 'failed', 'refused'));
+
+CREATE INDEX IF NOT EXISTS idx_collection_query_events_source ON collection_query_events(source, created_at);
+
+COMMENT ON COLUMN collection_query_events.source IS
+    '''v1'' = the /v1 API or MCP (default); ''web'' = the public search page (#51).';

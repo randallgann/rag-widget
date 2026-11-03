@@ -9,7 +9,7 @@ import { recordSpendInRedis } from '../programmaticApiKey/costGovernance';
 import { loadPricingConfig, MICROS_PER_USD, microsToUsdString, publicQueryFee, queryFee } from '../pricing/pricingService';
 import { logger } from '../../config/logger';
 import { isPublicCollection, refusePublicSession } from './publicCollection';
-import { ProgrammaticPrincipal, attributedKeyId } from '../../types/programmaticApi';
+import { ProgrammaticPrincipal, attributedKeyId, isSynthesizedPrincipal } from '../../types/programmaticApi';
 import type { FreeUnit } from './publicAllowance';
 import type { CollectionQueryOutcome } from '../../db/models/CollectionQueryEvent';
 
@@ -166,6 +166,8 @@ export interface PublicQueryCaller {
   x402PaymentId?: string;
   /** A free unit consumed before the query (the keyless x402 branch): refunded if the query fails. */
   freeUnit?: FreeUnit;
+  /** Where the query came from, for the event row: 'web' = the public search page (#51); absent = /v1. */
+  source?: 'web';
 }
 
 export interface V1QueryParams {
@@ -341,6 +343,7 @@ class V1QueryService {
         outcome,
         feeUsdMicros,
         x402PaymentId: caller.x402PaymentId ?? null,
+        ...(caller.source && { source: caller.source }),
       });
     } catch (error: unknown) {
       logger.warn(`v1 public query event not recorded for collection ${channel.id}: ${error instanceof Error ? error.message : error}`);
@@ -369,7 +372,7 @@ class V1QueryService {
         t,
         'consumption'
       ));
-      if (principal.authMode !== 'x402') {
+      if (!isSynthesizedPrincipal(principal)) {
         recordSpendInRedis(principal.keyId, debit.usdMicros).catch(() => undefined);
       }
       tokenTrackingService.broadcastBalanceUpdate(billToUserId).catch(() => undefined);
