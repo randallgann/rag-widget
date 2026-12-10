@@ -24,6 +24,7 @@ jest.mock('../../../../src/config/logger', () => ({
 const mockWidgetCreate = jest.fn() as jest.Mock<any>;
 const mockWidgetUpdate = jest.fn() as jest.Mock<any>;
 const mockWidgetFindByPk = jest.fn() as jest.Mock<any>;
+const mockWidgetFindOne = jest.fn() as jest.Mock<any>;
 
 jest.mock('../../../../src/db/models/Widget', () => ({
   __esModule: true,
@@ -31,6 +32,7 @@ jest.mock('../../../../src/db/models/Widget', () => ({
     create: mockWidgetCreate,
     update: mockWidgetUpdate,
     findByPk: mockWidgetFindByPk,
+    findOne: mockWidgetFindOne,
   },
 }));
 
@@ -119,6 +121,8 @@ import {
   createDemoWidget,
   adoptDemoContent,
   cleanupExpiredWidget,
+  seedSampleWidget,
+  findSampleWidget,
 } from '../../../../src/services/demo/demoWidgetService';
 
 // ---- Test constants ----
@@ -606,6 +610,139 @@ describe('demoWidgetService', () => {
         expect.stringContaining(collectionName),
         expect.objectContaining({ method: 'DELETE' })
       );
+    });
+  });
+  // =========================================================================
+  // seedSampleWidget (the landing page's permanent sample widgets)
+  // =========================================================================
+  describe('seedSampleWidget', () => {
+    const SEED = {
+      name: 'CrashCourse',
+      title: 'Intro to Psychology',
+      channelName: 'CrashCourse',
+      videoUrl: 'https://www.youtube.com/watch?v=vo4pMVb0R6M',
+    };
+
+    it('creates a permanent demo widget, registers it and queues the video with its content source id', async () => {
+      const widget = makeMockWidget({ name: SEED.name, expiresAt: null, qdrantCollectionName: null });
+      const source = makeMockContentSource();
+      mockWidgetFindOne.mockResolvedValue(null);
+      mockWidgetCreate.mockResolvedValue(widget);
+      mockContentSourceCreate.mockResolvedValue(source);
+      mockTriggerTranscription.mockResolvedValue({ success: true });
+
+      const result = await seedSampleWidget(SEED);
+
+      expect(mockWidgetCreate).toHaveBeenCalledWith(
+        expect.objectContaining({ name: 'CrashCourse', userId: DEMO_ACCOUNT_ID, isDemo: true, expiresAt: null, status: 'active' }),
+        { transaction: MOCK_TX },
+      );
+      // The registry row and the collection name are written in the same transaction.
+      expect(mockKcBulkCreate).toHaveBeenCalled();
+      expect(widget.update).toHaveBeenCalledWith(
+        { qdrantCollectionName: `cc-${DEMO_ACCOUNT_ID}-${WIDGET_ID}-default`, knowledgeContextId: 'kc-demo' },
+        { transaction: MOCK_TX },
+      );
+      expect(mockContentSourceCreate).toHaveBeenCalledWith(
+        expect.objectContaining({
+          widgetId: WIDGET_ID,
+          userId: DEMO_ACCOUNT_ID,
+          sourceType: 'youtube',
+          processingStatus: 'processing',
+          metadata: expect.objectContaining({ youtubeVideoId: 'vo4pMVb0R6M', youtubeUrl: SEED.videoUrl }),
+        }),
+        { transaction: MOCK_TX },
+      );
+      // Without the correlation the finished transcript cannot be routed to this content source.
+      expect(mockTriggerTranscription).toHaveBeenCalledTimes(1);
+      expect(mockTriggerTranscription).toHaveBeenCalledWith(SEED.videoUrl, {
+        modelType: 'openai',
+        correlation: { content_source_id: CONTENT_SOURCE_ID },
+      });
+      expect(result).toEqual({ widgetId: WIDGET_ID, contentSourceId: CONTENT_SOURCE_ID, created: true, queued: true, status: 'processing' });
+    });
+
+    it('looks the widget up as a permanent demo widget of the demo account', async () => {
+      mockWidgetFindOne.mockResolvedValue(null);
+      mockWidgetCreate.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceCreate.mockResolvedValue(makeMockContentSource());
+      mockTriggerTranscription.mockResolvedValue({ success: true });
+
+      await seedSampleWidget(SEED);
+
+      expect(mockWidgetFindOne).toHaveBeenCalledWith({
+        where: { name: 'CrashCourse', userId: DEMO_ACCOUNT_ID, isDemo: true, expiresAt: null },
+      });
+    });
+
+    it('leaves an existing sample widget alone: nothing created, nothing queued', async () => {
+      mockWidgetFindOne.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceFindOne.mockResolvedValue(makeMockContentSource({ processingStatus: 'completed' }));
+
+      const result = await seedSampleWidget(SEED, { requeue: true });
+
+      expect(mockWidgetCreate).not.toHaveBeenCalled();
+      expect(mockContentSourceCreate).not.toHaveBeenCalled();
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
+      expect(result).toEqual({ widgetId: WIDGET_ID, contentSourceId: CONTENT_SOURCE_ID, created: false, queued: false, status: 'completed' });
+    });
+
+    it('does not requeue a failed video unless asked', async () => {
+      mockWidgetFindOne.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceFindOne.mockResolvedValue(makeMockContentSource({ processingStatus: 'failed' }));
+
+      const result = await seedSampleWidget(SEED);
+
+      expect(mockTriggerTranscription).not.toHaveBeenCalled();
+      expect(result.status).toBe('failed');
+    });
+
+    it('with requeue, queues a failed video again on the same content source', async () => {
+      const source = makeMockContentSource({ processingStatus: 'failed' });
+      mockWidgetFindOne.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceFindOne.mockResolvedValue(source);
+      mockTriggerTranscription.mockResolvedValue({ success: true });
+
+      const result = await seedSampleWidget(SEED, { requeue: true });
+
+      expect(mockWidgetCreate).not.toHaveBeenCalled();
+      expect(source.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'processing', processingError: null }));
+      expect(mockTriggerTranscription).toHaveBeenCalledWith(SEED.videoUrl, {
+        modelType: 'openai',
+        correlation: { content_source_id: CONTENT_SOURCE_ID },
+      });
+      expect(result).toEqual({ widgetId: WIDGET_ID, contentSourceId: CONTENT_SOURCE_ID, created: false, queued: true, status: 'processing' });
+    });
+
+    it('marks the content source failed and rethrows when the job cannot be queued', async () => {
+      const source = makeMockContentSource();
+      mockWidgetFindOne.mockResolvedValue(null);
+      mockWidgetCreate.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceCreate.mockResolvedValue(source);
+      mockTriggerTranscription.mockRejectedValue(new Error('pubsub down'));
+
+      await expect(seedSampleWidget(SEED)).rejects.toThrow('pubsub down');
+
+      expect(source.update).toHaveBeenCalledWith(expect.objectContaining({ processingStatus: 'failed' }));
+    });
+
+    it('refuses a URL that is not a YouTube video before touching the database', async () => {
+      await expect(seedSampleWidget({ ...SEED, videoUrl: 'https://example.com/' })).rejects.toThrow('Not a YouTube video URL');
+      expect(mockWidgetFindOne).not.toHaveBeenCalled();
+      expect(mockWidgetCreate).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('findSampleWidget', () => {
+    it('returns null when the sample widget is not seeded', async () => {
+      mockWidgetFindOne.mockResolvedValue(null);
+      expect(await findSampleWidget('CrashCourse')).toBeNull();
+    });
+
+    it('returns the widget id with its video status and vector count', async () => {
+      mockWidgetFindOne.mockResolvedValue(makeMockWidget({ expiresAt: null }));
+      mockContentSourceFindOne.mockResolvedValue(makeMockContentSource({ processingStatus: 'completed', vectorCount: 42 }));
+      expect(await findSampleWidget('CrashCourse')).toEqual({ widgetId: WIDGET_ID, status: 'completed', vectorCount: 42 });
     });
   });
 });

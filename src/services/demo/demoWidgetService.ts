@@ -184,6 +184,163 @@ export async function createDemoWidget(
   return widget;
 }
 
+/** One permanent sample widget shown on the landing page ("Try a Sample Channel"). */
+export interface SampleWidgetSeed {
+  /** The widget's name, and the key that makes seeding idempotent. */
+  name: string;
+  /** The video's title, stored on the content source. */
+  title: string;
+  channelName: string;
+  videoUrl: string;
+}
+
+export interface SampleWidgetResult {
+  widgetId: string;
+  contentSourceId: string | null;
+  /** True when this call created the widget. */
+  created: boolean;
+  /** True when this call queued a transcription. */
+  queued: boolean;
+  /** The content source's status after this call. */
+  status: string | null;
+}
+
+/**
+ * Create one permanent sample widget and queue its video for transcription. Idempotent on the
+ * widget's name: an existing sample widget is returned as it is. With `requeue`, an existing one
+ * whose video failed is queued again.
+ *
+ * The widget is registered exactly as createDemoWidget registers an ephemeral demo (the widget, its
+ * knowledge_contexts row, the FK and the collection name in one transaction), except that it never
+ * expires (`expiresAt: null`, so the cleanup job and adoption both leave it alone). The job carries
+ * `correlation.content_source_id`, which is what routes the finished transcript to this content
+ * source (transcriptMemoryService.tryImportAsWidgetContent).
+ *
+ * Whisper is allowed here: this is operator-run seeding, not the anonymous paste-URL path.
+ */
+export async function seedSampleWidget(
+  seed: SampleWidgetSeed,
+  options: { requeue?: boolean } = {},
+): Promise<SampleWidgetResult> {
+  const youtubeVideoId = extractYouTubeVideoId(seed.videoUrl);
+  if (!youtubeVideoId) {
+    throw new Error(`Not a YouTube video URL: ${seed.videoUrl}`);
+  }
+
+  const existing = await Widget.findOne({
+    where: { name: seed.name, userId: DEMO_ACCOUNT_ID, isDemo: true, expiresAt: null },
+  });
+
+  if (existing) {
+    const source = await ContentSource.findOne({
+      where: { widgetId: existing.id, sourceType: 'youtube' },
+    });
+    if (!source || !options.requeue || source.processingStatus !== 'failed') {
+      return {
+        widgetId: existing.id,
+        contentSourceId: source?.id ?? null,
+        created: false,
+        queued: false,
+        status: source?.processingStatus ?? null,
+      };
+    }
+    await source.update({
+      processingStatus: 'processing',
+      processingProgress: 0,
+      processingError: null,
+      processingStartedAt: new Date(),
+    });
+    await queueSampleTranscription(seed.videoUrl, source);
+    return { widgetId: existing.id, contentSourceId: source.id, created: false, queued: true, status: 'processing' };
+  }
+
+  // The widget, its registry row and its content source commit together, so a failure never leaves
+  // a sample widget that a re-run would skip but that has nothing to transcribe.
+  const { widget, contentSource } = await sequelize.transaction(async (t) => {
+    const created = await Widget.create({
+      name: seed.name,
+      userId: DEMO_ACCOUNT_ID,
+      isDemo: true,
+      expiresAt: null, // permanent
+      status: 'active',
+      kernelStatus: 'pending',
+      qdrantCollectionStatus: 'pending',
+    }, { transaction: t });
+
+    // A creation site, as in createDemoWidget: no channelId and no slug, so contextId = widget.id.
+    const computedRef = await resolveForWidget(created);
+    const computedName = collectionName(computedRef, 'default');
+
+    const kc = await ensureKnowledgeContext(
+      {
+        userId: DEMO_ACCOUNT_ID,
+        contextId: created.id,
+        origin: 'demo',
+        displayName: created.name,
+      },
+      t,
+    );
+
+    await created.update(
+      { qdrantCollectionName: computedName, knowledgeContextId: kc.id },
+      { transaction: t },
+    );
+
+    const sourceUrl = { youtubeUrl: seed.videoUrl };
+    const source = await ContentSource.create({
+      widgetId: created.id,
+      userId: DEMO_ACCOUNT_ID,
+      sourceType: 'youtube',
+      title: seed.title,
+      processingStatus: 'processing',
+      processingProgress: 0,
+      processingStartedAt: new Date(),
+      metadata: {
+        youtubeVideoId,
+        youtubeChannelName: seed.channelName,
+        // Not in YouTubeMetadata; adoption reads the same key (see createDemoWidget).
+        ...sourceUrl,
+      },
+    }, { transaction: t });
+
+    return { widget: created, contentSource: source };
+  });
+
+  // Network I/O stays outside the transaction (T-24-12).
+  await queueSampleTranscription(seed.videoUrl, contentSource);
+
+  logger.info('Sample widget seeded', { widgetId: widget.id, contentSourceId: contentSource.id, name: seed.name });
+  return { widgetId: widget.id, contentSourceId: contentSource.id, created: true, queued: true, status: 'processing' };
+}
+
+/** The sample widget of that name, if seeded, with its video's status (read-only). */
+export async function findSampleWidget(
+  name: string,
+): Promise<{ widgetId: string; status: string | null; vectorCount: number } | null> {
+  const widget = await Widget.findOne({
+    where: { name, userId: DEMO_ACCOUNT_ID, isDemo: true, expiresAt: null },
+  });
+  if (!widget) return null;
+  const source = await ContentSource.findOne({ where: { widgetId: widget.id, sourceType: 'youtube' } });
+  return { widgetId: widget.id, status: source?.processingStatus ?? null, vectorCount: source?.vectorCount ?? 0 };
+}
+
+/** Queue the video; a publish failure marks the source failed (so `requeue` can pick it up) and rethrows. */
+async function queueSampleTranscription(videoUrl: string, contentSource: ContentSource): Promise<void> {
+  try {
+    await transcriptionTriggerService.triggerTranscription(videoUrl, {
+      modelType: 'openai',
+      correlation: { content_source_id: contentSource.id },
+    });
+  } catch (error: unknown) {
+    await contentSource.update({
+      processingStatus: 'failed',
+      processingError: `Could not queue the transcription: ${error instanceof Error ? error.message : 'error'}`,
+    });
+    throw error;
+  }
+}
+
 /**
  * Adopt a demo widget into a real user account.
  *
