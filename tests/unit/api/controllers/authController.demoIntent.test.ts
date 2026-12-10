@@ -166,6 +166,38 @@ describe('authController — demoIntent session passthrough', () => {
   // ── initiateLogin ────────────────────────────────────────────────────────────
 
   describe('initiateLogin', () => {
+    it('forwards screen_hint=signup to Auth0 so the sign-up form opens', () => {
+      const session = buildMockSession();
+      const req = buildMockRequest({
+        query: { screen_hint: 'signup' },
+        session: session as any,
+        sessionID: 'test-session-id',
+      }) as Request;
+      const res = buildMockResponse() as Response;
+
+      initiateLogin(req, res);
+
+      const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+      expect(url).toContain('&screen_hint=signup');
+    });
+
+    it('sends no screen_hint for a plain login or any other value', () => {
+      for (const query of [{}, { screen_hint: 'login' }, { screen_hint: ['signup', 'x'] }, { screen_hint: 'signup&prompt=none' }]) {
+        const session = buildMockSession();
+        const req = buildMockRequest({
+          query: query as Request['query'],
+          session: session as any,
+          sessionID: 'test-session-id',
+        }) as Request;
+        const res = buildMockResponse() as Response;
+
+        initiateLogin(req, res);
+
+        const url = (res.redirect as jest.Mock).mock.calls[0][0] as string;
+        expect(url).not.toContain('screen_hint');
+      }
+    });
+
     it('stores demoIntent in session when demoWidgetId query param is present', () => {
       const session = buildMockSession();
       const req = buildMockRequest({

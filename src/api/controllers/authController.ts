@@ -131,7 +131,10 @@ export const initiateLogin = (req: Request, res: Response) => {
     `redirect_uri=${encodeURIComponent(callbackUrl)}&` +
     `scope=openid%20profile%20email%20offline_access&` + // Include offline_access for refresh tokens
     `audience=https://${config.auth.auth0.audience}&` +
-    `state=${state}`;
+    `state=${state}` +
+    // The landing page's sign-up buttons send screen_hint=signup; Auth0 then opens its sign-up
+    // form instead of the login form. Only that one value is forwarded.
+    (req.query.screen_hint === 'signup' ? '&screen_hint=signup' : '');
 
   // Ensure session is persisted to the store before redirecting.
   // Without this, the async write to PostgreSQL may not complete before
