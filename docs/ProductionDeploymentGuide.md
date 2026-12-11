@@ -322,9 +322,9 @@ If you're using Docker Hub with Google authentication, you need an access token:
 # 5. Generate and copy the token
 
 # Login to Docker Hub
-docker login -u ganntek
+docker login -u your-dockerhub-username
 # Username: your-dockerhub-username
-# Password: ***REMOVED***
+# Password: <your-docker-hub-access-token>
 
 # Or login with one command:
 echo "YOUR_ACCESS_TOKEN" | docker login -u YOUR_USERNAME --password-stdin

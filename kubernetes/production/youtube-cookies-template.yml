@@ -41,4 +41,4 @@ type: Opaque
 data:
   # Replace with base64-encoded cookies.txt content
   # Use: cat cookies.txt | base64 -w 0
-  cookies.txt: ***REMOVED***
+  cookies.txt: COOKIES_BASE64_ENCODED_HERE

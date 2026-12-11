@@ -34,7 +34,7 @@
     "widget",
     "saas"
   ],
-  "author": "",
+  "author": "Randall Gann",
   "license": "MIT",
   "dependencies": {
     "@coinbase/cdp-sdk": "1.57.1",

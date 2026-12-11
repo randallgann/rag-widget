@@ -68,7 +68,6 @@ const navigationItems: NavigationItem[] = [
 ];
 
 // Footer items hidden until we have actual content for Support and Changelog
-// See todos/033-pending-p3-sidebar-support-changelog-decision.md for future plans
 const footerItems: Array<typeof navigationItems[0]> = [];
 
 interface DashboardLayoutProps {

@@ -111,3 +111,8 @@ AGENTS.md
 .mcp.json
 # x402 CDP facilitator key (T3): the real Secret is never committed; see kubernetes/x402-cdp-secret.example.yml
 kubernetes/x402-cdp-secret.yml
+
+# Internal working files: kept on disk, not published
+docs/review/
+plans/
+todos/
