@@ -21,6 +21,8 @@ interface EvalSuiteSummary {
   name: string;
   description: string | null;
   judgePrompt: string | null;
+  /** NUMERIC(3,2) from the API, often as a string: share of trials that must pass (EVAL_FIX_1 R6) */
+  minPassRate?: number | string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -36,9 +38,26 @@ interface FormErrors {
   name?: string;
   description?: string;
   judgePrompt?: string;
+  minPassRate?: string;
 }
 
-const validateSuiteForm = (form: { name: string; description: string; judgePrompt: string }): FormErrors => {
+interface SuiteForm {
+  name: string;
+  description: string;
+  judgePrompt: string;
+  /** Minimum pass rate as a whole percentage, as typed (EVAL_FIX_1 R8) */
+  minPassRate: string;
+}
+
+const EMPTY_FORM: SuiteForm = { name: '', description: '', judgePrompt: '', minPassRate: '100' };
+
+// A custom judge prompt must contain all three placeholders (EVAL_FIX_1 R7; the API checks the same).
+const JUDGE_PLACEHOLDERS = ['{question}', '{expectedAnswer}', '{response}'];
+
+const toPercent = (rate: number | string | null | undefined): string =>
+  rate === null || rate === undefined || rate === '' ? '100' : String(Math.round(Number(rate) * 100));
+
+const validateSuiteForm = (form: SuiteForm): FormErrors => {
   const errors: FormErrors = {};
   if (!form.name.trim()) {
     errors.name = 'Name is required';
@@ -50,6 +69,15 @@ const validateSuiteForm = (form: { name: string; description: string; judgePromp
   }
   if (form.judgePrompt.length > 4000) {
     errors.judgePrompt = 'Judge prompt must be 4000 characters or fewer';
+  } else if (form.judgePrompt.trim()) {
+    const missing = JUDGE_PLACEHOLDERS.filter(p => !form.judgePrompt.includes(p));
+    if (missing.length > 0) {
+      errors.judgePrompt = `Judge prompt is missing placeholder(s): ${missing.join(', ')}`;
+    }
+  }
+  const rate = Number(form.minPassRate);
+  if (form.minPassRate.trim() === '' || !Number.isInteger(rate) || rate < 0 || rate > 100) {
+    errors.minPassRate = 'Minimum pass rate must be a whole number from 0 to 100';
   }
   return errors;
 };
@@ -66,10 +94,10 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [expandedSuiteId, setExpandedSuiteId] = useState<string | null>(null);
   const [editingSuiteId, setEditingSuiteId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ name: '', description: '', judgePrompt: '' });
+  const [editForm, setEditForm] = useState<SuiteForm>(EMPTY_FORM);
   const [editErrors, setEditErrors] = useState<FormErrors>({});
   const [isCreating, setIsCreating] = useState(false);
-  const [createForm, setCreateForm] = useState({ name: '', description: '', judgePrompt: '' });
+  const [createForm, setCreateForm] = useState<SuiteForm>(EMPTY_FORM);
   const [createErrors, setCreateErrors] = useState<FormErrors>({});
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -141,6 +169,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
           name: createForm.name.trim(),
           description: createForm.description.trim() || null,
           judgePrompt: createForm.judgePrompt.trim() || null,
+          minPassRate: Number(createForm.minPassRate) / 100,
         }),
       });
       if (!response.ok) {
@@ -149,7 +178,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
         return;
       }
       setIsCreating(false);
-      setCreateForm({ name: '', description: '', judgePrompt: '' });
+      setCreateForm(EMPTY_FORM);
       setCreateErrors({});
       await fetchData();
       onDataChange?.();
@@ -162,7 +191,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
 
   const handleCreateCancel = () => {
     setIsCreating(false);
-    setCreateForm({ name: '', description: '', judgePrompt: '' });
+    setCreateForm(EMPTY_FORM);
     setCreateErrors({});
     setSaveError(null);
   };
@@ -174,6 +203,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
       name: suite.name,
       description: suite.description || '',
       judgePrompt: suite.judgePrompt || '',
+      minPassRate: toPercent(suite.minPassRate),
     });
     setEditErrors({});
     setSaveError(null);
@@ -198,6 +228,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
             name: editForm.name.trim(),
             description: editForm.description.trim() || null,
             judgePrompt: editForm.judgePrompt.trim() || null,
+            minPassRate: Number(editForm.minPassRate) / 100,
           }),
         }
       );
@@ -219,7 +250,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
 
   const handleEditCancel = () => {
     setEditingSuiteId(null);
-    setEditForm({ name: '', description: '', judgePrompt: '' });
+    setEditForm(EMPTY_FORM);
     setEditErrors({});
     setSaveError(null);
   };
@@ -346,11 +377,34 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
               rows={3}
             />
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Optional prompt for the LLM judge scorer. Describes how to evaluate response quality.
+              Optional prompt for the LLM judge scorer. It must contain {'{question}'}, {'{expectedAnswer}'} and {'{response}'}.
             </p>
             {createErrors.judgePrompt && (
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">
                 {createErrors.judgePrompt}
+              </p>
+            )}
+          </div>
+          <div>
+            <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+              Minimum pass rate (%)
+            </label>
+            <Input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              value={createForm.minPassRate}
+              onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                setCreateForm({ ...createForm, minPassRate: e.target.value })
+              }
+            />
+            <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+              Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial.
+            </p>
+            {createErrors.minPassRate && (
+              <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                {createErrors.minPassRate}
               </p>
             )}
           </div>
@@ -441,12 +495,35 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                         rows={3}
                       />
                       <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                        Optional prompt for the LLM judge scorer. Describes how to evaluate
-                        response quality.
+                        Optional prompt for the LLM judge scorer. It must contain {'{question}'},
+                        {' {expectedAnswer}'} and {'{response}'}.
                       </p>
                       {editErrors.judgePrompt && (
                         <p className="mt-1 text-xs text-red-600 dark:text-red-400">
                           {editErrors.judgePrompt}
+                        </p>
+                      )}
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium text-zinc-700 dark:text-zinc-300 mb-1">
+                        Minimum pass rate (%)
+                      </label>
+                      <Input
+                        type="number"
+                        min={0}
+                        max={100}
+                        step={1}
+                        value={editForm.minPassRate}
+                        onChange={(e: React.ChangeEvent<HTMLInputElement>) =>
+                          setEditForm({ ...editForm, minPassRate: e.target.value })
+                        }
+                      />
+                      <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
+                        Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial.
+                      </p>
+                      {editErrors.minPassRate && (
+                        <p className="mt-1 text-xs text-red-600 dark:text-red-400">
+                          {editErrors.minPassRate}
                         </p>
                       )}
                     </div>

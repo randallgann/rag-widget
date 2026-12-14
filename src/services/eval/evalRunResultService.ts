@@ -1,6 +1,6 @@
 import { Op } from 'sequelize';
 import EvalRunResult from '../../db/models/EvalRunResult';
-import { EvalRunResultStatus, ScoringStrategy } from '../../types/eval';
+import { EvalRunResultStatus, EvalSource, ScoringStrategy } from '../../types/eval';
 
 /**
  * CRUD service for eval_run_results table.
@@ -17,6 +17,8 @@ async function createResult(data: {
   question: string;
   expectedAnswers: string[];
   scoringStrategy: ScoringStrategy[];
+  /** Which trial of the scenario, 1..N (EVAL_FIX_1 R6) */
+  trial?: number;
 }): Promise<EvalRunResult> {
   const result = await EvalRunResult.create({
     runId: data.runId,
@@ -26,6 +28,8 @@ async function createResult(data: {
     expectedAnswers: data.expectedAnswers,
     scoringStrategy: data.scoringStrategy,
     strategyResults: [],
+    sources: [],
+    trial: data.trial ?? 1,
     status: 'pending',
   });
   return result;
@@ -41,6 +45,7 @@ async function updateResult(
     score?: number | null;
     passed?: boolean | null;
     strategyResults?: Record<string, any>[];
+    sources?: EvalSource[];
     status?: EvalRunResultStatus;
     errorMessage?: string;
     durationMs?: number;
@@ -51,6 +56,7 @@ async function updateResult(
   if (updates.score !== undefined) updateData.score = updates.score;
   if (updates.passed !== undefined) updateData.passed = updates.passed;
   if (updates.strategyResults !== undefined) updateData.strategyResults = updates.strategyResults;
+  if (updates.sources !== undefined) updateData.sources = updates.sources;
   if (updates.status !== undefined) updateData.status = updates.status;
   if (updates.errorMessage !== undefined) updateData.errorMessage = updates.errorMessage;
   if (updates.durationMs !== undefined) updateData.durationMs = updates.durationMs;
@@ -64,7 +70,8 @@ async function updateResult(
 async function getResultsByRunId(runId: string): Promise<EvalRunResult[]> {
   return EvalRunResult.findAll({
     where: { runId },
-    order: [['createdAt', 'ASC']],
+    // Pre-creation inserts scenario by scenario, trial 1..N, so createdAt keeps that order; trial breaks ties.
+    order: [['createdAt', 'ASC'], ['trial', 'ASC']],
   });
 }
 

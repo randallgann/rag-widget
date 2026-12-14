@@ -38,15 +38,15 @@ async function getApiKey(): Promise<string> {
  * Anthropic messages API provider for LLM-judge.
  *
  * Uses temperature=0 for deterministic output. Since Anthropic has no
- * json_object response format mode, we extract JSON from the response
- * text using regex. Model is configurable via EVAL_LLM_JUDGE_ANTHROPIC_MODEL env var.
+ * json_object response format mode, the shared parser (../judgeClient.ts)
+ * extracts the JSON object from the response text. Model is configurable via EVAL_LLM_JUDGE_ANTHROPIC_MODEL env var.
  *
  * NOTE: Anthropic uses x-api-key header (NOT Authorization: Bearer).
  */
 export const anthropicProvider: LLMJudgeProvider = {
   name: 'anthropic',
 
-  async judge(prompt: string): Promise<{ score: number; reasoning: string }> {
+  async judge(prompt: string): Promise<string> {
     const apiKey = await getApiKey();
     const model = process.env.EVAL_LLM_JUDGE_ANTHROPIC_MODEL || 'claude-sonnet-4-5-20250929';
 
@@ -78,16 +78,7 @@ export const anthropicProvider: LLMJudgeProvider = {
       throw new Error('No response content from Anthropic LLM judge');
     }
 
-    // Extract JSON block from response text (Anthropic has no json_object mode)
-    const jsonMatch = content.match(/\{[\s\S]*\}/);
-    if (!jsonMatch) {
-      throw new Error('Could not extract JSON from Anthropic response');
-    }
-
-    const parsed = JSON.parse(jsonMatch[0]);
-    return {
-      score: Math.max(0, Math.min(1, Number(parsed.score))),
-      reasoning: String(parsed.reasoning || ''),
-    };
+    // Anthropic has no json_object mode; the shared parser extracts the JSON object from the text.
+    return String(content);
   },
 };

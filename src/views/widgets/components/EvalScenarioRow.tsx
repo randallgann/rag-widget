@@ -38,6 +38,14 @@ interface FieldErrors {
   passThreshold?: string;
 }
 
+// The fourth strategy is labelled with what it checks against (EVAL_FIX_1 R8).
+const STRATEGY_LABELS: Record<ScoringStrategy, string> = {
+  'keyword': 'keyword',
+  'semantic': 'semantic',
+  'llm-judge': 'llm-judge',
+  'faithfulness': 'faithfulness (against the retrieved sources)',
+};
+
 const validateScenarioForm = (form: EditForm): FieldErrors => {
   const errors: FieldErrors = {};
   if (!form.question.trim() || form.question.trim().length < 10) {
@@ -46,8 +54,10 @@ const validateScenarioForm = (form: EditForm): FieldErrors => {
     errors.question = 'Question must be 2000 characters or fewer';
   }
   const filtered = form.expectedAnswers.filter((a) => a.trim());
-  if (filtered.length === 0) {
-    errors.expectedAnswers = 'At least 1 expected answer is required';
+  // Faithfulness alone grades against the retrieved passages and needs no expected answer (EVAL_FIX_1 R7).
+  const faithfulnessOnly = form.scoringStrategy.length === 1 && form.scoringStrategy[0] === 'faithfulness';
+  if (filtered.length === 0 && !faithfulnessOnly) {
+    errors.expectedAnswers = 'At least 1 expected answer is required, unless faithfulness is the only strategy';
   } else if (filtered.some((a) => a.trim().length > 5000)) {
     errors.expectedAnswers = 'Each answer must be 5000 characters or fewer';
   }
@@ -305,14 +315,14 @@ export const EvalScenarioRow: React.FC<EvalScenarioRowProps> = ({
             Scoring Strategies <span className="text-red-500">*</span>
           </label>
           <CheckboxGroup>
-            {(['keyword', 'semantic', 'llm-judge'] as ScoringStrategy[]).map((strategy) => (
+            {(['keyword', 'semantic', 'llm-judge', 'faithfulness'] as ScoringStrategy[]).map((strategy) => (
               <CheckboxField key={strategy}>
                 <Checkbox
                   checked={editForm.scoringStrategy.includes(strategy)}
                   onChange={() => toggleStrategy(strategy)}
                   color="blue"
                 />
-                <Label>{strategy}</Label>
+                <Label>{STRATEGY_LABELS[strategy]}</Label>
               </CheckboxField>
             ))}
           </CheckboxGroup>

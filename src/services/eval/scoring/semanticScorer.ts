@@ -146,6 +146,8 @@ export const semanticScorer: Scorer = {
     if (expectedAnswers.length === 0) {
       return {
         strategy: 'semantic',
+        reasoning: null,
+        verdict: null,
         score: 0,
         passed: false,
         duration_ms: Date.now() - startTime,
@@ -180,6 +182,8 @@ export const semanticScorer: Scorer = {
 
     return {
       strategy: 'semantic',
+      reasoning: null,
+      verdict: null,
       score: bestScore,
       passed: bestScore >= passThreshold,
       duration_ms,

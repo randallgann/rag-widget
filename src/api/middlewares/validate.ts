@@ -29,7 +29,45 @@ export function validate(schema: Joi.ObjectSchema) {
 // Eval-specific Joi schemas
 // ---------------------------------------------------------------------------
 
-const scoringStrategyValues = ['keyword', 'semantic', 'llm-judge'] as const;
+const scoringStrategyValues = ['keyword', 'semantic', 'llm-judge', 'faithfulness'] as const;
+const STRATEGY_LIST = 'keyword, semantic, llm-judge, faithfulness';
+
+/** Placeholders a custom judge prompt must contain (EVAL_FIX_1 R7). */
+export const JUDGE_PROMPT_PLACEHOLDERS = ['{question}', '{expectedAnswer}', '{response}'] as const;
+
+/** A non-empty judgePrompt must contain every placeholder; the message names the missing ones. */
+const judgePromptField = Joi.string().max(4000).optional().allow(null, '')
+  .custom((value: string, helpers) => {
+    if (!value) return value;
+    const missing = JUDGE_PROMPT_PLACEHOLDERS.filter(p => !value.includes(p));
+    if (missing.length > 0) {
+      // Passed as context: Joi would read a literal {question} in the message as a template reference.
+      return helpers.message(
+        { custom: 'Judge prompt is missing placeholder(s): {#missing}' },
+        { missing: missing.join(', ') }
+      );
+    }
+    return value;
+  });
+
+const FAITHFULNESS_ONLY_MESSAGE =
+  'At least one expected answer is required, unless faithfulness is the only scoring strategy';
+
+/**
+ * Expected answers may be empty only when the scoring strategy is exactly faithfulness (EVAL_FIX_1 R7):
+ * faithfulness grades against the retrieved passages, the other three need an expected answer.
+ */
+function expectedAnswersRule(body: Record<string, unknown>, helpers: Joi.CustomHelpers) {
+  const answers = body.expectedAnswers;
+  if (Array.isArray(answers) && answers.length === 0) {
+    const strategies = Array.isArray(body.scoringStrategy) ? body.scoringStrategy : [body.scoringStrategy];
+    const faithfulnessOnly = strategies.length === 1 && strategies[0] === 'faithfulness';
+    if (!faithfulnessOnly) {
+      return helpers.message({ custom: FAITHFULNESS_ONLY_MESSAGE });
+    }
+  }
+  return body;
+}
 
 /**
  * Schema for creating a new eval scenario via API.
@@ -43,11 +81,7 @@ export const createScenarioSchema = Joi.object({
     }),
   expectedAnswers: Joi.array()
     .items(Joi.string().min(1).max(5000))
-    .min(1)
-    .required()
-    .messages({
-      'array.min': 'At least one expected answer is required',
-    }),
+    .required(),
   scoringStrategy: Joi.array()
     .items(Joi.string().valid(...scoringStrategyValues))
     .min(1)
@@ -55,11 +89,11 @@ export const createScenarioSchema = Joi.object({
     .messages({
       'array.min': 'At least one scoring strategy is required',
       'any.required': 'At least one scoring strategy is required',
-      'any.only': 'Scoring strategy must be one of: keyword, semantic, llm-judge',
+      'any.only': `Scoring strategy must be one of: ${STRATEGY_LIST}`,
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
   metadata: Joi.object().optional(),
-});
+}).custom(expectedAnswersRule);
 
 /**
  * Schema for updating an existing eval scenario.
@@ -71,24 +105,21 @@ export const updateScenarioSchema = Joi.object({
       'string.max': 'Question must be at most 2000 characters',
       'string.min': 'Question must be at least 10 characters',
     }),
+  // Empty only with scoringStrategy ['faithfulness'] in the same request (expectedAnswersRule).
   expectedAnswers: Joi.array()
     .items(Joi.string().min(1).max(5000))
-    .min(1)
-    .optional()
-    .messages({
-      'array.min': 'At least one expected answer is required',
-    }),
+    .optional(),
   scoringStrategy: Joi.array()
     .items(Joi.string().valid(...scoringStrategyValues))
     .min(1)
     .optional()
     .messages({
       'array.min': 'At least one scoring strategy is required',
-      'any.only': 'Scoring strategy must be one of: keyword, semantic, llm-judge',
+      'any.only': `Scoring strategy must be one of: ${STRATEGY_LIST}`,
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
   metadata: Joi.object().optional(),
-}).min(1);
+}).min(1).custom(expectedAnswersRule);
 
 /**
  * Schema for creating a new eval suite.
@@ -96,7 +127,8 @@ export const updateScenarioSchema = Joi.object({
 export const createSuiteSchema = Joi.object({
   name: Joi.string().min(1).max(100).required(),
   description: Joi.string().max(500).optional().allow(null, ''),
-  judgePrompt: Joi.string().max(4000).optional().allow(null, ''),
+  judgePrompt: judgePromptField,
+  minPassRate: Joi.number().min(0).max(1).optional(),
 });
 
 /**
@@ -106,7 +138,8 @@ export const createSuiteSchema = Joi.object({
 export const updateSuiteSchema = Joi.object({
   name: Joi.string().min(1).max(100).optional(),
   description: Joi.string().max(500).optional().allow(null, ''),
-  judgePrompt: Joi.string().max(4000).optional().allow(null, ''),
+  judgePrompt: judgePromptField,
+  minPassRate: Joi.number().min(0).max(1).optional(),
 }).min(1);
 
 /**
@@ -115,20 +148,18 @@ export const updateSuiteSchema = Joi.object({
  */
 export const fileScenarioSchema = Joi.object({
   question: Joi.string().required(),
-  expectedAnswers: Joi.array().items(Joi.string()).min(1).required()
-    .messages({
-      'array.min': 'At least one expected answer is required',
-    }),
+  // Empty only when faithfulness is the only strategy (expectedAnswersRule).
+  expectedAnswers: Joi.array().items(Joi.string()).required(),
   scoringStrategy: Joi.alternatives().try(
     Joi.string().valid(...scoringStrategyValues),
     Joi.array().items(Joi.string().valid(...scoringStrategyValues)).min(1)
   ).required()
     .messages({
-      'alternatives.types': 'Scoring strategy must be a valid strategy string or array of strategies (keyword, semantic, llm-judge)',
+      'alternatives.types': `Scoring strategy must be a valid strategy string or array of strategies (${STRATEGY_LIST})`,
     }),
   passThreshold: Joi.number().min(0).max(1).optional(),
   suite: Joi.string().optional(),
-});
+}).custom(expectedAnswersRule);
 
 /**
  * Schema for validating an entire scenarios JSON file (wraps multiple scenarios for a widget).
@@ -151,4 +182,6 @@ export const triggerRunSchema = Joi.object({
       'array.min': 'At least one suite ID is required',
       'any.required': 'suiteIds is required',
     }),
+  // EVAL_FIX_1 R6: each scenario runs this many times.
+  trials: Joi.number().integer().min(1).max(5).default(1),
 });

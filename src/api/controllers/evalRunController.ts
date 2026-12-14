@@ -4,6 +4,7 @@ import { logger } from '../../config/logger';
 import { evalRunnerService } from '../../services/eval/evalRunnerService';
 import { evalRunService } from '../../services/eval/evalRunService';
 import { evalRunResultService } from '../../services/eval/evalRunResultService';
+import { summarizeScenarios } from '../../services/eval/scenarioOutcomes';
 import { authenticateAndVerifyOwnership } from './evalController';
 import { collectionNameForWidget } from '../../services/context/knowledgeContextResolver';
 import Widget from '../../db/models/Widget';
@@ -23,7 +24,8 @@ export const triggerRun = async (req: Request, res: Response, next: NextFunction
     const auth = await authenticateAndVerifyOwnership(req, res, widgetId);
     if (!auth) return;
 
-    const { suiteIds } = req.body;
+    // trials defaults to 1 in triggerRunSchema (EVAL_FIX_1 R6).
+    const { suiteIds, trials } = req.body;
 
     // Check concurrency limits
     const canStart = evalRunnerService.canStartRun(widgetId);
@@ -53,6 +55,7 @@ export const triggerRun = async (req: Request, res: Response, next: NextFunction
       widgetId,
       userId: auth.userId,
       suiteIds,
+      trials: trials ?? 1,
     });
 
     // Return 202 immediately
@@ -99,6 +102,7 @@ export const getRunStatus = async (req: Request, res: Response, next: NextFuncti
           widgetId: run.widgetId,
           status: run.status,
           suiteIds: run.suiteIds,
+          trials: run.trials ?? 1,
           totalScenarios: run.totalScenarios,
           passedCount: run.passedCount,
           failedCount: run.failedCount,
@@ -110,6 +114,8 @@ export const getRunStatus = async (req: Request, res: Response, next: NextFuncti
           createdAt: run.createdAt,
         },
         completedResults,
+        // Rows to run: scenarios x trials (EVAL_FIX_1 R6). completedResults counts rows.
+        totalResults: run.totalScenarios * (run.trials ?? 1),
       },
     });
   } catch (error: any) {
@@ -177,6 +183,7 @@ export const listRuns = async (req: Request, res: Response, next: NextFunction):
       failedCount: run.failedCount,
       errorCount: run.errorCount,
       averageScore: run.averageScore !== null ? Number(run.averageScore) : null,
+      trials: run.trials ?? 1,
       durationMs: run.durationMs,
       startedAt: run.startedAt,
       completedAt: run.completedAt,
@@ -211,9 +218,16 @@ export const getRunResults = async (req: Request, res: Response, next: NextFunct
 
     const results = await evalRunResultService.getResultsByRunId(run.id);
 
+    // Per-scenario outcome across trials, by the same rule as the run's counts (EVAL_FIX_1 R6)
+    // Lazy: a static model import breaks the suites that mock config/db.
+    const { evalSuiteService } = await import('../../services/eval/evalSuiteService');
+    const minPassRates = await evalSuiteService.getMinPassRates(results.map(r => r.suiteId));
+    const suiteOf = new Map(results.map(r => [r.scenarioId, r.suiteId]));
+    const { scenarios } = summarizeScenarios(results, id => minPassRates.get(suiteOf.get(id) || '') ?? 1);
+
     res.status(200).json({
       status: 'success',
-      data: { results },
+      data: { results, scenarios },
     });
   } catch (error: any) {
     logger.error('Error fetching eval run results:', error);

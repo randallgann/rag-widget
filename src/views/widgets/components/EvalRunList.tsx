@@ -65,7 +65,7 @@ export const EvalRunList: React.FC<EvalRunListProps> = ({
             <TableHeader>Status</TableHeader>
             <TableHeader>Scenarios</TableHeader>
             <TableHeader>Pass Rate</TableHeader>
-            <TableHeader>Avg Score</TableHeader>
+            <TableHeader>Mean score</TableHeader>
             <TableHeader>Duration</TableHeader>
           </TableRow>
         </TableHead>
@@ -136,7 +136,7 @@ export const EvalRunList: React.FC<EvalRunListProps> = ({
                       </Badge>
                     )}
                   </TableCell>
-                  <TableCell>{run.totalScenarios}</TableCell>
+                  <TableCell>{run.totalScenarios}{run.trials > 1 ? ` × ${run.trials} trials` : ''}</TableCell>
                   <TableCell>
                     <span className={passRateColor}>{passRate}%</span>
                   </TableCell>

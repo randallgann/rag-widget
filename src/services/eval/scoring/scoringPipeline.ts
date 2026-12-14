@@ -4,6 +4,7 @@ import { Scorer, ScoringInput, StrategyResult, CompositeResult } from './types';
 import { keywordScorer } from './keywordScorer';
 import { semanticScorer } from './semanticScorer';
 import { llmJudgeScorer } from './llmJudgeScorer';
+import { faithfulnessScorer } from './faithfulnessScorer';
 
 /**
  * Registry mapping scoring strategy names to their scorer implementations.
@@ -13,22 +14,23 @@ export const scorerRegistry: Record<ScoringStrategy, Scorer> = {
   'keyword': keywordScorer,
   'semantic': semanticScorer,
   'llm-judge': llmJudgeScorer,
+  'faithfulness': faithfulnessScorer,
 };
 
 /**
- * Run scoring strategies in parallel and aggregate results into a composite score.
+ * Run scoring strategies in parallel and aggregate them (EVAL_FIX_1 R2).
  *
- * This is the single entry point for Phase 3's eval runner. It:
- * 1. Validates the strategy list (non-empty, all recognized)
- * 2. Runs all specified strategies in parallel via Promise.allSettled
- * 3. Computes a simple-average composite score from successful strategies
- * 4. Handles partial failures: uses remaining scores and marks result as partial
- * 5. Returns individual StrategyResult[] alongside the composite
+ * - Every selected strategy grades on its own terms: a judge by its verdict, keyword and semantic by
+ *   their score against passThreshold.
+ * - passed is the AND of every strategy's own pass. compositeScore is the mean of the graded scores,
+ *   kept for the trend chart and labelled as a mean, never used for the verdict.
+ * - A strategy that throws (including a judge that failed after its one retry) is listed in errored with
+ *   its cause. The caller records the scenario as an error; the graded strategies are still returned so
+ *   the reader sees what did grade.
  *
- * @param input - The scoring input (response, expectedAnswers, question, metadata)
+ * @param input - The scoring input (response, expectedAnswers, question, metadata, sources)
  * @param strategies - Array of strategy names to execute
- * @param passThreshold - Score threshold for pass/fail determination
- * @returns CompositeResult with individual and aggregated scores
+ * @param passThreshold - Score threshold for keyword and semantic
  */
 export async function runScoring(
   input: ScoringInput,
@@ -54,58 +56,43 @@ export async function runScoring(
     question: input.question.substring(0, 100),
   });
 
-  // Run all strategies in parallel using Promise.allSettled
   const settled = await Promise.allSettled(
     strategies.map(strategy => scorerRegistry[strategy].score(input, passThreshold))
   );
 
-  const successfulResults: StrategyResult[] = [];
-  const failedStrategies: string[] = [];
+  const graded: StrategyResult[] = [];
+  const errored: CompositeResult['errored'] = [];
 
   for (let i = 0; i < settled.length; i++) {
     const result = settled[i];
-    const strategyName = strategies[i];
-
     if (result.status === 'fulfilled') {
-      successfulResults.push(result.value);
+      graded.push(result.value);
     } else {
-      failedStrategies.push(strategyName);
-      logger.warn('Scoring pipeline: strategy failed', {
-        strategy: strategyName,
-        error: result.reason?.message || String(result.reason),
-      });
+      const error = result.reason?.message || String(result.reason);
+      errored.push({ strategy: strategies[i], error });
+      logger.warn('Scoring pipeline: strategy errored', { strategy: strategies[i], error });
     }
   }
 
-  // Compute composite score as simple average of successful strategy scores
-  let compositeScore: number;
-  if (successfulResults.length > 0) {
-    const scoreSum = successfulResults.reduce((sum, r) => sum + r.score, 0);
-    compositeScore = scoreSum / successfulResults.length;
-  } else {
-    // All strategies failed
-    compositeScore = 0;
-  }
-
-  const partial = failedStrategies.length > 0;
-  const passed = compositeScore >= passThreshold;
+  const compositeScore = graded.length > 0
+    ? graded.reduce((sum, r) => sum + r.score, 0) / graded.length
+    : 0;
+  const passed = errored.length === 0 && graded.length > 0 && graded.every(r => r.passed);
   const duration_ms = Date.now() - startTime;
 
   logger.info('Scoring pipeline: completed', {
     compositeScore,
     passed,
-    partial,
-    successCount: successfulResults.length,
-    failedCount: failedStrategies.length,
+    gradedCount: graded.length,
+    erroredCount: errored.length,
     duration_ms,
   });
 
   return {
     compositeScore,
     passed,
-    strategies: successfulResults,
-    partial,
-    failedStrategies,
+    strategies: graded,
+    errored,
     duration_ms,
   };
 }

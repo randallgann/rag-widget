@@ -1589,3 +1589,34 @@ CREATE INDEX IF NOT EXISTS idx_collection_query_events_source ON collection_quer
 
 COMMENT ON COLUMN collection_query_events.source IS
     '''v1'' = the /v1 API or MCP (default); ''web'' = the public search page (#51).';
+
+-- ============================================================================
+-- Widget evals: per-dimension results, faithfulness and trials (migration 023, EVAL_FIX_1)
+-- ============================================================================
+-- These are the SAME idempotent statements as database/migrations/023_eval_fix_1.sql
+-- (do not edit one without the other).
+
+ALTER TABLE eval_run_results ADD COLUMN IF NOT EXISTS sources JSONB DEFAULT '[]';
+ALTER TABLE eval_run_results ADD COLUMN IF NOT EXISTS trial SMALLINT NOT NULL DEFAULT 1;
+
+ALTER TABLE eval_runs ADD COLUMN IF NOT EXISTS trials SMALLINT NOT NULL DEFAULT 1;
+ALTER TABLE eval_runs DROP CONSTRAINT IF EXISTS eval_runs_trials_check;
+ALTER TABLE eval_runs ADD CONSTRAINT eval_runs_trials_check CHECK (trials BETWEEN 1 AND 5);
+
+ALTER TABLE eval_suites ADD COLUMN IF NOT EXISTS min_pass_rate NUMERIC(3,2) NOT NULL DEFAULT 1.00;
+ALTER TABLE eval_suites DROP CONSTRAINT IF EXISTS eval_suites_min_pass_rate_check;
+ALTER TABLE eval_suites ADD CONSTRAINT eval_suites_min_pass_rate_check
+    CHECK (min_pass_rate >= 0 AND min_pass_rate <= 1);
+
+COMMENT ON COLUMN eval_run_results.sources IS
+    'The passages the widget retrieved for this answer (queryResult.sources), uncut; stored on every run so judge verdicts can be audited (EVAL_FIX_1 R5).';
+COMMENT ON COLUMN eval_run_results.trial IS
+    'Which trial of the scenario this row is, 1..N; a run stores one row per scenario per trial (EVAL_FIX_1 R6).';
+COMMENT ON COLUMN eval_runs.trials IS
+    'How many times each scenario runs, 1..5; run counts are per scenario (EVAL_FIX_1 R6).';
+COMMENT ON COLUMN eval_suites.min_pass_rate IS
+    'Share of a scenario''s trials that must pass for the scenario to pass, 0.00..1.00; 1.00 = every trial (EVAL_FIX_1 R6).';
+COMMENT ON COLUMN eval_scenarios.scoring_strategy IS
+    'JSON array of scoring strategies to apply: keyword, semantic, llm-judge, faithfulness. Example: ["keyword", "llm-judge"]. A scenario passes only if every strategy passes (EVAL_FIX_1 R2).';
+COMMENT ON COLUMN eval_runs.average_score IS
+    'Mean over scenarios of the mean of their trials'' strategy scores; a display figure, not the verdict. NULL until run completes';

@@ -3,12 +3,12 @@ import { secretManagerService } from '../../../gcp/secretManagerService';
 
 /**
  * Interface for LLM-judge providers.
- * Each provider implements the same contract for sending a judge prompt
- * and receiving a structured score + reasoning response.
+ * Each provider sends a judge prompt and returns the model's raw text. Parsing the
+ * {"reasoning", "verdict"} object is shared, in ../judgeClient.ts (EVAL_FIX_1 R3).
  */
 export interface LLMJudgeProvider {
   readonly name: string;
-  judge(prompt: string): Promise<{ score: number; reasoning: string }>;
+  judge(prompt: string): Promise<string>;
 }
 
 /** Cached API key (resolved once, reused) */
@@ -52,7 +52,7 @@ async function getApiKey(): Promise<string> {
 export const openaiProvider: LLMJudgeProvider = {
   name: 'openai',
 
-  async judge(prompt: string): Promise<{ score: number; reasoning: string }> {
+  async judge(prompt: string): Promise<string> {
     const apiKey = await getApiKey();
     const model = process.env.EVAL_LLM_JUDGE_MODEL || 'gpt-4o';
 
@@ -83,10 +83,6 @@ export const openaiProvider: LLMJudgeProvider = {
       throw new Error('No response content from OpenAI LLM judge');
     }
 
-    const parsed = JSON.parse(content);
-    return {
-      score: Math.max(0, Math.min(1, Number(parsed.score))),
-      reasoning: String(parsed.reasoning || ''),
-    };
+    return String(content);
   },
 };

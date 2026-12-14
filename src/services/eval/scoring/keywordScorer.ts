@@ -136,6 +136,8 @@ export const keywordScorer: Scorer = {
 
     return {
       strategy: 'keyword',
+      reasoning: null,
+      verdict: null,
       score: bestScore,
       passed: bestScore >= passThreshold,
       duration_ms,

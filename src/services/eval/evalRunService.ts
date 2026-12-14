@@ -3,6 +3,7 @@ import EvalRun from '../../db/models/EvalRun';
 import EvalRunResult from '../../db/models/EvalRunResult';
 import { EvalRunStatus, EvalRunResultStatus } from '../../types/eval';
 import { logger } from '../../config/logger';
+import { summarizeScenarios } from './scenarioOutcomes';
 
 /**
  * CRUD service for eval_runs table.
@@ -12,15 +13,18 @@ import { logger } from '../../config/logger';
 /**
  * Create a new eval run with status='pending'.
  */
-async function createRun({ widgetId, userId, suiteIds }: {
+async function createRun({ widgetId, userId, suiteIds, trials = 1 }: {
   widgetId: string;
   userId: string;
   suiteIds: string[];
+  /** Times each scenario runs, 1..5 (EVAL_FIX_1 R6) */
+  trials?: number;
 }): Promise<EvalRun> {
   const run = await EvalRun.create({
     widgetId,
     userId,
     suiteIds,
+    trials,
     status: 'pending',
   });
   logger.info(`Created eval run ${run.id} for widget ${widgetId}`);
@@ -114,25 +118,26 @@ async function recoverSingleRun(run: EvalRun, recoveryTimestamp: Date): Promise<
 
   // Count results by status
   let completedCount = 0;
-  let errorCount = 0;
   let orphanedCount = 0;
-  let passedCount = 0;
-  let failedCount = 0;
 
   for (const result of results) {
     if (result.status === 'completed') {
       completedCount++;
-      if (result.passed === true) {
-        passedCount++;
-      } else {
-        failedCount++;
-      }
-    } else if (result.status === 'error') {
-      errorCount++;
     } else if (result.status === 'pending' || result.status === 'running') {
       orphanedCount++;
     }
   }
+
+  // Passed, failed and error counts are per scenario across its trials, by the same function as
+  // the runner's finalize step (EVAL_FIX_1 R6, R12b). A scenario with an unfinished trial is neither.
+  // Lazy: a static model import breaks the suites that mock config/db.
+  const { evalSuiteService } = await import('./evalSuiteService');
+  const minPassRates = await evalSuiteService.getMinPassRates(results.map(r => r.suiteId));
+  const suiteOf = new Map(results.map(r => [r.scenarioId, r.suiteId]));
+  const { passedCount, failedCount, errorCount } = summarizeScenarios(
+    results,
+    id => minPassRates.get(suiteOf.get(id) || '') ?? 1
+  );
 
   // For total scenarios: use results.length if > 0, otherwise fall back to run.totalScenarios
   const totalScenarios = results.length > 0 ? results.length : run.totalScenarios;

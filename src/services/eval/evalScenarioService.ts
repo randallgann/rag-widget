@@ -39,6 +39,8 @@ class EvalScenarioService {
         expectedAnswers: scenario.expectedAnswers,
         scoringStrategy: scenario.scoringStrategy,
         passThreshold: Number(scenario.passThreshold),
+        // NUMERIC(3,2) arrives as a string; a missing suite counts as every trial must pass (EVAL_FIX_1 R6).
+        minPassRate: suite && suite.minPassRate !== undefined && suite.minPassRate !== null ? Number(suite.minPassRate) : 1,
         metadata: {
           ...(scenario.metadata || {}),
           ...(suite?.judgePrompt ? { judgePrompt: suite.judgePrompt } : {}),
@@ -61,6 +63,8 @@ class EvalScenarioService {
       expectedAnswers: scenario.expectedAnswers,
       scoringStrategy: Array.isArray(scenario.scoringStrategy) ? scenario.scoringStrategy : [scenario.scoringStrategy],
       passThreshold: scenario.passThreshold ?? 0.70,
+      // File scenarios have no suite row: every trial must pass (EVAL_FIX_1 R6).
+      minPassRate: 1,
       metadata: {},
       source: 'file' as const,
       sourceFile: scenario.sourceFile,

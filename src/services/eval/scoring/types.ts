@@ -1,4 +1,4 @@
-import { ScoringStrategy } from '../../../types/eval';
+import { EvalSource, ScoringStrategy } from '../../../types/eval';
 
 /**
  * Input shape -- everything a scorer needs.
@@ -14,7 +14,15 @@ export interface ScoringInput {
   question: string;
   /** Suite-level config (e.g., custom judge prompt, model overrides) */
   metadata?: Record<string, any>;
+  /**
+   * The passages the widget retrieved for this answer (queryResult.sources). The runner always sets it;
+   * the faithfulness grader reads it (EVAL_FIX_1 R5).
+   */
+  sources?: EvalSource[];
 }
+
+/** A judge's binary label (EVAL_FIX_1 R3). */
+export type JudgeVerdict = 'pass' | 'fail';
 
 /**
  * Output shape -- common across all scoring strategies.
@@ -25,8 +33,12 @@ export interface StrategyResult {
   strategy: ScoringStrategy;
   /** Normalized score between 0.0 and 1.0 */
   score: number;
-  /** Whether the score meets or exceeds the passThreshold */
+  /** Whether this strategy passed: its verdict for a judge, its score against the threshold otherwise */
   passed: boolean;
+  /** The judge's reasoning, written before its verdict; null for keyword and semantic (EVAL_FIX_1 R1) */
+  reasoning: string | null;
+  /** The judge's label; null for keyword and semantic (EVAL_FIX_1 R1) */
+  verdict: JudgeVerdict | null;
   /** Wall-clock execution time in milliseconds */
   duration_ms: number;
   /** Strategy-specific match details (e.g., keyword matches, reasoning) */
@@ -38,16 +50,14 @@ export interface StrategyResult {
  * Produced by the scoring pipeline when a scenario specifies multiple strategies.
  */
 export interface CompositeResult {
-  /** Average of successful strategy scores */
+  /** Mean of the graded strategies' scores: a display figure, not the verdict */
   compositeScore: number;
-  /** Whether the compositeScore meets or exceeds the passThreshold */
+  /** The AND of every graded strategy's own pass (EVAL_FIX_1 R2); meaningless when errored is non-empty */
   passed: boolean;
-  /** Individual results from each strategy */
+  /** Individual results from each strategy that graded */
   strategies: StrategyResult[];
-  /** True if any strategy errored (results are from remaining strategies) */
-  partial: boolean;
-  /** Names of strategies that errored during execution */
-  failedStrategies: string[];
+  /** Strategies that could not grade (a thrown scorer, or a judge that failed after its retry), with the cause */
+  errored: Array<{ strategy: ScoringStrategy; error: string }>;
   /** Total wall-clock time for all strategies */
   duration_ms: number;
 }

@@ -1,3 +1,4 @@
+import { Op } from 'sequelize';
 import EvalSuite from '../../db/models/EvalSuite';
 import { logger } from '../../config/logger';
 
@@ -26,12 +27,19 @@ class EvalSuiteService {
   /**
    * Create a new suite for a widget.
    */
-  async createSuite(widgetId: string, name: string, description?: string, judgePrompt?: string | null): Promise<EvalSuite> {
+  async createSuite(
+    widgetId: string,
+    name: string,
+    description?: string,
+    judgePrompt?: string | null,
+    minPassRate?: number
+  ): Promise<EvalSuite> {
     const suite = await EvalSuite.create({
       widgetId,
       name,
       description: description || null,
       judgePrompt: judgePrompt || null,
+      ...(minPassRate !== undefined ? { minPassRate } : {}),
     });
     logger.info(`Created eval suite "${name}" for widget ${widgetId}`);
     return suite;
@@ -40,7 +48,10 @@ class EvalSuiteService {
   /**
    * Update an existing suite.
    */
-  async updateSuite(suiteId: string, data: { name?: string; description?: string; judgePrompt?: string | null }): Promise<EvalSuite> {
+  async updateSuite(
+    suiteId: string,
+    data: { name?: string; description?: string; judgePrompt?: string | null; minPassRate?: number }
+  ): Promise<EvalSuite> {
     const suite = await EvalSuite.findByPk(suiteId);
     if (!suite) {
       throw new Error('Suite not found');
@@ -49,10 +60,23 @@ class EvalSuiteService {
     if (data.name !== undefined) suite.name = data.name;
     if (data.description !== undefined) suite.description = data.description;
     if (data.judgePrompt !== undefined) suite.judgePrompt = data.judgePrompt || null;
+    if (data.minPassRate !== undefined) suite.minPassRate = data.minPassRate;
     await suite.save();
 
     logger.info(`Updated eval suite ${suiteId}`);
     return suite;
+  }
+
+  /**
+   * The minimum pass rate of each suite id given (EVAL_FIX_1 R6), as numbers. Ids that are not suite
+   * UUIDs (file scenarios store an empty or null suite id) are left out; callers treat them as 1.0.
+   */
+  async getMinPassRates(suiteIds: Array<string | null>): Promise<Map<string, number>> {
+    const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+    const ids = [...new Set(suiteIds.filter((id): id is string => !!id && uuid.test(id)))];
+    if (ids.length === 0) return new Map();
+    const suites = await EvalSuite.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'minPassRate'] });
+    return new Map(suites.map(s => [s.id, Number(s.minPassRate ?? 1)]));
   }
 
   /**

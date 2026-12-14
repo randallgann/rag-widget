@@ -71,7 +71,7 @@ export const EvalTrendChart: React.FC<EvalTrendChartProps> = ({ runs }) => {
           <Line
             type="monotone"
             dataKey="averageScore"
-            name="Avg Score"
+            name="Mean score"
             stroke="#3B82F6"
             strokeWidth={2}
             dot={{ fill: '#3B82F6', r: 3 }}

@@ -5,7 +5,7 @@ import { EvalRunAttributes, EvalRunStatus } from '../../types/eval';
 interface EvalRunCreationAttributes extends Optional<EvalRunAttributes,
   'id' | 'status' | 'totalScenarios' | 'passedCount' | 'failedCount' | 'errorCount'
   | 'averageScore' | 'startedAt' | 'completedAt' | 'durationMs' | 'errorMessage'
-  | 'createdAt' | 'updatedAt'
+  | 'createdAt' | 'updatedAt' | 'trials'
 > {}
 
 class EvalRun extends Model<EvalRunAttributes, EvalRunCreationAttributes> implements EvalRunAttributes {
@@ -14,6 +14,7 @@ class EvalRun extends Model<EvalRunAttributes, EvalRunCreationAttributes> implem
   public userId!: string;
   public status!: EvalRunStatus;
   public suiteIds!: string[];
+  public trials!: number;
   public totalScenarios!: number;
   public passedCount!: number;
   public failedCount!: number;
@@ -73,6 +74,12 @@ EvalRun.init(
       allowNull: false,
       defaultValue: [],
       field: 'suite_ids'
+    },
+    // EVAL_FIX_1 R6: how many times each scenario runs, 1..5.
+    trials: {
+      type: DataTypes.SMALLINT,
+      allowNull: false,
+      defaultValue: 1,
     },
     totalScenarios: {
       type: DataTypes.INTEGER,

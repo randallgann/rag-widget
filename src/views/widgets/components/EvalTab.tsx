@@ -51,6 +51,8 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
   const [activeRunId, setActiveRunId] = useState<string | null>(null);
   const [activeRunProgress, setActiveRunProgress] = useState<{ completed: number; total: number } | null>(null);
   const [isCooldown, setIsCooldown] = useState(false);
+  // Trials per scenario (EVAL_FIX_1 R6, R8): 1, 3 or 5
+  const [trials, setTrials] = useState<1 | 3 | 5>(1);
   const cooldownRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Cleanup cooldown timer on unmount
@@ -143,10 +145,12 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
         const data = await response.json();
         const run = data.data?.run;
         const completedResults = data.data?.completedResults || 0;
+        // Progress counts rows: scenarios x trials (EVAL_FIX_1 R6)
+        const totalResults = data.data?.totalResults ?? run?.totalScenarios ?? 0;
 
         setActiveRunProgress({
           completed: completedResults,
-          total: run?.totalScenarios || 0,
+          total: totalResults,
         });
 
         if (run && run.status !== 'running' && run.status !== 'pending') {
@@ -178,7 +182,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
       const response = await authenticatedFetch(`/api/widgets/${widgetId}/eval/runs`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ suiteIds: suites.map((s) => s.id) }),
+        body: JSON.stringify({ suiteIds: suites.map((s) => s.id), trials }),
       });
 
       if (response.status === 429) {
@@ -229,7 +233,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
     } finally {
       setIsTriggering(false);
     }
-  }, [suites, isTriggering, activeRunId, isCooldown, scenarioCount, widgetId, authenticatedFetch, fetchRuns]);
+  }, [suites, trials, isTriggering, activeRunId, isCooldown, scenarioCount, widgetId, authenticatedFetch, fetchRuns]);
 
   const completedRuns = runs.filter(r => r.status === 'completed');
 
@@ -351,6 +355,21 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
                   </Button>
                 </span>
               ) : (
+                <>
+                <label className="flex items-center gap-2 text-sm text-gray-600 dark:text-zinc-400">
+                  Trials
+                  <select
+                    value={trials}
+                    onChange={(e: React.ChangeEvent<HTMLSelectElement>) => setTrials(Number(e.target.value) as 1 | 3 | 5)}
+                    disabled={isTriggering || !!activeRunId}
+                    className="rounded-md border border-gray-300 dark:border-zinc-600 bg-white dark:bg-zinc-800 px-2 py-1 text-sm text-gray-900 dark:text-zinc-100"
+                    aria-label="Trials per scenario"
+                  >
+                    <option value={1}>1</option>
+                    <option value={3}>3</option>
+                    <option value={5}>5</option>
+                  </select>
+                </label>
                 <Button
                   color="blue"
                   onClick={handleTriggerRun}
@@ -359,6 +378,7 @@ export const EvalTab: React.FC<EvalTabProps> = ({ widgetId, widget: _widget, aut
                   <PlayIcon className="h-4 w-4" data-slot="icon" />
                   {isTriggering ? 'Triggering...' : 'Run Eval'}
                 </Button>
+                </>
               )}
             </div>
           </div>

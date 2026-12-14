@@ -46,12 +46,26 @@ jest.mock('@/db/models/EvalRunResult', () => ({
   }
 }));
 
+// Recovery reads suites' min_pass_rate through evalSuiteService (EVAL_FIX_1 R12b).
+const mockEvalSuiteFindAll = jest.fn<() => Promise<unknown>>();
+jest.mock('@/db/models/EvalSuite', () => ({
+  __esModule: true,
+  default: {
+    findAll: mockEvalSuiteFindAll,
+  }
+}));
+
 // Now import after mocks are set up
 import { evalRunService } from '@/services/eval/evalRunService';
+
+// One row per scenario at trial 1 (the pre-trials shape): each fixture row gets its own scenario id.
+const withIds = <T extends object>(rows: T[]) =>
+  rows.map((row, i) => ({ scenarioId: `scenario-${i + 1}`, suiteId: null, trial: 1, score: null, ...row }));
 
 describe('recoverStuckRuns', () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    mockEvalSuiteFindAll.mockResolvedValue([]);
   });
 
   it('should return empty array when no stuck runs exist', async () => {
@@ -68,13 +82,13 @@ describe('recoverStuckRuns', () => {
     const mockRun = { id: 'run-1', status: 'running', totalScenarios: 5 };
     mockEvalRunFindAll.mockResolvedValue([mockRun]);
 
-    const mockResults = [
+    const mockResults = withIds([
       { status: 'completed', passed: true },
       { status: 'completed', passed: true },
       { status: 'completed', passed: false },
       { status: 'error', passed: null },
       { status: 'pending', passed: null },
-    ];
+    ]);
     // Called twice: once in recoverStuckRuns for counts, once in recoverSingleRun
     mockEvalRunResultFindAll
       .mockResolvedValueOnce(mockResults)  // recoverStuckRuns pre-count
@@ -130,10 +144,10 @@ describe('recoverStuckRuns', () => {
     const mockRun = { id: 'run-2', status: 'pending', totalScenarios: 10 };
     mockEvalRunFindAll.mockResolvedValue([mockRun]);
 
-    const mockResults = Array.from({ length: 10 }, () => ({
+    const mockResults = withIds(Array.from({ length: 10 }, () => ({
       status: 'pending',
       passed: null,
-    }));
+    })));
     mockEvalRunResultFindAll
       .mockResolvedValueOnce(mockResults)
       .mockResolvedValueOnce(mockResults);
@@ -186,16 +200,16 @@ describe('recoverStuckRuns', () => {
     mockEvalRunFindAll.mockResolvedValue([mockRunning, mockPending]);
 
     // Results for run-a (recoverStuckRuns pre-count then recoverSingleRun)
-    const runAResults = [
+    const runAResults = withIds([
       { status: 'completed', passed: true },
       { status: 'running', passed: null },
       { status: 'pending', passed: null },
-    ];
+    ]);
     // Results for run-b
-    const runBResults = [
+    const runBResults = withIds([
       { status: 'pending', passed: null },
       { status: 'pending', passed: null },
-    ];
+    ]);
 
     mockEvalRunResultFindAll
       .mockResolvedValueOnce(runAResults)  // pre-count run-a
@@ -225,13 +239,13 @@ describe('recoverStuckRuns', () => {
     const mockRun = { id: 'run-x', status: 'running', totalScenarios: 5 };
     mockEvalRunFindAll.mockResolvedValue([mockRun]);
 
-    const mockResults = [
+    const mockResults = withIds([
       { status: 'completed', passed: true },
       { status: 'completed', passed: false },
       { status: 'error', passed: null },
       { status: 'running', passed: null },
       { status: 'running', passed: null },
-    ];
+    ]);
     mockEvalRunResultFindAll
       .mockResolvedValueOnce(mockResults)
       .mockResolvedValueOnce(mockResults);
@@ -264,5 +278,36 @@ describe('recoverStuckRuns', () => {
     expect(symbolKeys).toHaveLength(1);
     const statusValues = statusFilter[symbolKeys[0] as symbol];
     expect(statusValues).toEqual(['pending', 'running']);
+  });
+
+  it('counts scenarios, not rows, when a run has trials (EVAL_FIX_1 R6, R12b)', async () => {
+    const suiteId = '11111111-2222-4333-8444-555555555555';
+    const mockRun = { id: 'run-t', status: 'running', totalScenarios: 3 };
+    mockEvalRunFindAll.mockResolvedValue([mockRun]);
+    mockEvalSuiteFindAll.mockResolvedValue([{ id: suiteId, minPassRate: '0.50' }]);
+
+    const row = (scenarioId: string, trial: number, status: string, passed: boolean | null) =>
+      ({ scenarioId, suiteId, trial, status, passed, score: passed === null ? null : passed ? 1 : 0 });
+    const mockResults = [
+      // A: 1 of 2 trials passed, min pass rate 0.50 -> passed
+      row('A', 1, 'completed', true), row('A', 2, 'completed', false),
+      // B: 0 of 2 passed -> failed
+      row('B', 1, 'completed', false), row('B', 2, 'completed', false),
+      // C: one trial errored -> error; D: one trial unfinished -> neither
+      row('C', 1, 'completed', true), row('C', 2, 'error', null),
+      row('D', 1, 'completed', true), row('D', 2, 'running', null),
+    ];
+    mockEvalRunResultFindAll
+      .mockResolvedValueOnce(mockResults)
+      .mockResolvedValueOnce(mockResults);
+    mockEvalRunResultUpdate.mockResolvedValue([1]);
+    mockEvalRunUpdate.mockResolvedValue([1]);
+
+    await evalRunService.recoverStuckRuns();
+
+    expect(mockEvalRunUpdate).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'failed', passedCount: 1, failedCount: 1, errorCount: 1 }),
+      { where: { id: 'run-t' } }
+    );
   });
 });

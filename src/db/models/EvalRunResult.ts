@@ -1,10 +1,10 @@
 import { Model, DataTypes, Optional } from 'sequelize';
 import sequelize from '../../config/db';
-import { EvalRunResultAttributes, EvalRunResultStatus } from '../../types/eval';
+import { EvalRunResultAttributes, EvalRunResultStatus, EvalSource } from '../../types/eval';
 
 interface EvalRunResultCreationAttributes extends Optional<EvalRunResultAttributes,
   'id' | 'suiteId' | 'actualResponse' | 'score' | 'passed' | 'status'
-  | 'errorMessage' | 'durationMs' | 'createdAt'
+  | 'errorMessage' | 'durationMs' | 'createdAt' | 'sources' | 'trial'
 > {}
 
 class EvalRunResult extends Model<EvalRunResultAttributes, EvalRunResultCreationAttributes> implements EvalRunResultAttributes {
@@ -19,6 +19,8 @@ class EvalRunResult extends Model<EvalRunResultAttributes, EvalRunResultCreation
   public passed!: boolean | null;
   public scoringStrategy!: string[];
   public strategyResults!: Record<string, any>[];
+  public sources!: EvalSource[];
+  public trial!: number;
   public status!: EvalRunResultStatus;
   public errorMessage!: string | null;
   public durationMs!: number | null;
@@ -93,6 +95,18 @@ EvalRunResult.init(
       allowNull: true,
       defaultValue: [],
       field: 'strategy_results'
+    },
+    // EVAL_FIX_1 R5: the passages retrieved for this answer, uncut, on every run.
+    sources: {
+      type: DataTypes.JSONB,
+      allowNull: true,
+      defaultValue: [],
+    },
+    // EVAL_FIX_1 R6: which trial of the scenario this row is, 1..N.
+    trial: {
+      type: DataTypes.SMALLINT,
+      allowNull: false,
+      defaultValue: 1,
     },
     status: {
       type: DataTypes.STRING(20),

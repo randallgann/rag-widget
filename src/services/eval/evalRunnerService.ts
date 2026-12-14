@@ -6,7 +6,8 @@ import { evalScenarioService } from './evalScenarioService';
 import { runScoring } from './scoring/scoringPipeline';
 import { widgetService } from '../widget/widgetService';
 import Widget from '../../db/models/Widget';
-import { UnifiedScenario } from '../../types/eval';
+import { EvalSource, UnifiedScenario } from '../../types/eval';
+import { summarizeScenarios } from './scenarioOutcomes';
 
 // ---------------------------------------------------------------------------
 // In-memory concurrency tracking
@@ -147,18 +148,23 @@ async function executeRun(runId: string, userId: string, widgetId: string): Prom
       return;
     }
 
-    // 5. Pre-create all result records (status='pending') for progress tracking
-    const resultIds: string[] = [];
+    // 5. Pre-create one result record per scenario per trial (status='pending') for progress tracking
+    //    (EVAL_FIX_1 R6): scenario by scenario, trial 1..N.
+    const trials = Math.min(5, Math.max(1, Number(run.trials) || 1));
+    const work: Array<{ scenario: UnifiedScenario; trial: number; resultId: string }> = [];
     for (const scenario of scenarios) {
-      const result = await evalRunResultService.createResult({
-        runId,
-        scenarioId: scenario.id,
-        suiteId: scenario.suiteId || null,
-        question: scenario.question,
-        expectedAnswers: scenario.expectedAnswers,
-        scoringStrategy: scenario.scoringStrategy,
-      });
-      resultIds.push(result.id);
+      for (let trial = 1; trial <= trials; trial++) {
+        const result = await evalRunResultService.createResult({
+          runId,
+          scenarioId: scenario.id,
+          suiteId: scenario.suiteId || null,
+          question: scenario.question,
+          expectedAnswers: scenario.expectedAnswers,
+          scoringStrategy: scenario.scoringStrategy,
+          trial,
+        });
+        work.push({ scenario, trial, resultId: result.id });
+      }
     }
 
     // 6. Update total scenarios count
@@ -173,10 +179,9 @@ async function executeRun(runId: string, userId: string, widgetId: string): Prom
     // 7. Read inter-scenario delay from environment
     const delayMs = parseInt(process.env.EVAL_DELAY_MS || '1000', 10);
 
-    // 8. Execute scenarios sequentially
-    for (let i = 0; i < scenarios.length; i++) {
-      const scenario = scenarios[i];
-      const resultId = resultIds[i];
+    // 8. Execute every trial of every scenario sequentially; each trial is its own session
+    for (let i = 0; i < work.length; i++) {
+      const { scenario, trial, resultId } = work[i];
 
       // Check cancellation flag
       if (cancelledRuns.has(runId)) {
@@ -184,29 +189,24 @@ async function executeRun(runId: string, userId: string, widgetId: string): Prom
           completedAt: new Date(),
           durationMs: Date.now() - startedAt.getTime(),
         });
-        logger.info(`Eval run ${runId} cancelled at scenario ${i + 1}/${scenarios.length}`);
+        logger.info(`Eval run ${runId} cancelled at result ${i + 1}/${work.length}`);
         break;
       }
 
       // Mark result as running
       await evalRunResultService.updateResult(resultId, { status: 'running' });
 
-      // Execute single scenario with retry
-      await executeSingleScenario(runId, resultId, scenario, widget, i + 1, scenarios.length);
+      const label = trials > 1 ? `${i + 1}/${work.length} (trial ${trial}/${trials})` : `${i + 1}/${work.length}`;
+      await executeSingleScenario(runId, resultId, scenario, widget, label);
 
       // Inter-scenario delay (skip after last scenario)
-      if (delayMs > 0 && i < scenarios.length - 1 && !cancelledRuns.has(runId)) {
+      if (delayMs > 0 && i < work.length - 1 && !cancelledRuns.has(runId)) {
         await new Promise(resolve => setTimeout(resolve, delayMs));
       }
     }
 
-    // 9. Finalize: compute summary stats from actual results
-    if (!cancelledRuns.has(runId)) {
-      await finalizeRun(runId, startedAt);
-    } else {
-      // Even for cancelled runs, compute partial summary
-      await finalizeRun(runId, startedAt);
-    }
+    // 9. Finalize: compute summary stats per scenario (also for a cancelled run's partial summary)
+    await finalizeRun(runId, startedAt, scenarios);
   } catch (error: any) {
     // Uncaught error in the execution loop
     logger.error(`Eval run ${runId} failed with uncaught error:`, error);
@@ -228,21 +228,25 @@ async function executeRun(runId: string, userId: string, widgetId: string): Prom
 }
 
 /**
- * Execute a single scenario: create session, send question, score response.
- * Retries once on failure with a 2-second delay.
+ * Execute one trial of a scenario: create a session, send the question, score the answer.
+ *
+ * The query is retried once on failure, with a 2-second delay. Grading is not: a judge has already
+ * retried inside its scorer, and a strategy that still cannot grade makes this row an error (EVAL_FIX_1
+ * R2, R12a), with the strategies that did grade kept in strategy_results. The retrieved sources are
+ * stored on every row (R5).
  */
 async function executeSingleScenario(
   runId: string,
   resultId: string,
   scenario: UnifiedScenario,
   widget: Widget,
-  index: number,
-  total: number
+  label: string
 ): Promise<void> {
   const scenarioStart = Date.now();
+  let queryResult: { answer: string; sources?: EvalSource[] } | null = null;
   let lastError: Error | null = null;
 
-  for (let attempt = 0; attempt < 2; attempt++) {
+  for (let attempt = 0; attempt < 2 && !queryResult; attempt++) {
     try {
       // Create a fresh chat session via widgetService
       const session = await widgetService.createSession({
@@ -253,94 +257,101 @@ async function executeSingleScenario(
       });
 
       // Send the question
-      const queryResult = await widgetService.executeQuery({
+      queryResult = await widgetService.executeQuery({
         widget,
         channel: undefined,
         question: scenario.question,
         sessionId: session.id,
         streaming: false,
       });
-
-      // Extract the response text
-      const actualResponse = queryResult.answer || '';
-
-      // Score the response
-      const scoringResult = await runScoring(
-        {
-          response: actualResponse,
-          expectedAnswers: scenario.expectedAnswers,
-          question: scenario.question,
-          metadata: scenario.metadata || {},
-        },
-        scenario.scoringStrategy,
-        scenario.passThreshold
-      );
-
-      // Round score to 4 decimal places
-      const roundedScore = Math.round(scoringResult.compositeScore * 10000) / 10000;
-
-      // Update the result record
-      await evalRunResultService.updateResult(resultId, {
-        actualResponse,
-        score: roundedScore,
-        passed: scoringResult.passed,
-        strategyResults: scoringResult.strategies as Record<string, any>[],
-        status: 'completed',
-        durationMs: Date.now() - scenarioStart,
-      });
-
-      logger.info(`Eval run ${runId}: scenario ${index}/${total} completed (score: ${roundedScore}, passed: ${scoringResult.passed})`);
-      return; // Success, no retry needed
-
     } catch (error: any) {
       lastError = error;
       if (attempt === 0) {
-        logger.warn(`Eval run ${runId}: scenario ${index}/${total} failed on first attempt, retrying in 2s:`, error.message);
+        logger.warn(`Eval run ${runId}: result ${label} query failed on first attempt, retrying in 2s:`, error.message);
         await new Promise(resolve => setTimeout(resolve, 2000));
       }
     }
   }
 
-  // Both attempts failed
-  const durationMs = Date.now() - scenarioStart;
-  logger.warn(`Eval run ${runId}: scenario ${index}/${total} failed after retry:`, lastError?.message);
-  await evalRunResultService.updateResult(resultId, {
-    status: 'error',
-    errorMessage: lastError?.message || 'Unknown scenario error',
-    durationMs,
-  });
+  if (!queryResult) {
+    logger.warn(`Eval run ${runId}: result ${label} query failed after retry:`, lastError?.message);
+    await evalRunResultService.updateResult(resultId, {
+      status: 'error',
+      errorMessage: lastError?.message || 'Unknown scenario error',
+      durationMs: Date.now() - scenarioStart,
+    });
+    return;
+  }
+
+  const actualResponse = queryResult.answer || '';
+  const sources: EvalSource[] = Array.isArray(queryResult.sources) ? queryResult.sources : [];
+
+  try {
+    const scoringResult = await runScoring(
+      {
+        response: actualResponse,
+        expectedAnswers: scenario.expectedAnswers,
+        question: scenario.question,
+        metadata: scenario.metadata || {},
+        sources,
+      },
+      scenario.scoringStrategy,
+      scenario.passThreshold
+    );
+
+    if (scoringResult.errored.length > 0) {
+      const errorMessage = 'Could not grade: ' + scoringResult.errored
+        .map(e => `${e.strategy} (${e.error})`)
+        .join('; ');
+      await evalRunResultService.updateResult(resultId, {
+        actualResponse,
+        sources,
+        score: null,
+        passed: null,
+        strategyResults: scoringResult.strategies as unknown as Record<string, unknown>[],
+        status: 'error',
+        errorMessage,
+        durationMs: Date.now() - scenarioStart,
+      });
+      logger.warn(`Eval run ${runId}: result ${label} errored: ${errorMessage}`);
+      return;
+    }
+
+    // The mean of strategy scores, for the trend chart; the verdict is the AND (R2)
+    const roundedScore = Math.round(scoringResult.compositeScore * 10000) / 10000;
+
+    await evalRunResultService.updateResult(resultId, {
+      actualResponse,
+      sources,
+      score: roundedScore,
+      passed: scoringResult.passed,
+      strategyResults: scoringResult.strategies as unknown as Record<string, unknown>[],
+      status: 'completed',
+      durationMs: Date.now() - scenarioStart,
+    });
+
+    logger.info(`Eval run ${runId}: result ${label} completed (mean score: ${roundedScore}, passed: ${scoringResult.passed})`);
+  } catch (error: any) {
+    // runScoring throws only on an invalid strategy list
+    await evalRunResultService.updateResult(resultId, {
+      actualResponse,
+      sources,
+      status: 'error',
+      errorMessage: error?.message || 'Unknown scoring error',
+      durationMs: Date.now() - scenarioStart,
+    });
+    logger.warn(`Eval run ${runId}: result ${label} could not be scored:`, error?.message);
+  }
 }
 
 /**
- * Compute summary stats from results and finalize the run.
+ * Compute summary stats per scenario (EVAL_FIX_1 R6) and finalize the run.
+ * Counts are scenarios, not rows; averageScore is the mean over scenarios of their trials' mean score.
  */
-async function finalizeRun(runId: string, startedAt: Date): Promise<void> {
+async function finalizeRun(runId: string, startedAt: Date, scenarios: UnifiedScenario[]): Promise<void> {
   const results = await evalRunResultService.getResultsByRunId(runId);
-
-  let passedCount = 0;
-  let failedCount = 0;
-  let errorCount = 0;
-  let scoreSum = 0;
-  let scoredCount = 0;
-
-  for (const result of results) {
-    if (result.status === 'completed' && result.passed === true) {
-      passedCount++;
-    } else if (result.status === 'completed' && result.passed === false) {
-      failedCount++;
-    } else if (result.status === 'error') {
-      errorCount++;
-    }
-    // Count scored results for average
-    if (result.status === 'completed' && result.score !== null) {
-      scoreSum += Number(result.score);
-      scoredCount++;
-    }
-  }
-
-  const averageScore = scoredCount > 0
-    ? Math.round((scoreSum / scoredCount) * 10000) / 10000
-    : null;
+  const minPassRate = new Map(scenarios.map(s => [s.id, s.minPassRate]));
+  const counts = summarizeScenarios(results, id => minPassRate.get(id) ?? 1);
 
   const durationMs = Date.now() - startedAt.getTime();
   const completedAt = new Date();
@@ -350,11 +361,11 @@ async function finalizeRun(runId: string, startedAt: Date): Promise<void> {
   const finalStatus = run?.status === 'cancelled' ? 'cancelled' : 'completed';
 
   await evalRunService.updateSummary(runId, {
-    totalScenarios: results.length,
-    passedCount,
-    failedCount,
-    errorCount,
-    averageScore,
+    totalScenarios: counts.totalScenarios,
+    passedCount: counts.passedCount,
+    failedCount: counts.failedCount,
+    errorCount: counts.errorCount,
+    averageScore: counts.averageScore,
   });
 
   if (finalStatus !== 'cancelled') {
@@ -364,7 +375,7 @@ async function finalizeRun(runId: string, startedAt: Date): Promise<void> {
     });
   }
 
-  logger.info(`Eval run ${runId} ${finalStatus}: ${passedCount} passed, ${failedCount} failed, ${errorCount} errors, avg score: ${averageScore}`);
+  logger.info(`Eval run ${runId} ${finalStatus}: ${counts.passedCount} passed, ${counts.failedCount} failed, ${counts.errorCount} errors, mean score: ${counts.averageScore}`);
 }
 
 // ---------------------------------------------------------------------------

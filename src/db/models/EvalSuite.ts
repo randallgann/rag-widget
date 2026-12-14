@@ -3,7 +3,7 @@ import sequelize from '../../config/db';
 import { EvalSuiteAttributes } from '../../types/eval';
 
 interface EvalSuiteCreationAttributes extends Optional<EvalSuiteAttributes,
-  'id' | 'createdAt' | 'updatedAt' | 'description' | 'judgePrompt'
+  'id' | 'createdAt' | 'updatedAt' | 'description' | 'judgePrompt' | 'minPassRate'
 > {}
 
 class EvalSuite extends Model<EvalSuiteAttributes, EvalSuiteCreationAttributes> implements EvalSuiteAttributes {
@@ -12,6 +12,7 @@ class EvalSuite extends Model<EvalSuiteAttributes, EvalSuiteCreationAttributes> 
   public name!: string;
   public description!: string | null;
   public judgePrompt!: string | null;
+  public minPassRate!: number;
   public createdAt!: Date;
   public updatedAt!: Date;
 
@@ -57,6 +58,13 @@ EvalSuite.init(
       type: DataTypes.TEXT,
       allowNull: true,
       field: 'judge_prompt',
+    },
+    // EVAL_FIX_1 R6: share of a scenario's trials that must pass. NUMERIC(3,2) arrives as a string; callers use Number().
+    minPassRate: {
+      type: DataTypes.DECIMAL(3, 2),
+      allowNull: false,
+      defaultValue: 1.0,
+      field: 'min_pass_rate',
     },
     createdAt: {
       type: DataTypes.DATE,

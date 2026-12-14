@@ -1,4 +1,21 @@
-export type ScoringStrategy = 'keyword' | 'semantic' | 'llm-judge';
+export type ScoringStrategy = 'keyword' | 'semantic' | 'llm-judge' | 'faithfulness';
+
+/**
+ * One passage the widget retrieved for an answer, as widgetService.executeQuery returns it in
+ * queryResult.sources. Stored uncut on every result row (EVAL_FIX_1 R5).
+ */
+export interface EvalSource {
+  documentId: string;
+  title: string;
+  relevanceScore: number;
+  snippet?: string;
+  link?: string;
+  contentId?: string;
+  contentTitle?: string;
+  contentUrl?: string;
+  startSeconds?: number;
+  endSeconds?: number;
+}
 
 export interface EvalSuiteAttributes {
   id: string;
@@ -6,6 +23,8 @@ export interface EvalSuiteAttributes {
   name: string;
   description: string | null;
   judgePrompt: string | null;
+  /** Share of a scenario's trials that must pass for the scenario to pass, 0..1 (EVAL_FIX_1 R6) */
+  minPassRate: number;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -43,6 +62,8 @@ export interface UnifiedScenario {
   expectedAnswers: string[];
   scoringStrategy: ScoringStrategy[];
   passThreshold: number;
+  /** The suite's minimum pass rate across trials; 1.0 for file scenarios (EVAL_FIX_1 R6) */
+  minPassRate: number;
   metadata: Record<string, any>;
   source: 'database' | 'file';
   sourceFile?: string;
@@ -63,6 +84,8 @@ export interface EvalRunAttributes {
   userId: string;
   status: EvalRunStatus;
   suiteIds: string[];
+  /** How many times each scenario runs, 1..5 (EVAL_FIX_1 R6) */
+  trials: number;
   totalScenarios: number;
   passedCount: number;
   failedCount: number;
@@ -88,6 +111,10 @@ export interface EvalRunResultAttributes {
   passed: boolean | null;
   scoringStrategy: string[];
   strategyResults: Record<string, any>[];
+  /** The passages retrieved for this answer, uncut (EVAL_FIX_1 R5) */
+  sources: EvalSource[];
+  /** Which trial of the scenario this row is, 1..N (EVAL_FIX_1 R6) */
+  trial: number;
   status: EvalRunResultStatus;
   errorMessage: string | null;
   durationMs: number | null;
@@ -115,6 +142,8 @@ export interface EvalRunSummary {
   failedCount: number;
   errorCount: number;
   averageScore: number | null;
+  /** Trials per scenario (EVAL_FIX_1 R6); counts above are per scenario, not per trial */
+  trials: number;
   durationMs: number | null;
   startedAt: string | null;
   completedAt: string | null;
