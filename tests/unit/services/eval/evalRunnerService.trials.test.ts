@@ -190,7 +190,8 @@ describe('summarizeScenarios', () => {
     const r = (passed: boolean) => ({ scenarioId: 'A', status: 'completed', passed, score: passed ? 1 : 0 });
     const out = summarizeScenarios([r(true), r(true), r(false)], () => 0.67);
     expect(out.scenarios[0]).toMatchObject({ outcome: 'passed', passes: 2, trials: 3 });
-    expect(out.scenarios[0].passRate).toBeCloseTo(2 / 3);
+    // R13: the reported rate is the rounded value that was compared
+    expect(out.scenarios[0].passRate).toBe(0.67);
   });
 
   it('leaves a scenario with an unfinished trial as incomplete, counted nowhere', () => {

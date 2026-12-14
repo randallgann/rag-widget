@@ -400,7 +400,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
               }
             />
             <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-              Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial.
+              Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial, 67 means two of three, 60 means three of five.
             </p>
             {createErrors.minPassRate && (
               <p className="mt-1 text-xs text-red-600 dark:text-red-400">
@@ -519,7 +519,7 @@ export const EvalSuiteList: React.FC<EvalSuiteListProps> = ({
                         }
                       />
                       <p className="mt-1 text-xs text-zinc-500 dark:text-zinc-400">
-                        Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial.
+                        Share of a scenario&apos;s trials that must pass for the scenario to pass. 100 means every trial, 67 means two of three, 60 means three of five.
                       </p>
                       {editErrors.minPassRate && (
                         <p className="mt-1 text-xs text-red-600 dark:text-red-400">

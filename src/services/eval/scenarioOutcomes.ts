@@ -82,13 +82,12 @@ export function summarizeScenarios(
     } else if (trials.some(t => t.status !== 'completed')) {
       outcome = 'incomplete';
     } else {
-      passRate = passes / trials.length;
+      // min_pass_rate is NUMERIC(3,2): the rate is rounded to that precision, and the rounded value is
+      // both what is compared and what is reported, so 2 of 3 trials is 0.67 and meets 67% (R13).
+      passRate = Math.round((passes / trials.length) * 100) / 100;
       const scores = trials.filter(t => t.score !== null).map(t => Number(t.score));
       meanScore = scores.length > 0 ? round4(scores.reduce((a, b) => a + b, 0) / scores.length) : null;
-      // min_pass_rate is NUMERIC(3,2), so compare the rate at the same precision: 2 of 3 trials is
-      // 0.67 and meets a 67% minimum, which the exact 0.6667 would not.
-      const comparableRate = Math.round(passRate * 100) / 100;
-      if (comparableRate + RATE_EPSILON >= minPassRateFor(scenarioId)) {
+      if (passRate + RATE_EPSILON >= minPassRateFor(scenarioId)) {
         outcome = 'passed';
         passedCount++;
       } else {
