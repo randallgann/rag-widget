@@ -163,7 +163,7 @@ beforeEach(() => {
   mockChannelFindOne.mockResolvedValue(PUBLIC);
   mockExecute.mockResolvedValue(ANSWER);
   mockResolve.mockResolvedValue(null);
-  mockSummary.mockResolvedValue({ count: 488, tagline: 'Ask 488 talks from 9 conferences of 2026', conferences: [{ slug: 'pycon-us', label: 'PyCon US', count: 40 }], years: [2026] });
+  mockSummary.mockResolvedValue({ count: 488, tagline: 'Ask the 2026 conference talks', conferences: [{ slug: 'pycon-us', label: 'PyCon US', count: 40 }], years: [2026] });
   mockVerify.mockImplementation(async (token: unknown) => {
     if (token !== 'good') throw new Error('jwt malformed');
     return { sub: 'auth0|u1', email: 'u1@example.invalid' };
@@ -378,7 +378,7 @@ describe('GET /:slug/meta', () => {
     expect(res.status).toBe(200);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toMatchObject({
-      slug: 'talks', title: 'Conference Talks 2026', count: 488, tagline: 'Ask 488 talks from 9 conferences of 2026',
+      slug: 'talks', title: 'Conference Talks 2026', count: 488, tagline: 'Ask the 2026 conference talks',
       conferences: [{ slug: 'pycon-us', label: 'PyCon US', count: 40 }], years: [2026],
       allowance: { kind: 'anon', limit: 10, remaining: 10 }, sign_in_url: '/api/auth/login?returnTo=%2Ftalks', signed_in: false,
     });

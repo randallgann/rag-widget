@@ -146,7 +146,8 @@ export function createTalksAdapter(run: SqlRunner = defaultRunner): SearchAdapte
       const yearText = sortedYears.length === 1 ? `${sortedYears[0]}` : sortedYears.length > 1 ? `${sortedYears[0]}–${sortedYears[sortedYears.length - 1]}` : '';
       return {
         count,
-        tagline: `Ask ${count} talks from ${conferences.length} conference${conferences.length === 1 ? '' : 's'}${yearText ? ` of ${yearText}` : ''}`,
+        // NO_COUNT: no claimed number in the prose (the talks keep growing); count and conferences[].count stay as data (R1)
+        tagline: yearText ? `Ask the ${yearText} conference talks` : 'Ask the conference talks',
         conferences,
         years: sortedYears,
       };

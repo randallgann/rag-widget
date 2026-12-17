@@ -270,7 +270,7 @@ const PublicSearchPage: React.FC<PublicSearchPageProps> = ({ slug, pagePath, isA
                     onClick={() => setFilters(f => ({ ...f, conference: active ? undefined : c.slug }))}
                     className={`rounded-full border px-3 py-1 text-sm ${active ? 'border-primary bg-primary text-primary-foreground' : 'border-border bg-card text-foreground hover:border-primary'}`}
                   >
-                    {c.label} <span className={active ? '' : 'text-muted-foreground'}>{c.count}</span>
+                    {c.label}
                   </button>
                 </li>
               );

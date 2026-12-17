@@ -29,7 +29,7 @@ export interface SearchRestriction {
 export interface SearchSummary {
   /** The items a search covers (talks, for the talks adapter). */
   count: number;
-  /** One line for the page header, e.g. "Ask 488 talks from 9 conferences of 2026". */
+  /** One line for the page header, e.g. "Ask the 2026 conference talks". */
   tagline: string;
   /** Adapter-specific facts the page offers as filters (the talks adapter: conferences, years). */
   [key: string]: unknown;

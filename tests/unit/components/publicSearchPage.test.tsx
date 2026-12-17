@@ -17,7 +17,7 @@ jest.mock('remark-gfm', () => ({ __esModule: true, default: () => undefined }));
 import PublicSearchPage, { formatTimestamp, parseShareQuery, problemOf, shareQuery, signInHref } from '../../../src/views/talks';
 
 const META = {
-  slug: 'talks', title: 'Conference Talks 2026', tagline: 'Ask 488 talks from 9 conferences of 2026', count: 488,
+  slug: 'talks', title: 'Conference Talks 2026', tagline: 'Ask the 2026 conference talks', count: 488,
   conferences: [{ slug: 'pycon-us', label: 'PyCon US', count: 40 }, { slug: 'kubecon-eu', label: 'KubeCon EU', count: 70 }],
   years: [2026], example_questions: ['How should you evaluate AI coding agents?'],
   allowance: { kind: 'anon', limit: 10, remaining: 10 }, sign_in_url: '/api/auth/login?returnTo=%2Ftalks', signed_in: false,
@@ -89,8 +89,12 @@ describe('the page', () => {
   it('anonymous: the header, tagline, conference chips and examples, with a Sign in link back to the page', async () => {
     renderPage();
     expect(await screen.findByText('Conference Talks 2026')).toBeInTheDocument();
-    expect(screen.getByText(/Ask 488 talks from 9 conferences of 2026/)).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /PyCon US/ })).toBeInTheDocument();
+    const subLine = screen.getByText(/Ask the 2026 conference talks/);
+    expect(subLine).toBeInTheDocument();
+    // NO_COUNT R3/R2: no claimed number of talks in the header sub-line, and the conference chips carry the label only
+    expect(subLine.textContent).not.toMatch(/\d+\s+talks?/);
+    expect(screen.getByRole('button', { name: 'PyCon US' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'KubeCon EU' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'How should you evaluate AI coding agents?' })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/api/auth/login?returnTo=%2Ftalks');
     expect(screen.getByTestId('allowance')).toHaveTextContent('10 free searches left today');
