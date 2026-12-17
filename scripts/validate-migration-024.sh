@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # validate-migration-024.sh — Docker validation for migration 024 (RETENTION_FIX: chat_sessions.channel_id
-# ON DELETE CASCADE). Adapted from validate-migration-023.sh.
+# and widget_id ON DELETE CASCADE, R1 + R2). Adapted from validate-migration-023.sh.
 #
 # ##############################################################################
 # # THIS SCRIPT NEVER TOUCHES A REAL DATABASE.                                 #
@@ -15,19 +15,22 @@
 #
 # What it proves (RETENTION_FIX.md R4):
 #   0. The baseline init.sql (BASE_REF, default origin/main) is the previous release: it has 023
-#      and chat_sessions.channel_id is still ON DELETE SET NULL.
+#      and chat_sessions.channel_id and widget_id are still ON DELETE SET NULL.
 #   1. Convergence: A fresh working-tree init.sql == B baseline init.sql + 024 (psql) ==
 #      R baseline init.sql + 001–023 recorded + the COMPILED runner; a second runner pass is a no-op.
 #      Also a pg_dump --schema-only of A and B, normalised.
-#   2. Shape: the channel_id FK is ON UPDATE CASCADE ON DELETE CASCADE; widget_id is unchanged.
+#   2. Shape: the channel_id and widget_id FKs are ON UPDATE CASCADE ON DELETE CASCADE.
 #   3. The defect and the fix, in every order: a user, a channel, a channel chat session
 #      (widget_id NULL) with one message, plus a widget chat on the same channel and a second
 #      channel's session that must survive. BEFORE 024 deleting the channel fails with
 #      chat_session_context_check (the production error); AFTER 024 it succeeds and the channel's
 #      sessions and messages are gone, the other channel's are not.
+#      R2 the same way for a channel-less widget W2 with a widget-only session: BEFORE 024 deleting
+#      W2 fails the same CHECK; AFTER 024 it succeeds, W2's session and message are gone and no
+#      other row is touched.
 #   4. Idempotency: 024 re-applied errors on nothing and rewrites zero rows (xmin witnesses).
-#   5. Rollback: 024.down restores SET NULL (schema == baseline), the delete fails again with the
-#      same CHECK, 024 re-applies and the delete succeeds.
+#   5. Rollback: 024.down restores SET NULL on both (schema == baseline), both deletes fail again
+#      with the same CHECK, 024 re-applies and both deletes succeed.
 #
 # Usage:
 #   npm run build                                  # emits dist/database/migrate.js
@@ -122,7 +125,9 @@ grep -q "eval_runs_trials_check" "${BASE_INIT}" \
   || die "baseline is the WRONG ERA — it lacks 023 (eval_runs_trials_check). Refusing to run."
 grep -q "channel_id UUID REFERENCES channels(id) ON UPDATE CASCADE ON DELETE SET NULL" "${BASE_INIT}" \
   || die "baseline is CONTAMINATED — ${BASE_REF}:init.sql no longer has channel_id ON DELETE SET NULL (a FALSE PASS). Refusing to run."
-pass "baseline ${BASE_REF}:database/init.sql is the previous release (HAS 023, channel_id still SET NULL)"
+grep -q "widget_id UUID REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL" "${BASE_INIT}" \
+  || die "baseline is CONTAMINATED — ${BASE_REF}:init.sql no longer has widget_id ON DELETE SET NULL (a FALSE PASS). Refusing to run."
+pass "baseline ${BASE_REF}:database/init.sql is the previous release (HAS 023, channel_id and widget_id still SET NULL)"
 
 # 1. Disposable Postgres (port published on loopback only, for the compiled runner)
 # ---------------------------------------------------------------------------
@@ -243,13 +248,15 @@ compare "PG_DUMP A==B: pg_dump --schema-only of fresh and (baseline + 024) is id
 fkdef() { psql_scalar "$1" "SELECT string_agg(c.conname || ' ' || pg_get_constraintdef(c.oid), '; ') FROM pg_constraint c JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = c.conkey[1] WHERE c.contype='f' AND c.conrelid='public.chat_sessions'::regclass AND a.attname='$2';"; }
 CASCADE_DEF="chat_sessions_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE"
 SETNULL_DEF="chat_sessions_channel_id_fkey FOREIGN KEY (channel_id) REFERENCES channels(id) ON UPDATE CASCADE ON DELETE SET NULL"
-WIDGET_DEF="chat_sessions_widget_id_fkey FOREIGN KEY (widget_id) REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL"
+WIDGET_CASCADE_DEF="chat_sessions_widget_id_fkey FOREIGN KEY (widget_id) REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE CASCADE"
+WIDGET_SETNULL_DEF="chat_sessions_widget_id_fkey FOREIGN KEY (widget_id) REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL"
 for db in base fresh upgraded runner; do
   want="${CASCADE_DEF}"; [ "${db}" = base ] && want="${SETNULL_DEF}"
   got="$(fkdef "${db}" channel_id)"
   [ "${got}" = "${want}" ] && pass "SHAPE ${db}: ${got}" || fail "SHAPE ${db}: expected '${want}', got '${got}'"
+  want="${WIDGET_CASCADE_DEF}"; [ "${db}" = base ] && want="${WIDGET_SETNULL_DEF}"
   got="$(fkdef "${db}" widget_id)"
-  [ "${got}" = "${WIDGET_DEF}" ] && pass "SHAPE ${db}: widget_id FK unchanged" || fail "SHAPE ${db}: widget_id FK is '${got}'"
+  [ "${got}" = "${want}" ] && pass "SHAPE ${db}: ${got}" || fail "SHAPE ${db}: expected '${want}', got '${got}'"
 done
 
 # ---------------------------------------------------------------------------
@@ -262,28 +269,33 @@ W1='b0000000-0000-0000-0000-0000000000b1'    # a widget on CH1
 S1='d0000000-0000-0000-0000-0000000000d1'    # channel chat on CH1, widget_id NULL (the failing row)
 S2='d0000000-0000-0000-0000-0000000000d2'    # widget chat on CH1 (channel_id and widget_id set)
 S3='d0000000-0000-0000-0000-0000000000d3'    # channel chat on CH2
+W2='b0000000-0000-0000-0000-0000000000b2'    # a channel-less widget (R2)
+S4='d0000000-0000-0000-0000-0000000000d4'    # widget chat on W2, channel_id NULL (the R2 failing row)
 seed() {
   local db="$1"
   psql_scalar "${db}" "INSERT INTO users (id, email, name, auth0_id) VALUES ('${U1}', 'payer@example.invalid', 'Payer', 'auth0|payer');" >/dev/null
   psql_scalar "${db}" "INSERT INTO channels (id, name, user_id) VALUES ('${CH1}', 'Payer collection', '${U1}'), ('${CH2}', 'Other collection', '${U1}');" >/dev/null
-  psql_scalar "${db}" "INSERT INTO widgets (id, name, channel_id) VALUES ('${W1}', 'Widget on CH1', '${CH1}');" >/dev/null
-  psql_scalar "${db}" "INSERT INTO chat_sessions (id, user_id, channel_id, widget_id, title) VALUES ('${S1}', '${U1}', '${CH1}', NULL, 'Channel chat'), ('${S2}', '${U1}', '${CH1}', '${W1}', 'Widget chat'), ('${S3}', '${U1}', '${CH2}', NULL, 'Other chat');" >/dev/null
-  psql_scalar "${db}" "INSERT INTO chat_messages (chat_session_id, author_role, content) VALUES ('${S1}', 'user', 'hello'), ('${S2}', 'user', 'hi'), ('${S3}', 'user', 'other');" >/dev/null
+  psql_scalar "${db}" "INSERT INTO widgets (id, name, channel_id) VALUES ('${W1}', 'Widget on CH1', '${CH1}'), ('${W2}', 'Channel-less widget', NULL);" >/dev/null
+  psql_scalar "${db}" "INSERT INTO chat_sessions (id, user_id, channel_id, widget_id, title) VALUES ('${S1}', '${U1}', '${CH1}', NULL, 'Channel chat'), ('${S2}', '${U1}', '${CH1}', '${W1}', 'Widget chat'), ('${S3}', '${U1}', '${CH2}', NULL, 'Other chat'), ('${S4}', '${U1}', NULL, '${W2}', 'Channel-less widget chat');" >/dev/null
+  psql_scalar "${db}" "INSERT INTO chat_messages (chat_session_id, author_role, content) VALUES ('${S1}', 'user', 'hello'), ('${S2}', 'user', 'hi'), ('${S3}', 'user', 'other'), ('${S4}', 'user', 'widget');" >/dev/null
 }
 DELETE_CH1="DELETE FROM channels WHERE id='${CH1}';"
+DELETE_W2="DELETE FROM widgets WHERE id='${W2}';"
+COUNTS_SQL="SELECT (SELECT count(*) FROM channels) || '/' || (SELECT count(*) FROM widgets) || '/' || (SELECT count(*) FROM chat_sessions) || '/' || (SELECT count(*) FROM chat_messages);"
 # PASS only if the delete is refused by chat_session_context_check (the production error), and
 # the channel and its rows are all still there.
 expect_check_failure() {
-  local db="$1" label="$2"
-  if psql_scalar "${db}" "${DELETE_CH1}" >/dev/null 2>"${WORKDIR}/err"; then
-    fail "${label} :: the channel delete was ACCEPTED"
+  local db="$1" label="$2" sql="${3:-${DELETE_CH1}}" what="${4:-channel}" before
+  before="$(psql_scalar "${db}" "${COUNTS_SQL}")"
+  if psql_scalar "${db}" "${sql}" >/dev/null 2>"${WORKDIR}/err"; then
+    fail "${label} :: the ${what} delete was ACCEPTED"
   elif grep -q 'new row for relation "chat_sessions" violates check constraint "chat_session_context_check"' "${WORKDIR}/err"; then
     pass "${label} (new row for relation \"chat_sessions\" violates check constraint \"chat_session_context_check\")"
   else
     fail "${label} :: refused, but not by chat_session_context_check: $(grep -m1 -o 'ERROR:.*' "${WORKDIR}/err" | head -c 200)"
   fi
-  [ "$(psql_scalar "${db}" "SELECT (SELECT count(*) FROM channels) || '/' || (SELECT count(*) FROM chat_sessions) || '/' || (SELECT count(*) FROM chat_messages);")" = "2/3/3" ] \
-    && pass "${label}: nothing deleted (2 channels / 3 sessions / 3 messages)" || fail "${label}: rows changed by a refused delete"
+  [ "$(psql_scalar "${db}" "${COUNTS_SQL}")" = "${before}" ] \
+    && pass "${label}: nothing deleted (channels/widgets/sessions/messages ${before})" || fail "${label}: rows changed by a refused delete"
 }
 # PASS if the delete succeeds and takes exactly CH1's sessions and messages with it.
 expect_cascade() {
@@ -298,51 +310,71 @@ expect_cascade() {
     && pass "${label}: the channel's widget went with it" || fail "${label}: the channel's widget survived"
   [ "$(psql_scalar "${db}" "SELECT (SELECT count(*) FROM channels WHERE id='${CH2}') || '/' || (SELECT count(*) FROM chat_sessions WHERE id='${S3}') || '/' || (SELECT count(*) FROM chat_messages WHERE chat_session_id='${S3}');")" = "1/1/1" ] \
     && pass "${label}: the other channel, its session and message are untouched" || fail "${label}: the delete reached another channel's rows"
+  [ "$(psql_scalar "${db}" "SELECT (SELECT count(*) FROM widgets WHERE id='${W2}') || '/' || (SELECT count(*) FROM chat_sessions WHERE id='${S4}') || '/' || (SELECT count(*) FROM chat_messages WHERE chat_session_id='${S4}');")" = "1/1/1" ] \
+    && pass "${label}: the channel-less widget, its session and message are untouched" || fail "${label}: the channel delete reached the channel-less widget's rows"
 }
+# R2: PASS if deleting the channel-less widget W2 succeeds and takes exactly W2's session and
+# message; run after expect_cascade, so CH2 / S3 are the only other chat rows left.
+expect_widget_cascade() {
+  local db="$1" label="$2"
+  if psql_scalar "${db}" "${DELETE_W2}" >/dev/null 2>"${WORKDIR}/err"; then pass "${label}: the widget delete succeeds"
+  else fail "${label}: the widget delete FAILED :: $(grep -m1 -o 'ERROR:.*' "${WORKDIR}/err" | head -c 200)"; return; fi
+  [ "$(psql_scalar "${db}" "SELECT (SELECT count(*) FROM chat_sessions WHERE id='${S4}') || '/' || (SELECT count(*) FROM chat_messages WHERE chat_session_id='${S4}');")" = "0/0" ] \
+    && pass "${label}: 0 chat_sessions / 0 chat_messages left for the widget" || fail "${label}: the widget's session or message survived"
+  [ "$(psql_scalar "${db}" "SELECT (SELECT count(*) FROM channels WHERE id='${CH2}') || '/' || (SELECT count(*) FROM chat_sessions WHERE id='${S3}') || '/' || (SELECT count(*) FROM chat_messages WHERE chat_session_id='${S3}');")" = "1/1/1" ] \
+    && pass "${label}: the other channel's rows are untouched by the widget delete" || fail "${label}: the widget delete reached another channel's rows"
+}
+W2_REFUSED='the channel-less widget delete is refused'
+
 
 # Order A: fresh init.sql has the cascade from the start.
 new_db fixfresh
 psql_file fixfresh "${INIT_CURRENT}"
 seed fixfresh
 expect_cascade fixfresh "ORDER A (fresh init.sql)"
+expect_widget_cascade fixfresh "ORDER A (fresh init.sql), R2"
 
 # Order B: baseline init.sql fails as production does, then 024 by psql fixes it.
 new_db seeded
 psql_file seeded "${BASE_INIT}"
 seed seeded
 expect_check_failure seeded "ORDER B BEFORE 024: the channel delete is refused"
+expect_check_failure seeded "ORDER B BEFORE 024: ${W2_REFUSED}" "${DELETE_W2}" widget
 if psql_file seeded "${MIG024}" 2>"${WORKDIR}/up1"; then pass "ORDER B: 024 applies over a database with sessions and messages"
 else fail "ORDER B: 024 failed :: $(head -c 300 "${WORKDIR}/up1")"; fi
 
 # Idempotency, on the seeded database before the delete.
 XMIN_SQL="COPY (SELECT 's', id::text, xmin::text FROM chat_sessions UNION ALL SELECT 'm', id::text, xmin::text FROM chat_messages ORDER BY 1, 2) TO STDOUT;"
 psql_scalar seeded "${XMIN_SQL}" > "${WORKDIR}/xmin1"
-fkdef seeded channel_id > "${WORKDIR}/fk1"
 if psql_file seeded "${MIG024}" 2>"${WORKDIR}/re1"; then pass "IDEMPOTENT: 024 re-applies without error"
 else fail "IDEMPOTENT: re-applying 024 failed :: $(head -c 300 "${WORKDIR}/re1")"; fi
 psql_scalar seeded "${XMIN_SQL}" > "${WORKDIR}/xmin2"
 compare "IDEMPOTENT: re-applying 024 rewrites zero rows (xmin unchanged)" "${WORKDIR}/xmin1" "${WORKDIR}/xmin2"
-psql_scalar seeded "SELECT c.oid FROM pg_constraint c WHERE c.conname='chat_sessions_channel_id_fkey';" > "${WORKDIR}/oid1"
+OID_SQL="COPY (SELECT conname, oid::text FROM pg_constraint WHERE conname IN ('chat_sessions_channel_id_fkey','chat_sessions_widget_id_fkey') ORDER BY 1) TO STDOUT;"
+psql_scalar seeded "${OID_SQL}" > "${WORKDIR}/oid1"
 psql_file seeded "${MIG024}"
-psql_scalar seeded "SELECT c.oid FROM pg_constraint c WHERE c.conname='chat_sessions_channel_id_fkey';" > "${WORKDIR}/oid2"
-compare "IDEMPOTENT: a third 024 leaves the constraint itself alone (same oid, no drop/re-add)" "${WORKDIR}/oid1" "${WORKDIR}/oid2"
+psql_scalar seeded "${OID_SQL}" > "${WORKDIR}/oid2"
+[ "$(wc -l < "${WORKDIR}/oid1" | tr -d ' ')" = "2" ] && pass "IDEMPOTENT: both FKs found by name" || fail "IDEMPOTENT: expected 2 FK oids, got $(cat "${WORKDIR}/oid1")"
+compare "IDEMPOTENT: a third 024 leaves both constraints alone (same oids, no drop/re-add)" "${WORKDIR}/oid1" "${WORKDIR}/oid2"
 
 # Rollback: SET NULL back, the production failure returns, 024 again fixes it.
 if psql_file seeded "${MIG024_DOWN}" 2>"${WORKDIR}/down1"; then pass "ROLLBACK: 024.down applies"
 else fail "ROLLBACK: 024.down failed :: $(head -c 300 "${WORKDIR}/down1")"; fi
 dump_schema seeded "${WORKDIR}/schema.down"
-compare "ROLLBACK: schema == the baseline (channel_id SET NULL again)" "${WORKDIR}/schema.base" "${WORKDIR}/schema.down"
+compare "ROLLBACK: schema == the baseline (channel_id and widget_id SET NULL again)" "${WORKDIR}/schema.base" "${WORKDIR}/schema.down"
 pgdump base > "${WORKDIR}/dump.base"
 pgdump seeded > "${WORKDIR}/dump.down"
 compare "ROLLBACK: pg_dump --schema-only == the baseline" "${WORKDIR}/dump.base" "${WORKDIR}/dump.down"
 if psql_file seeded "${MIG024_DOWN}" 2>"${WORKDIR}/down2"; then pass "ROLLBACK: 024.down re-applies without error (idempotent)"
 else fail "ROLLBACK: 024.down second run failed :: $(head -c 300 "${WORKDIR}/down2")"; fi
 expect_check_failure seeded "ROLLBACK: the channel delete is refused again"
+expect_check_failure seeded "ROLLBACK: ${W2_REFUSED} again" "${DELETE_W2}" widget
 if psql_file seeded "${MIG024}" 2>"${WORKDIR}/reup"; then pass "RE-APPLY: 024 applies again after rollback"
 else fail "RE-APPLY: 024 failed after rollback :: $(head -c 300 "${WORKDIR}/reup")"; fi
 dump_schema seeded "${WORKDIR}/schema.reup"
 compare "RE-APPLY after rollback: schema == fresh init.sql again" "${WORKDIR}/schema.fresh" "${WORKDIR}/schema.reup"
 expect_cascade seeded "ORDER B AFTER 024"
+expect_widget_cascade seeded "ORDER B AFTER 024, R2"
 
 # Order R: the production path. Baseline + 001–023 recorded + the fixture; the delete fails;
 # the compiled runner applies 024; the delete succeeds.
@@ -353,13 +385,15 @@ psql_scalar runner "COPY (SELECT version, name FROM schema_migrations WHERE vers
   | psql_scalar fixrunner "COPY schema_migrations (version, name) FROM STDIN;" >/dev/null
 seed fixrunner
 expect_check_failure fixrunner "ORDER R BEFORE the runner: the channel delete is refused"
+expect_check_failure fixrunner "ORDER R BEFORE the runner: ${W2_REFUSED}" "${DELETE_W2}" widget
 if run_runner fixrunner > "${WORKDIR}/runner3.log" 2>&1; then pass "ORDER R: the compiled runner applies 024 over the seeded database"
 else fail "ORDER R: compiled runner FAILED on the seeded database"; tail -40 "${WORKDIR}/runner3.log"; fi
 expect_cascade fixrunner "ORDER R AFTER the runner"
+expect_widget_cascade fixrunner "ORDER R AFTER the runner, R2"
 
 echo
 if [ "${FAILURES}" -eq 0 ]; then
-  echo "=== ALL CHECKS PASSED — 024 validated: fresh, baseline+psql, baseline+compiled runner, pg_dump, shape, the CHECK failure before and the cascade after in every order, idempotency, rollback ==="
+  echo "=== ALL CHECKS PASSED — 024 validated: fresh, baseline+psql, baseline+compiled runner, pg_dump, shape, the CHECK failure before and the cascade after in every order (channel and widget), idempotency, rollback ==="
   exit 0
 fi
 echo "=== ${FAILURES} CHECK(S) FAILED ==="

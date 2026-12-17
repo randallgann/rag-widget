@@ -1,12 +1,14 @@
--- Rollback of migration 024: chat_sessions.channel_id back to ON DELETE SET NULL (RETENTION_FIX).
--- With it, deleting a channel that has chat sessions fails chat_session_context_check again.
+-- Rollback of migration 024: chat_sessions.channel_id and widget_id back to ON DELETE SET NULL
+-- (RETENTION_FIX). With it, deleting a channel with channel chats, or a channel-less widget with
+-- widget chats, fails chat_session_context_check again.
 -- Idempotent the same way as 024: the FK is found by table and column, left alone when it already
 -- has ON DELETE SET NULL / ON UPDATE CASCADE, otherwise dropped and re-added under the same name.
 DO $$
 DECLARE
   fk TEXT[];
   fks TEXT[][] := ARRAY[
-    ['channel_id', 'channels']
+    ['channel_id', 'channels'],
+    ['widget_id', 'widgets']
   ];
   i INT;
   con RECORD;

@@ -1,4 +1,4 @@
--- Migration: chat sessions go with their channel (RETENTION_FIX)
+-- Migration: chat sessions go with their channel or widget (RETENTION_FIX)
 -- Version: 024
 -- Date: 2026-12-17
 -- Description: docs/milestones/RETENTION_FIX.md §1 (R1) in llmexpert-platform.
@@ -9,6 +9,10 @@
 --              delete of a channel with chat history failed. The FK now cascades; chat_messages already
 --              cascade from chat_sessions, so a channel delete removes its sessions and their messages.
 --
+--              R2 (owner, 2026-12-17): chat_sessions.widget_id cascades the same way. A widget chat on a
+--              channel-less widget has no channel_id, so a direct widget delete failed the same CHECK;
+--              now a widget delete removes that widget's sessions and messages.
+--
 --              Idempotent: the FK is found by table and column in pg_constraint (its name is read, not
 --              assumed) and left alone when it already cascades on delete and update. Otherwise it is
 --              dropped and re-added under the same name. One (column, referenced table) pair per FK.
@@ -17,7 +21,8 @@ DO $$
 DECLARE
   fk TEXT[];
   fks TEXT[][] := ARRAY[
-    ['channel_id', 'channels']
+    ['channel_id', 'channels'],
+    ['widget_id', 'widgets']
   ];
   i INT;
   con RECORD;

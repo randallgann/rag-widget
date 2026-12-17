@@ -276,7 +276,7 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
     channel_id UUID REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE, -- Now optional (for channel-based chats); 024: sessions go with the channel
-    widget_id UUID REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL,    -- NEW: for widget-centric chats
+    widget_id UUID REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE CASCADE,     -- for widget-centric chats; 024 (R2): sessions go with the widget
     session_origin VARCHAR(20) DEFAULT 'dashboard'                                  -- NEW: dashboard|embed|api|preview
         CHECK (session_origin IN ('dashboard', 'embed', 'api', 'preview')),
     embed_url TEXT,                                                                  -- NEW: tracks embed source URL
