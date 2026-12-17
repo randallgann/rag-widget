@@ -125,6 +125,26 @@ patches:
         path: /spec/template/spec/containers/0/resources/requests/cpu
         value: "100m"
 
+  # ============== TRANSCRIPTOR: memory (TRANSCRIPTOR_MEMORY R2) ==============
+  # 2026-12-17: 14 parallel downloads, each with a deno JS-challenge solver, went over the 2Gi limit and the pod
+  # was OOM-killed in a loop. Fewer messages at once and a 3Gi limit, as the lead set live. The env value is
+  # replaced in place (a strategic merge would move the entry to the top of the list, so an apply against the live
+  # pod would restart it for the order alone); the test op fails the render if the entry at env/7 is ever not
+  # MAX_MESSAGES. Base stays 10 / 2Gi.
+  - target:
+      kind: Deployment
+      name: youtube-video-transcriptor
+    patch: |-
+      - op: test
+        path: /spec/template/spec/containers/0/env/7/name
+        value: MAX_MESSAGES
+      - op: replace
+        path: /spec/template/spec/containers/0/env/7/value
+        value: "3"
+      - op: replace
+        path: /spec/template/spec/containers/0/resources/limits/memory
+        value: "3Gi"
+
   # ============== TRANSCRIPTOR: cookies + proxy ==============
   # These were applied by hand on the VKE cluster and never committed (found by
   # diffing the 2026-07-28 shutdown backup against the rendered manifests).

@@ -79,7 +79,7 @@ spec:
         
         # Processing Configuration
         - name: MAX_MESSAGES
-          value: "5"  # Reduced for production stability
+          value: "3"  # TRANSCRIPTOR_MEMORY R2: 14 parallel downloads OOM-killed a 2Gi pod
         - name: MAX_CONCURRENT_JOBS
           value: "3"
         - name: PROCESSING_TIMEOUT
@@ -157,7 +157,7 @@ spec:
             cpu: "500m"
             ephemeral-storage: "5Gi"
           limits:
-            memory: "2Gi"
+            memory: "3Gi"
             cpu: "1000m"
             ephemeral-storage: "10Gi"
         
