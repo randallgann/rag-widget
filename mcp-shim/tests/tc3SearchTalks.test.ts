@@ -65,9 +65,12 @@ describe('search_talks → /v1', () => {
 });
 
 describe('search_talks: description and annotations', () => {
-  it('names its operation, the nine conferences, cited URL + start_seconds, the price, the free allowance and speaker coverage', () => {
-    expect(TALK_CONFERENCE_SLUGS).toHaveLength(9);
+  it('names its operation, the ten conferences, cited URL + start_seconds, the price, the free allowance and speaker coverage', () => {
+    expect(TALK_CONFERENCE_SLUGS).toHaveLength(10);
     const d = tool.description;
+    // NO_COUNT: the description claims no number of talks (the collection keeps growing)
+    expect(d).toContain('the curated 2026 conference talks');
+    expect(d).not.toMatch(/\b(?!20\d\d\b)\d[\d,]*\s+(?:curated\s+)?(?:20\d\d\s+)?(?:conference\s+)?talks?\b/);   // a year is not a count
     expect(d).toContain('POST /v1/search/talks');
     for (const slug of TALK_CONFERENCE_SLUGS) expect(d).toContain(slug);
     expect(d).toContain('start_seconds');

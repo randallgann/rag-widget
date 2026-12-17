@@ -196,12 +196,12 @@ describe('every source problem in one pass (§10.9)', () => {
   it('main prints every problem, writes no CSV and exits 1, with no key anywhere', async () => {
     let out = '';
     let err = '';
-    // Every pinned id is unknown to this fake, so all ten sources with take > 0 fail.
+    // Every pinned id is unknown to this fake, so all eleven sources with take > 0 fail.
     const fetchImpl = jest.fn<typeof fetch>(async () => new Response(JSON.stringify({ items: [] }), { status: 200 }));
     expect(await main({ YOUTUBE_API_KEY: KEY }, t => { out += t; }, t => { err += t; }, fetchImpl, ARGV)).toBe(1);
     expect(out).toBe('');
-    expect(err).toMatch(/^FAILED 10 source problem\(s\); no CSV written/);
-    expect(err.split('\n').filter(l => l.startsWith('  - '))).toHaveLength(10);
+    expect(err).toMatch(/^FAILED 11 source problem\(s\); no CSV written/);
+    expect(err.split('\n').filter(l => l.startsWith('  - '))).toHaveLength(11);
     expect(err).toContain("  - AI Engineer World's Fair: playlist PLDyBmFH9HlVc not found by the Data API");
     expect(err).not.toContain(KEY);
   });

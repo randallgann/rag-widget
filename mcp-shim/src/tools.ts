@@ -76,7 +76,7 @@ export const X402_PAYABLE =
 /** The conferences of the Conference Talks collection, in /v1's order (src/services/search/adapters/talks.ts). */
 export const TALK_CONFERENCE_SLUGS = [
   'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
-  'pycon-us', 'google-io', 'code-with-claude', 'openai-devday',
+  'pycon-us', 'google-io', 'code-with-claude', 'openai-devday', 'langchain-interrupt',
 ] as const;
 export const POLLING =
   'Poll `get_status` every 10–30 s until `status` is completed, partial or failed; ' +
@@ -417,7 +417,7 @@ export const TOOLS: ToolDefinition[] = [
     name: 'search_talks',
     title: 'Search 2026 conference talks',
     description:
-      'Ask a question across about 490 curated 2026 conference talks and get a generated answer whose ' +
+      'Ask a question across the curated 2026 conference talks and get a generated answer whose ' +
       'citations give each talk\'s video URL (with t=) and start_seconds, plus its conference, year and speakers. ' +
       'Optional filters: conference (one of ' + TALK_CONFERENCE_SLUGS.join(', ') + '), year, and speaker ' +
       '(part of a name, case-insensitive; speakers are known for about half the talks, so a speaker filter ' +

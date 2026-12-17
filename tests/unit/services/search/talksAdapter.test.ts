@@ -35,10 +35,10 @@ function problemOf(fn: () => unknown): ProblemError {
 }
 
 describe('the conferences', () => {
-  it('are the nine sources with a take, in §3 order, each once (AGNTCon at take 0 is not one)', () => {
+  it('are the ten sources with a take, in §3 order, each once (AGNTCon at take 0 is not one)', () => {
     expect(TALK_CONFERENCES).toEqual([
       'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
-      'pycon-us', 'google-io', 'code-with-claude', 'openai-devday',
+      'pycon-us', 'google-io', 'code-with-claude', 'openai-devday', 'langchain-interrupt',
     ]);
   });
 

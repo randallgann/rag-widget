@@ -77,6 +77,12 @@ export const TALK_SOURCES: TalkSource[] = [
     playlistId: 'PLVE0XvC14ML8', speakerPattern: 'none',
   },
   {
+    // TALKS_REFRESH batch 1 (R1): "Interrupt 2026", 33 videos; the "Interrupt 2026 NYC" list (PLWBWoNIVpuhA) is a subset of it,
+    // so one entry and no event_label (London and NYC are in the titles). take 40 > 33, so the ranking never cuts a talk.
+    conference: 'LangChain Interrupt', conference_slug: 'langchain-interrupt', year: 2026, take: 40,
+    playlistId: 'PLfaIDFEXuae2uJrYpdMZz_HbFfCfYIlVR', speakerPattern: 'none',
+  },
+  {
     // §6 Q5: added once its YouTube channel is confirmed; listed, selects nothing until then.
     conference: 'AGNTCon + MCPCon Europe', conference_slug: 'agntcon-mcpcon-eu', year: 2026, take: 0,
     channelHandle: '@unconfirmed', titleContains: ['AGNTCon'], speakerPattern: 'none',

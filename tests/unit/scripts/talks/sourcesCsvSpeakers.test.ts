@@ -16,7 +16,7 @@ describe('sources', () => {
     expect(validateSources()).toEqual([]);
     expect(TALK_SOURCES.map(s => s.conference_slug)).toEqual([
       'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
-      'pycon-us', 'google-io', 'code-with-claude', 'code-with-claude', 'openai-devday', 'agntcon-mcpcon-eu',
+      'pycon-us', 'google-io', 'code-with-claude', 'code-with-claude', 'openai-devday', 'langchain-interrupt', 'agntcon-mcpcon-eu',
     ]);
     const pinned = Object.fromEntries(['ai-engineer-worlds-fair', 'google-cloud-next', 'openai-devday'].map(slug => {
       const source = TALK_SOURCES.find(s => s.conference_slug === slug)!;
@@ -28,7 +28,7 @@ describe('sources', () => {
       'ai-engineer-worlds-fair': 'PLDyBmFH9HlVc', 'google-cloud-next': 'PLFZU5nT4APFA', 'openai-devday': 'PLVE0XvC14ML8',
     });
     expect(TALK_SOURCES.find(s => s.conference_slug === 'agntcon-mcpcon-eu')!.take).toBe(0);
-    expect(TALK_SOURCES.reduce((n, s) => n + s.take, 0)).toBe(494);
+    expect(TALK_SOURCES.reduce((n, s) => n + s.take, 0)).toBe(534);
   });
 
   it.each([
