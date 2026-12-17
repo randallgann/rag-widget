@@ -56,6 +56,28 @@ describe('deletion', () => {
     expect(mockLogger.info).toHaveBeenCalledWith('x402 retention sweep: deleted payer collection', { channelId: 'col-a', userId: 'payer-a' });
   });
 
+  it('a database refusal logs the Postgres constraint name; a plain error logs none (RETENTION_FIX R3)', async () => {
+    const { DatabaseError } = await import('sequelize');
+    const pgError = Object.assign(
+      new Error('new row for relation "chat_sessions" violates check constraint "chat_session_context_check"'),
+      { code: '23514', constraint: 'chat_session_context_check' },
+    );
+    mockQuery.mockImplementation(async () => [{ id: 'col-a', userId: 'payer-a' }, { id: 'col-b', userId: 'payer-b' }]);
+    mockDelete.mockImplementation(async (id: unknown) => {
+      if (id === 'col-a') throw new DatabaseError(pgError as never);
+      throw new Error('qdrant down');
+    });
+    expect(await x402RetentionSweep.runOnce()).toEqual({ selected: 2, deleted: 0, failed: 2 });
+    expect(mockLogger.error).toHaveBeenNthCalledWith(1, 'x402 retention sweep: could not delete payer collection', {
+      channelId: 'col-a',
+      error: 'new row for relation "chat_sessions" violates check constraint "chat_session_context_check"',
+      constraint: 'chat_session_context_check',
+    });
+    expect(mockLogger.error).toHaveBeenNthCalledWith(2, 'x402 retention sweep: could not delete payer collection', {
+      channelId: 'col-b', error: 'qdrant down',
+    });
+  });
+
   it('nothing stale: no channel service is loaded', async () => {
     mockQuery.mockImplementation(async () => []);
     expect(await x402RetentionSweep.runOnce()).toEqual({ selected: 0, deleted: 0, failed: 0 });

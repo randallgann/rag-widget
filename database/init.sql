@@ -275,7 +275,7 @@ CREATE INDEX IF NOT EXISTS idx_user_activity_logs_user_action ON user_activity_l
 CREATE TABLE IF NOT EXISTS chat_sessions (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     user_id UUID NOT NULL REFERENCES users(id) ON UPDATE CASCADE ON DELETE CASCADE,
-    channel_id UUID REFERENCES channels(id) ON UPDATE CASCADE ON DELETE SET NULL, -- Now optional (for channel-based chats)
+    channel_id UUID REFERENCES channels(id) ON UPDATE CASCADE ON DELETE CASCADE, -- Now optional (for channel-based chats); 024: sessions go with the channel
     widget_id UUID REFERENCES widgets(id) ON UPDATE CASCADE ON DELETE SET NULL,    -- NEW: for widget-centric chats
     session_origin VARCHAR(20) DEFAULT 'dashboard'                                  -- NEW: dashboard|embed|api|preview
         CHECK (session_origin IN ('dashboard', 'embed', 'api', 'preview')),

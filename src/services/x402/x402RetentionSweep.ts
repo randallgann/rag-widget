@@ -83,8 +83,12 @@ class X402RetentionSweep {
           logger.info('x402 retention sweep: deleted payer collection', { channelId: row.id, userId: row.userId });
         } catch (error: unknown) {
           counts.failed++;
+          // A Sequelize DatabaseError carries the Postgres error as `original`; its constraint name
+          // says which rule refused the delete (RETENTION_FIX R3).
+          const constraint = (error as { original?: { constraint?: unknown } } | null)?.original?.constraint;
           logger.error('x402 retention sweep: could not delete payer collection', {
             channelId: row.id, error: error instanceof Error ? error.message : String(error),
+            ...(typeof constraint === 'string' ? { constraint } : {}),
           });
         }
       }
