@@ -95,7 +95,7 @@ spec:
         - name: OPENAI_WHISPER
           value: "openai/whisper:8099696689d249cf8b122d833c36ac3f75505c666a395ca40ef26f68e7d3d16e"
         - name: FAST_WHISPER
-          value: "vaibhavs10/incredibly-fast-whisper:3ab86df6c8f54c11309d4d1f930ac292bad43ace52d10c80d87eb258b3c9f79c"
+          value: "vaibhavs10/incredibly-fast-whisper:c6433aab18b7318bbae316495f1a097fc067deef7d59dc2f33e45077ae5956c7"
         
         # External API Configuration
         - name: REPLICATE_API_TOKEN
