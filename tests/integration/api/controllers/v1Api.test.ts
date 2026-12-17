@@ -314,6 +314,20 @@ app.use('/v1', v1Routes);
 
 const asKey = (key: string) => ({ 'X-API-Key': key });
 
+/**
+ * TEST_FLAKES R4: a status assertion that says why. On a mismatch it fails with the status, the problem's title and
+ * detail, and the request, so an intermittent 404 names its source (the router's "No such endpoint", an
+ * authorization "does not exist", or a controller) in the failing run's output.
+ */
+function expectStatus(res: request.Response, code: number): void {
+  if (res.status === code) return;
+  const body = (res.body ?? {}) as { title?: string; detail?: string };
+  const req = (res as unknown as { req?: { method?: string; path?: string } }).req;
+  throw new Error(`expected HTTP ${code}, got ${res.status} for ${req?.method ?? '?'} ${req?.path ?? '?'}: `
+    + `title=${JSON.stringify(body.title ?? null)} detail=${JSON.stringify(body.detail ?? null)} `
+    + `body=${JSON.stringify(res.body ?? res.text).slice(0, 300)}`);
+}
+
 describe('/v1 programmatic API', () => {
   let fakeRedis: FakeRedis;
 
@@ -676,14 +690,21 @@ describe('/v1 programmatic API', () => {
 
   describe('rate limiting', () => {
     it('429s past the per-key limit with Retry-After', async () => {
-      const first = await request(app).get('/v1/channels').set(asKey('throttled-key'));
-      expect(first.status).toBe(200);
-      expect(first.headers['x-ratelimit-remaining']).toBe('0');
+      // TEST_FLAKES R3: the per-key window is Math.floor(Date.now() / 60000); pin the minute so the two requests
+      // can never straddle a boundary. Restored here, so no other test sees it.
+      const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-07-15T12:00:30Z'));
+      try {
+        const first = await request(app).get('/v1/channels').set(asKey('throttled-key'));
+        expectStatus(first, 200);
+        expect(first.headers['x-ratelimit-remaining']).toBe('0');
 
-      const second = await request(app).get('/v1/channels').set(asKey('throttled-key'));
-      expect(second.status).toBe(429);
-      expect(second.headers['content-type']).toContain('application/problem+json');
-      expect(Number(second.headers['retry-after'])).toBeGreaterThan(0);
+        const second = await request(app).get('/v1/channels').set(asKey('throttled-key'));
+        expectStatus(second, 429);
+        expect(second.headers['content-type']).toContain('application/problem+json');
+        expect(Number(second.headers['retry-after'])).toBeGreaterThan(0);
+      } finally {
+        clock.mockRestore();
+      }
     });
   });
 
@@ -834,15 +855,15 @@ describe('/v1 programmatic API', () => {
 
     it('POST /v1/collections/{id}/query by the owner\'s key: 200, the flat $0.02 to the owner (Issue #16)', async () => {
       const res = await request(app).post('/v1/collections/col-a/query').set(asKey('developer-key')).send({ query: 'q' });
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.usage).toEqual({ input_tokens: 100, output_tokens: 50, cost_usd: 0.02, fee_usd: '0.02' });
       expect(tokenTrackingService.debitUsd).toHaveBeenCalledWith(OWNER, 20_000, 'v1 collection query col-a', 'key-dev', null, tx, 'consumption');
     });
 
     it('POST /v1/collections/{id}/query 404s a plain channel and 403s a key without query scope', async () => {
-      expect((await request(app).post('/v1/collections/chan-a/query').set(asKey('developer-key')).send({ query: 'q' })).status).toBe(404);
+      expectStatus(await request(app).post('/v1/collections/chan-a/query').set(asKey('developer-key')).send({ query: 'q' }), 404);
       const noQuery = await request(app).post('/v1/collections/col-a/query').set(asKey('read-only-key')).send({ query: 'q' });
-      expect(noQuery.status).toBe(403);
+      expectStatus(noQuery, 403);
     });
   });
 });

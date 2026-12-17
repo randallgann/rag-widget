@@ -1,14 +1,20 @@
-import { describe, it, expect, beforeEach } from '@jest/globals';
+import { describe, it, expect, beforeEach, jest } from '@jest/globals';
 import express, { Request, Response } from 'express';
 import request from 'supertest';
-import { tokenUsageLimiter } from '../../../../src/api/middlewares/rateLimiter';
+import { createTokenUsageLimiter, tokenUsageLimiter as productionLimiter } from '../../../../src/api/middlewares/rateLimiter';
+import { CountingStore } from '../../../helpers/countingStore';
+
+// Each test builds its own limiter over a clock-free store (TEST_FLAKES R2): the module-level instance counts in
+// 60 s windows of real time, so a slow run could reset a count mid-test and turn an expected 429 into a 200.
+const freshLimiter = () => createTokenUsageLimiter({ store: new CountingStore() });
 
 describe('rateLimiter middleware', () => {
   describe('tokenUsageLimiter', () => {
     let app: express.Application;
 
     beforeEach(() => {
-      // Create a fresh app for each test to reset rate limit counters
+      // Create a fresh app and limiter for each test, so no count carries over
+      const tokenUsageLimiter = freshLimiter();
       app = express();
       app.use(express.json());
 
@@ -77,7 +83,8 @@ describe('rateLimiter middleware', () => {
     });
 
     it('should rate limit per user, not globally', async () => {
-      // Create app with different users
+      // Create app with different users, sharing one limiter
+      const tokenUsageLimiter = freshLimiter();
       const multiUserApp = express();
       multiUserApp.use(express.json());
 
@@ -118,6 +125,7 @@ describe('rateLimiter middleware', () => {
     });
 
     it('should use IP address when user is not authenticated', async () => {
+      const tokenUsageLimiter = freshLimiter();
       const noAuthApp = express();
       noAuthApp.use(express.json());
 
@@ -132,6 +140,34 @@ describe('rateLimiter middleware', () => {
 
       // Should still work (falls back to IP)
       expect(response.status).toBe(200);
+    });
+
+    it('counts without the clock: a two-minute jump mid-test does not reset the limit', async () => {
+      const clock = jest.spyOn(Date, 'now');
+      try {
+        for (let i = 0; i < 10; i++) {
+          await request(app).post('/test').send({});
+        }
+        const later = Date.now() + 2 * 60 * 1000;
+        clock.mockReturnValue(later);
+        const response = await request(app).post('/test').send({});
+        expect(response.status).toBe(429);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it('the production instance keeps its configuration: 10 a minute', async () => {
+      const prodApp = express();
+      prodApp.use((req: Request, _res: Response, next: () => void) => {
+        req.user = { userId: 'config-check-user', email: 'c@example.com' };
+        next();
+      });
+      prodApp.post('/test', productionLimiter, (_req: Request, res: Response) => { res.json({ success: true }); });
+      const response = await request(prodApp).post('/test').send({});
+      expect(response.status).toBe(200);
+      expect(response.headers['ratelimit-policy']).toBe('10;w=60');
+      expect(response.headers['ratelimit-limit']).toBe('10');
     });
   });
 });
