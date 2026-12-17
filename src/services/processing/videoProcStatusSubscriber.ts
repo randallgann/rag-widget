@@ -10,6 +10,22 @@ import { config } from '../../config/environment';
 import { attemptWhere, COMPLETABLE_STATUSES, IN_FLIGHT_STATUSES, isFromEarlierAttempt, messageTime } from '../billing/attemptGuard';
 
 /**
+ * OBSERVABILITY R5: one structured warn line per final failure, in the refund_unattributed shape, so
+ * `kubectl logs | grep video_failed` finds it and the usage watch's api-service line counts it. The error is
+ * the worker's summary, first line only, capped.
+ */
+export function failureSummary(error: unknown): string | null {
+  if (error === undefined || error === null || error === '') return null;
+  const text = typeof error === 'string' ? error : error instanceof Error ? error.message : JSON.stringify(error);
+  const firstLine = text.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? '';
+  return firstLine.length > 300 ? `${firstLine.slice(0, 300)}…` : firstLine || null;
+}
+
+export function logFailure(event: 'video_failed' | 'upload_failed' | 'content_failed', fields: Record<string, unknown>): void {
+  logger.warn(event, { event, ...fields });
+}
+
+/**
  * Interface for status messages received from the processing cluster
  */
 interface StatusMessage {
@@ -277,6 +293,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         return;
       }
       if (processingStatus === 'failed') {
+        logFailure('upload_failed', { uploadId, error: failureSummary(details) });
         if (!messageTime(data.timestamp)) {
           logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'upload', resourceId: uploadId, rowStartedAt: attemptStartedAt ?? null });
         } else {
@@ -402,6 +419,7 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         return;
       }
       if (processingStatus === 'failed') {
+        logFailure('content_failed', { contentSourceId, widgetId, error: failureSummary(updateData.processingError) });
         if (!messageTime(data.timestamp)) {
           logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSourceId, rowStartedAt: attemptStartedAt ?? null });
         } else {
@@ -601,6 +619,9 @@ export class VideoProcStatusSubscriber extends EventEmitter {
       // transcriptMemoryService reports a video completed. Never let this block the
       // pipeline or the WebSocket broadcast below.
       if (processingStatus === 'failed') {
+        logFailure('video_failed', {
+          videoId: video.id, youtubeId: video.youtubeId, jobId: failureJobId ?? video.ingestJobId ?? null, error: failureSummary(error),
+        });
         try {
           // Imported lazily so the pipeline module does not load the billing/ingest graph.
           const { ingestJobService } = await import('../ingest/ingestJobService');
@@ -737,6 +758,10 @@ export class VideoProcStatusSubscriber extends EventEmitter {
         return;
       }
       if (processingStatus === 'failed') {
+        logFailure('content_failed', {
+          contentSourceId: contentSource.id, widgetId: contentSource.widgetId ?? null, videoId: statusUpdate.videoId,
+          error: failureSummary(error),
+        });
         if (!messageTime(statusUpdate.timestamp)) {
           logger.warn('refund_unattributed', { event: 'refund_unattributed', kind: 'content_source', resourceId: contentSource.id, rowStartedAt: attemptStartedAt ?? null });
         } else {

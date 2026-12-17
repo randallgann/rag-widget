@@ -225,3 +225,52 @@ describe('YouTube widget content through the transcriptor (video_id = the YouTub
     expect(mockRefundContent).not.toHaveBeenCalled();
   });
 });
+
+// OBSERVABILITY R5: one structured warn line per final failure, none for anything else
+describe('failure log lines (upload_failed, content_failed)', () => {
+  const warned = (event: string) => mockLogger.warn.mock.calls.filter(([name]) => name === event).map(([, fields]) => fields);
+
+  it('a final upload failure logs upload_failed with the upload id and the error', async () => {
+    seed('up-1', 'processing');
+    await uploadFailure({ details: 'pdf-parse: bad xref\nstack line' });
+    expect(warned('upload_failed')).toEqual([{ event: 'upload_failed', uploadId: 'up-1', error: 'pdf-parse: bad xref' }]);
+  });
+
+  it('a final widget content failure logs content_failed with the source, the widget and the error', async () => {
+    seed('c-1', 'processing');
+    await contentFailure();
+    expect(warned('content_failed')).toEqual([{ event: 'content_failed', contentSourceId: 'c-1', widgetId: 'w-1', error: 'worker failed' }]);
+  });
+
+  it('YouTube widget content failed through the transcriptor logs content_failed with the message video id', async () => {
+    seed('c-1', 'processing', { metadata: { youtubeVideoId: 'ytVideo0001', currentAttemptKey: KEY } });
+    await (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage({
+      data: Buffer.from(JSON.stringify({ video_id: 'ytVideo0001', status: 'failed', error: 'yt-dlp 403', final: true, timestamp: AFTER })),
+      ack: jest.fn(),
+    });
+    expect(warned('content_failed')).toEqual([
+      { event: 'content_failed', contentSourceId: 'c-1', widgetId: 'w-1', videoId: 'ytVideo0001', error: 'yt-dlp 403' }]);
+  });
+
+  it.each([
+    ['an interim failure', { final: false }, 'processing'],
+    ['a failure of an earlier attempt', { timestamp: BEFORE }, 'processing'],
+    ['a failure on a completed row', {}, 'completed'],
+  ])('%s logs no failure line', async (_name, extra, status) => {
+    seed('up-1', status);
+    seed('c-1', status);
+    await uploadFailure(extra);
+    await contentFailure(extra);
+    expect(warned('upload_failed')).toEqual([]);
+    expect(warned('content_failed')).toEqual([]);
+  });
+
+  it('a completed upload or content logs no failure line', async () => {
+    seed('up-1', 'processing');
+    seed('c-1', 'processing');
+    await subscriber.handleUploadStatus({ type: 'document', upload_id: 'up-1', stage: 'completed', timestamp: AFTER });
+    await subscriber.handleWidgetContentStatus({ type: 'widget_content', content_source_id: 'c-1', widget_id: 'w-1', status: 'completed', timestamp: AFTER });
+    expect(warned('upload_failed')).toEqual([]);
+    expect(warned('content_failed')).toEqual([]);
+  });
+});

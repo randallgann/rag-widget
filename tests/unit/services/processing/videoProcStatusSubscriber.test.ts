@@ -592,3 +592,52 @@ describe('resolveVideoOwnerUserId (issue #6 D3)', () => {
     expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('Error resolving ownerUserId for video v-1: db down'));
   });
 });
+
+// OBSERVABILITY R5: one structured warn line per final video failure
+describe('VideoProcStatusSubscriber — video_failed log line', () => {
+  let subscriber: VideoProcStatusSubscriber;
+  const handle = (msg: unknown) =>
+    (subscriber as unknown as { handleMessage(m: unknown): Promise<void> }).handleMessage(msg);
+  const uuid = 'd1b2c3d4-e5f6-7890-abcd-ef1234567890';
+  const row = (o: Record<string, unknown> = {}) => ({ ...makeFakeVideo(uuid, 'yt-fail001'), ...o });
+  const failedLines = () => (logger.warn as jest.Mock).mock.calls.filter(([name]) => name === 'video_failed').map(([, f]) => f);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockChannelFindByPk.mockImplementation(() => Promise.resolve(null));
+    mockContentSourceFindAll.mockImplementation(() => Promise.resolve([]));
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: 'job-1', processingStatus: 'processing' })));
+    mockVideoStaticUpdate.mockImplementation(() => Promise.resolve([1]));
+    subscriber = new VideoProcStatusSubscriber();
+  });
+
+  it('a final failure logs video_failed with the video, its YouTube id, the job and the first line of the error', async () => {
+    await handle(makeMessage({ video_id: uuid, status: 'failed', progress_percent: 5, current_stage: 'error', final: true,
+      error: 'ERROR: [youtube] yt-fail001: The page needs to be reloaded.\nTraceback (most recent call last):' }));
+    expect(failedLines()).toEqual([{ event: 'video_failed', videoId: uuid, youtubeId: 'yt-fail001', jobId: 'job-1',
+      error: 'ERROR: [youtube] yt-fail001: The page needs to be reloaded.' }]);
+  });
+
+  it('a video outside an ingest job logs jobId null; a long error is capped', async () => {
+    mockVideoFindByPk.mockImplementation(() => Promise.resolve(row({ ingestJobId: null })));
+    await handle(makeMessage({ video_id: uuid, status: 'failed', progress_percent: 5, final: true, error: 'x'.repeat(400) }));
+    const [line] = failedLines() as Array<{ jobId: unknown; error: string }>;
+    expect(line.jobId).toBeNull();
+    expect(line.error).toHaveLength(301);
+  });
+
+  it.each([
+    ['an interim failure', { status: 'failed', final: false, error: 'retry me' }],
+    ['progress', { status: 'processing', progress_percent: 40 }],
+    ['a completion', { status: 'completed', progress_percent: 100 }],
+  ])('%s logs no video_failed', async (_name, extra) => {
+    await handle(makeMessage({ video_id: uuid, ...extra }));
+    expect(failedLines()).toEqual([]);
+  });
+
+  it('a failure the guarded write ignores (row already final) logs nothing', async () => {
+    mockVideoStaticUpdate.mockImplementation(() => Promise.resolve([0]));
+    await handle(makeMessage({ video_id: uuid, status: 'failed', final: true, error: 'late' }));
+    expect(failedLines()).toEqual([]);
+  });
+});
