@@ -304,6 +304,7 @@ import { FakeRedis } from '../../../helpers/fakeRedis';
 import { widgetService } from '../../../../src/services/widget/widgetService';
 import { tokenTrackingService } from '../../../../src/services/billing/tokenTrackingService';
 import sequelize from '../../../../src/config/db';
+import { expectStatus } from '../../../helpers/expectStatus';
 
 // The flat-fee debit runs in its own transaction; never reach a database from this suite.
 const tx = { id: 'tx' };
@@ -313,20 +314,6 @@ app.use(express.json());
 app.use('/v1', v1Routes);
 
 const asKey = (key: string) => ({ 'X-API-Key': key });
-
-/**
- * TEST_FLAKES R4: a status assertion that says why. On a mismatch it fails with the status, the problem's title and
- * detail, and the request, so an intermittent 404 names its source (the router's "No such endpoint", an
- * authorization "does not exist", or a controller) in the failing run's output.
- */
-function expectStatus(res: request.Response, code: number): void {
-  if (res.status === code) return;
-  const body = (res.body ?? {}) as { title?: string; detail?: string };
-  const req = (res as unknown as { req?: { method?: string; path?: string } }).req;
-  throw new Error(`expected HTTP ${code}, got ${res.status} for ${req?.method ?? '?'} ${req?.path ?? '?'}: `
-    + `title=${JSON.stringify(body.title ?? null)} detail=${JSON.stringify(body.detail ?? null)} `
-    + `body=${JSON.stringify(res.body ?? res.text).slice(0, 300)}`);
-}
 
 describe('/v1 programmatic API', () => {
   let fakeRedis: FakeRedis;
@@ -347,7 +334,7 @@ describe('/v1 programmatic API', () => {
   describe('authentication', () => {
     it('401s without an X-API-Key header, as problem+json', async () => {
       const res = await request(app).get('/v1/channels');
-      expect(res.status).toBe(401);
+      expectStatus(res, 401);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(res.body).toMatchObject({ status: 401, title: 'Unauthorized' });
       expect(res.body.instance).toMatch(/^req_/);
@@ -355,7 +342,7 @@ describe('/v1 programmatic API', () => {
 
     it('401s for an unknown key', async () => {
       const res = await request(app).get('/v1/channels').set(asKey('nope'));
-      expect(res.status).toBe(401);
+      expectStatus(res, 401);
       expect(res.body.detail).toBe('Invalid API key.');
     });
   });
@@ -367,7 +354,7 @@ describe('/v1 programmatic API', () => {
   describe('GET /v1/channels', () => {
     it('lists ONLY allowlisted channels, in the contract shape', async () => {
       const res = await request(app).get('/v1/channels').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0]).toMatchObject({
         id: 'chan-a',
@@ -384,32 +371,32 @@ describe('/v1 programmatic API', () => {
 
     it('400s on an invalid limit', async () => {
       const res = await request(app).get('/v1/channels?limit=0').set(asKey('valid-key'));
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
       expect(res.body.errors[0].field).toBe('limit');
     });
 
     it('400s on a malformed cursor', async () => {
       const res = await request(app).get('/v1/channels?cursor=@@@').set(asKey('valid-key'));
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
     });
   });
 
   describe('GET /v1/channels/{channelId}', () => {
     it('returns an allowlisted channel', async () => {
       const res = await request(app).get('/v1/channels/chan-a').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.id).toBe('chan-a');
     });
 
     it("404s for another user's channel (no existence leak)", async () => {
       const res = await request(app).get('/v1/channels/chan-foreign').set(asKey('valid-key'));
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(res.headers['content-type']).toContain('application/problem+json');
     });
 
     it('403s for an owned channel outside the allowlist', async () => {
       const res = await request(app).get('/v1/channels/chan-b').set(asKey('valid-key'));
-      expect(res.status).toBe(403);
+      expectStatus(res, 403);
       expect(res.body.detail).toContain('not scoped');
     });
   });
@@ -421,7 +408,7 @@ describe('/v1 programmatic API', () => {
   describe('GET /v1/channels/{channelId}/sources', () => {
     it('lists video sources with type-specific fields', async () => {
       const res = await request(app).get('/v1/channels/chan-a/sources').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.data).toHaveLength(2);
       const ready = res.body.data.find((s: { id: string }) => s.id === 'vid-1');
       expect(ready).toMatchObject({
@@ -440,39 +427,39 @@ describe('/v1 programmatic API', () => {
 
     it('filters by status', async () => {
       const res = await request(app).get('/v1/channels/chan-a/sources?status=ready').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.data).toHaveLength(1);
       expect(res.body.data[0].id).toBe('vid-1');
     });
 
     it('returns an empty page for reserved source types', async () => {
       const res = await request(app).get('/v1/channels/chan-a/sources?type=document').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.data).toEqual([]);
     });
 
     it('400s on an unknown type', async () => {
       const res = await request(app).get('/v1/channels/chan-a/sources?type=podcast').set(asKey('valid-key'));
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
     });
   });
 
   describe('GET /v1/sources/{sourceId}', () => {
     it('returns an accessible source', async () => {
       const res = await request(app).get('/v1/sources/vid-1').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body).toMatchObject({ id: 'vid-1', type: 'video', channel_id: 'chan-a' });
     });
 
     it("404s for a source in another user's channel", async () => {
       const res = await request(app).get('/v1/sources/vid-foreign').set(asKey('valid-key'));
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(res.body.detail).toContain('vid-foreign');
     });
 
     it('404s for a nonexistent source', async () => {
       const res = await request(app).get('/v1/sources/vid-missing').set(asKey('valid-key'));
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
     });
   });
 
@@ -485,12 +472,12 @@ describe('/v1 programmatic API', () => {
       ['GET /v1/collections/{id}', () => request(app).get('/v1/collections/col-pub').set(asKey('developer-key'))],
     ])('%s by a non-owner → 404', async (_route, send) => {
       const res = await send();
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
     });
 
     it('GET /v1/collections does not list it to a non-owner', async () => {
       const res = await request(app).get('/v1/collections').set(asKey('developer-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.data.map((c: { id: string }) => c.id)).not.toContain('col-pub');
     });
   });
@@ -504,7 +491,7 @@ describe('/v1 programmatic API', () => {
 
     it('runs a query and returns answer, citations, and usage', async () => {
       const res = await request(app).post('/v1/query').set(asKey('valid-key')).send(goodBody);
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.answer).toContain('50% charge');
       expect(res.body.session_id).toBe('sess-1');
       expect(res.body.citations).toEqual([
@@ -535,14 +522,14 @@ describe('/v1 programmatic API', () => {
 
     it('403s a read-only key (action scope enforcement)', async () => {
       const res = await request(app).post('/v1/query').set(asKey('read-only-key')).send(goodBody);
-      expect(res.status).toBe(403);
+      expectStatus(res, 403);
       expect(res.body.detail).toContain("'query' scope");
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
     });
 
     it('402s when the key is over its period token budget — before any LLM spend', async () => {
       const res = await request(app).post('/v1/query').set(asKey('over-budget-key')).send(goodBody);
-      expect(res.status).toBe(402);
+      expectStatus(res, 402);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(res.body.title).toBe('Spend cap exceeded');
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
@@ -551,7 +538,7 @@ describe('/v1 programmatic API', () => {
     it('402s when the tenant wallet is in payment_required', async () => {
       const res = await request(app).post('/v1/query').set(asKey('broke-key'))
         .send({ channel_id: 'chan-broke', query: 'anything' });
-      expect(res.status).toBe(402);
+      expectStatus(res, 402);
       // Issue #34 D1: a wallet problem is 'Insufficient balance', never 'Spend cap exceeded'
       expect(res.body.title).toBe('Insufficient balance');
       expect(res.body.balance_usd).toBe('0.00');
@@ -561,14 +548,14 @@ describe('/v1 programmatic API', () => {
     it("404s a query against another user's channel", async () => {
       const res = await request(app).post('/v1/query').set(asKey('valid-key'))
         .send({ channel_id: 'chan-foreign', query: 'anything' });
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
     });
 
     it('400s on validation failures with field-level errors', async () => {
       const res = await request(app).post('/v1/query').set(asKey('valid-key'))
         .send({ channel_id: 'chan-a', query: 'x'.repeat(4001), top_k: 99 });
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
       const fields = res.body.errors.map((e: { field: string }) => e.field);
       expect(fields).toContain('query');
       expect(fields).toContain('top_k');
@@ -576,7 +563,7 @@ describe('/v1 programmatic API', () => {
 
     it('reconciles the Redis spend counter after the post-consume capture (B5 two-phase)', async () => {
       const res = await request(app).post('/v1/query').set(asKey('under-budget-key')).send(goodBody);
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       // recordSpendInRedis is fire-and-forget; let its microtasks settle
       await new Promise(resolve => setImmediate(resolve));
 
@@ -590,8 +577,8 @@ describe('/v1 programmatic API', () => {
       const first = await request(app).post('/v1/query').set(headers).send(goodBody);
       const second = await request(app).post('/v1/query').set(headers).send(goodBody);
 
-      expect(first.status).toBe(200);
-      expect(second.status).toBe(200);
+      expectStatus(first, 200);
+      expectStatus(second, 200);
       expect(second.headers['x-idempotency-replayed']).toBe('true');
       expect(second.body).toEqual(first.body);
       expect(widgetService.executeQuery).toHaveBeenCalledTimes(1);
@@ -626,7 +613,7 @@ describe('/v1 programmatic API', () => {
 
       const res = await request(app).post('/v1/chat').set(asKey('valid-key')).send(goodBody);
 
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.headers['content-type']).toContain('text/event-stream');
 
       const events = parseSse(res.text);
@@ -654,7 +641,7 @@ describe('/v1 programmatic API', () => {
 
     it('403s a read-only key as problem+json BEFORE any stream byte', async () => {
       const res = await request(app).post('/v1/chat').set(asKey('read-only-key')).send(goodBody);
-      expect(res.status).toBe(403);
+      expectStatus(res, 403);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(res.headers['content-type']).not.toContain('text/event-stream');
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
@@ -662,7 +649,7 @@ describe('/v1 programmatic API', () => {
 
     it('402s an over-budget key before opening the stream', async () => {
       const res = await request(app).post('/v1/chat').set(asKey('over-budget-key')).send(goodBody);
-      expect(res.status).toBe(402);
+      expectStatus(res, 402);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
     });
@@ -670,7 +657,7 @@ describe('/v1 programmatic API', () => {
     it("404s another user's channel as problem+json", async () => {
       const res = await request(app).post('/v1/chat').set(asKey('valid-key'))
         .send({ channel_id: 'chan-foreign', message: 'anything' });
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(widgetService.executeQuery).not.toHaveBeenCalled();
     });
@@ -678,7 +665,7 @@ describe('/v1 programmatic API', () => {
     it('400s a missing message with a field-level error', async () => {
       const res = await request(app).post('/v1/chat').set(asKey('valid-key'))
         .send({ channel_id: 'chan-a' });
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
       const fields = res.body.errors.map((e: { field: string }) => e.field);
       expect(fields).toContain('message');
     });
@@ -715,7 +702,7 @@ describe('/v1 programmatic API', () => {
   describe('GET /v1/usage', () => {
     it('reports period usage and quota headroom', async () => {
       const res = await request(app).get('/v1/usage').set(asKey('valid-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body).toMatchObject({
         period_start: '2026-07-01T00:00:00.000Z',
         period_end: '2026-08-01T00:00:00.000Z',
@@ -742,13 +729,13 @@ describe('/v1 programmatic API', () => {
 
     it('reports the key\'s Transcription API ingest totals (T1)', async () => {
       const res = await request(app).get('/v1/usage').set(asKey('developer-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.ingest).toEqual({ jobs: 2, billed_minutes: 15, price_usd: '1.50', credited_usd: '0.20' });
     });
 
     it('reports payment_required when the key budget is exhausted', async () => {
       const res = await request(app).get('/v1/usage').set(asKey('over-budget-key'));
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body.quota.status).toBe('payment_required');
       expect(res.body.quota.tokens_remaining).toBe(0);
       expect(res.body.quota.remaining_usd).toBe(0);
@@ -757,7 +744,7 @@ describe('/v1 programmatic API', () => {
 
     it('400s on an invalid period', async () => {
       const res = await request(app).get('/v1/usage?period=lastyear').set(asKey('valid-key'));
-      expect(res.status).toBe(400);
+      expectStatus(res, 400);
     });
   });
 
@@ -769,14 +756,14 @@ describe('/v1 programmatic API', () => {
     it('403s a write endpoint for a key without the write scope', async () => {
       // valid-key carries query+read only; the M2 write surface needs 'write'
       const res = await request(app).post('/v1/channels').set(asKey('valid-key')).send({ title: 'New' });
-      expect(res.status).toBe(403);
+      expectStatus(res, 403);
       expect(res.headers['content-type']).toContain('application/problem+json');
       expect(res.body.detail).toContain("'write' scope");
     });
 
     it('404s unknown /v1 paths as problem+json (not the SPA fallback)', async () => {
       const res = await request(app).get('/v1/definitely-not-a-thing').set(asKey('valid-key'));
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(res.headers['content-type']).toContain('application/problem+json');
     });
   });
@@ -797,7 +784,7 @@ describe('/v1 programmatic API', () => {
       ['get', '/v1/jobs/job-1'],
     ])('%s %s 401s without a key, as problem+json', async (method, path) => {
       const res = await (request(app) as unknown as Record<string, (p: string) => request.Test>)[method](path);
-      expect(res.status).toBe(401);
+      expectStatus(res, 401);
       expect(res.headers['content-type']).toContain('application/problem+json');
     });
 
@@ -808,13 +795,13 @@ describe('/v1 programmatic API', () => {
     ])('%s %s 403s a key without the write scope', async (method, path) => {
       const res = await (request(app) as unknown as Record<string, (p: string) => request.Test>)[method](path)
         .set(asKey('read-only-key')).send({ title: 'x', url: 'https://youtu.be/aaaaaaaaaaa' });
-      expect(res.status).toBe(403);
+      expectStatus(res, 403);
       expect(res.body.detail).toContain("'write' scope");
     });
 
     it('GET /v1/collections lists collections only; GET /v1/channels no longer lists them', async () => {
       const cols = await request(app).get('/v1/collections').set(asKey('developer-key'));
-      expect(cols.status).toBe(200);
+      expectStatus(cols, 200);
       expect(cols.body.data.map((c: { id: string; kind: string }) => [c.id, c.kind])).toEqual([['col-a', 'collection']]);
 
       const chans = await request(app).get('/v1/channels').set(asKey('developer-key'));
@@ -823,33 +810,33 @@ describe('/v1 programmatic API', () => {
     });
 
     it('GET /v1/collections/{id} 404s a plain channel and a foreign id; GET /v1/channels/{id} still serves a collection', async () => {
-      expect((await request(app).get('/v1/collections/chan-a').set(asKey('developer-key'))).status).toBe(404);
-      expect((await request(app).get('/v1/collections/chan-foreign').set(asKey('developer-key'))).status).toBe(404);
+      expectStatus((await request(app).get('/v1/collections/chan-a').set(asKey('developer-key'))), 404);
+      expectStatus((await request(app).get('/v1/collections/chan-foreign').set(asKey('developer-key'))), 404);
       const asChannel = await request(app).get('/v1/channels/col-a').set(asKey('developer-key'));
-      expect(asChannel.status).toBe(200);
+      expectStatus(asChannel, 200);
       expect(asChannel.body.id).toBe('col-a');
     });
 
     it('POST /v1/quote is free and needs only read scope', async () => {
       const res = await request(app).post('/v1/quote').set(asKey('read-only-key')).send({ url: 'https://youtu.be/aaaaaaaaaaa' });
-      expect(res.status).toBe(200);
+      expectStatus(res, 200);
       expect(res.body).toMatchObject({ quote_id: 'qt_test' });
     });
 
     it('POST /v1/collections/{id}/sources 202s with the job; 404s a plain channel', async () => {
       const ok = await request(app).post('/v1/collections/col-a/sources').set(asKey('developer-key'))
         .set('Idempotency-Key', 'idem-1').send({ url: 'https://youtu.be/aaaaaaaaaaa' });
-      expect(ok.status).toBe(202);
+      expectStatus(ok, 202);
       expect(ok.body).toMatchObject({ job_id: 'job-1', collection_id: 'col-a', price_usd: '0.10' });
 
       const plain = await request(app).post('/v1/collections/chan-a/sources').set(asKey('developer-key'))
         .send({ url: 'https://youtu.be/aaaaaaaaaaa' });
-      expect(plain.status).toBe(404);
+      expectStatus(plain, 404);
     });
 
     it('GET /v1/jobs/{id} 404s a job the key cannot see', async () => {
       const res = await request(app).get('/v1/jobs/job-unknown').set(asKey('developer-key'));
-      expect(res.status).toBe(404);
+      expectStatus(res, 404);
       expect(res.headers['content-type']).toContain('application/problem+json');
     });
 

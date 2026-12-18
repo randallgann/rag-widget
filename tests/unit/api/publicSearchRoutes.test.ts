@@ -122,6 +122,7 @@ jest.mock('../../../src/api/middlewares/widgetRateLimiter', () => ({
 import { createPublicSearchRouter } from '../../../src/api/routes/publicSearchRoutes';
 import { resetPublicSearchCacheForTests, youtubeIdOf } from '../../../src/api/controllers/publicSearchController';
 import { ipHash, utcDay } from '../../../src/services/v1/publicAllowance';
+import { expectStatus } from '../../helpers/expectStatus';
 
 const ORIGINAL_ENV = { ...process.env };
 const IP = '203.0.113.7';
@@ -179,7 +180,7 @@ afterEach(() => {
 describe('anonymous search (the web allowance)', () => {
   it('is answered free on the web allowance: the /v1 answer shape, youtube_id and thumbnail, the allowance left, a web/anon/free event', async () => {
     const res = await anon().search({ question: 'What about evals?' });
-    expect(res.status).toBe(200);
+    expectStatus(res, 200);
     expect(res.body).toMatchObject({ answer: 'Evals first.', matched: null, allowance: { kind: 'anon', limit: 10, remaining: 9 } });
     expect(res.body.citations[0]).toMatchObject({
       source_id: 'aaaaaaaaaa1',
@@ -196,9 +197,9 @@ describe('anonymous search (the web allowance)', () => {
 
   it('the 11th search is a 402 sign-in prompt: no PAYMENT-REQUIRED, no accepts, a refused event; the API allowance untouched', async () => {
     const client = anon();
-    for (let i = 0; i < 10; i++) expect((await client.search({ question: `q${i}` })).status).toBe(200);
+    for (let i = 0; i < 10; i++) expectStatus((await client.search({ question: `q${i}` })), 200);
     const res = await client.search({ question: 'one more' });
-    expect(res.status).toBe(402);
+    expectStatus(res, 402);
     expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
     expect(res.headers['payment-required']).toBeUndefined();
     expect(res.body).not.toHaveProperty('accepts');
@@ -216,17 +217,17 @@ describe('anonymous search (the web allowance)', () => {
     process.env.PUBLIC_FREE_QUERIES_WEB_GLOBAL_DAY = '2';
     const a = app();
     for (const ip of ['198.51.100.1', '198.51.100.2']) {
-      expect((await request(a).post('/api/public/search/talks').set('X-Forwarded-For', ip).send({ question: 'q' })).status).toBe(200);
+      expectStatus((await request(a).post('/api/public/search/talks').set('X-Forwarded-For', ip).send({ question: 'q' })), 200);
     }
     const third = await request(a).post('/api/public/search/talks').set('X-Forwarded-For', '198.51.100.3').send({ question: 'q' });
-    expect(third.status).toBe(402);
+    expectStatus(third, 402);
     expect(third.body.code).toBe('web_allowance_reached');
   });
 
   it('#52: Redis unable to tell is a 503 with Retry-After, not the sign-in prompt: nothing asked, no event, no key', async () => {
     redisUp = false;
     const res = await anon().search({ question: 'q' });
-    expect(res.status).toBe(503);
+    expectStatus(res, 503);
     expect(res.headers['retry-after']).toBe('10');
     expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
     expect(res.body).toMatchObject({
@@ -244,7 +245,7 @@ describe('anonymous search (the web allowance)', () => {
     fakeRedis.eval = async () => { throw new Error('connection is closed'); };
     try {
       const res = await anon().search({ question: 'q' });
-      expect(res.status).toBe(503);
+      expectStatus(res, 503);
       expect(res.body.code).toBe('web_allowance_unavailable');
       expect(events).toEqual([]);
     } finally {
@@ -252,13 +253,13 @@ describe('anonymous search (the web allowance)', () => {
     }
     process.env.PUBLIC_FREE_QUERIES_WEB_PER_IP_DAY = '0';
     const exhausted = await anon().search({ question: 'q' });
-    expect(exhausted.status).toBe(402);
+    expectStatus(exhausted, 402);
     expect(exhausted.body.code).toBe('web_allowance_reached');
   });
 
   it('a failed answer gives the unit back', async () => {
     mockExecute.mockRejectedValueOnce(new Error('chat-copilot down'));
-    expect((await anon().search({ question: 'q' })).status).toBe(500);
+    expectStatus((await anon().search({ question: 'q' })), 500);
     expect(counters.get(`v1:free:web:ip:${ipHash(IP)}:${day}`)).toBe(0);
     expect(events.at(-1)).toMatchObject({ outcome: 'failed', source: 'web' });
   });
@@ -266,7 +267,7 @@ describe('anonymous search (the web allowance)', () => {
   it('a filter that matches nothing: 200 answer:null, matched 0, no unit and no event', async () => {
     mockResolve.mockResolvedValue({ videoIds: [], youtubeIds: [] });
     const res = await anon().search({ question: 'q', filters: { speaker: 'Nobody' } });
-    expect(res.status).toBe(200);
+    expectStatus(res, 200);
     expect(res.body).toMatchObject({ answer: null, citations: [], matched: 0, allowance: { remaining: 10 } });
     expect(counters.size).toBe(0);
     expect(events).toEqual([]);
@@ -283,7 +284,7 @@ describe('anonymous search (the web allowance)', () => {
   it('a private house collection: 403 for an anonymous visitor, nothing consumed', async () => {
     mockChannelFindOne.mockResolvedValue({ ...PUBLIC, visibility: 'private' });
     const res = await anon().search({ question: 'q' });
-    expect(res.status).toBe(403);
+    expectStatus(res, 403);
     expect(counters.size).toBe(0);
   });
 });
@@ -291,7 +292,7 @@ describe('anonymous search (the web allowance)', () => {
 describe('signed-in search (the account)', () => {
   it('uses the account allowance first: free, a web/key/free event with the user, never a key spend', async () => {
     const res = await signedIn().search({ question: 'q' });
-    expect(res.status).toBe(200);
+    expectStatus(res, 200);
     expect(res.body.allowance).toEqual({ kind: 'account', limit: 20, remaining: 19 });
     expect(events).toEqual([expect.objectContaining({ callerKind: 'key', userId: 'user-1', outcome: 'free', source: 'web', apiKeyId: null })]);
     expect(counters.get(`v1:free:u:user-1:${day}`)).toBe(1);
@@ -302,7 +303,7 @@ describe('signed-in search (the account)', () => {
   it('after the account allowance, $0.02 from the wallet: web/key/paid, no api_key_id, no Redis key spend', async () => {
     process.env.PUBLIC_FREE_QUERIES_PER_USER_DAY = '0';
     const res = await signedIn().search({ question: 'q' });
-    expect(res.status).toBe(200);
+    expectStatus(res, 200);
     expect(mockCheckBudget).toHaveBeenCalledWith(expect.objectContaining({ authMode: 'web', ownerUserId: 'user-1', keyId: 'web' }), 20_000);
     expect(mockDebitUsd).toHaveBeenCalledTimes(1);
     expect(mockDebitUsd.mock.calls[0][0]).toBe('user-1');
@@ -317,7 +318,7 @@ describe('signed-in search (the account)', () => {
     process.env.PUBLIC_FREE_QUERIES_PER_USER_DAY = '0';
     mockCheckBudget.mockResolvedValue({ allowed: false, reason: 'wallet_exhausted', requiredUsdMicros: 20_000, balanceUsdMicros: 0 });
     const res = await signedIn().search({ question: 'q' });
-    expect(res.status).toBe(402);
+    expectStatus(res, 402);
     expect(res.body).toMatchObject({ title: 'Insufficient balance', balance_usd: '0.00', top_up_url: '/settings/billing' });
     expect(res.headers['payment-required']).toBeUndefined();
     expect(mockDebitUsd).not.toHaveBeenCalled();
@@ -328,11 +329,11 @@ describe('signed-in search (the account)', () => {
   it('an invalid or expired Bearer is 401, never answered as anonymous', async () => {
     for (const header of ['Bearer bad', 'Basic abc', 'Bearer ']) {
       const res = await request(app()).post('/api/public/search/talks').set('Authorization', header).send({ question: 'q' });
-      expect(res.status).toBe(401);
+      expectStatus(res, 401);
       expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
     }
     mockUserFindOne.mockResolvedValue(null);
-    expect((await signedIn().search({ question: 'q' })).status).toBe(401);
+    expectStatus((await signedIn().search({ question: 'q' })), 401);
     expect(mockExecute).not.toHaveBeenCalled();
     expect(counters.size).toBe(0);
   });
@@ -347,27 +348,27 @@ describe('validation and routing', () => {
     ['session_id', '/api/public/search/talks', { question: 'q', session_id: 's' }, 400],
   ])('%s → %i, before any allowance is spent', async (_label, path, body, status) => {
     const res = await request(app()).post(path).set('X-Forwarded-For', IP).send(body);
-    expect(res.status).toBe(status);
+    expectStatus(res, status);
     expect(counters.size).toBe(0);
     expect(mockExecute).not.toHaveBeenCalled();
   });
 
   it('an unconfigured search is 503', async () => {
     delete process.env.TALKS_COLLECTION_ID;
-    expect((await anon().search({ question: 'q' })).status).toBe(503);
+    expectStatus((await anon().search({ question: 'q' })), 503);
   });
 
   it('the per-IP rate limiter runs first: 429 before any work', async () => {
     const limited = app(rateLimit({ windowMs: 60_000, max: 1, standardHeaders: true, legacyHeaders: false }));
-    expect((await anon(limited).search({ question: 'q' })).status).toBe(200);
+    expectStatus((await anon(limited).search({ question: 'q' })), 200);
     const res = await anon(limited).search({ question: 'q' });
-    expect(res.status).toBe(429);
+    expectStatus(res, 429);
     expect(mockExecute).toHaveBeenCalledTimes(1);
   });
 
   it('an unknown path under the route is a problem+json 404', async () => {
     const res = await request(app()).get('/api/public/search/talks/other');
-    expect(res.status).toBe(404);
+    expectStatus(res, 404);
     expect(res.headers['content-type']).toMatch(/application\/problem\+json/);
   });
 });
@@ -375,7 +376,7 @@ describe('validation and routing', () => {
 describe('GET /:slug/meta', () => {
   it('the summary, example questions, filters and the visitor\'s allowance; no cache for the allowance', async () => {
     const res = await anon().meta();
-    expect(res.status).toBe(200);
+    expectStatus(res, 200);
     expect(res.headers['cache-control']).toBe('no-store');
     expect(res.body).toMatchObject({
       slug: 'talks', title: 'Conference Talks 2026', count: 488, tagline: 'Ask the 2026 conference talks',
@@ -407,8 +408,8 @@ describe('GET /:slug/meta', () => {
 
   it('a summary failure is 503; an unknown slug 404', async () => {
     mockSummary.mockRejectedValue(new Error('db down'));
-    expect((await anon().meta()).status).toBe(503);
-    expect((await request(app()).get('/api/public/search/nope/meta')).status).toBe(404);
+    expectStatus((await anon().meta()), 503);
+    expectStatus((await request(app()).get('/api/public/search/nope/meta')), 404);
   });
 });
 

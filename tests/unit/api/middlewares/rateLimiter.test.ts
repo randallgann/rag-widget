@@ -3,6 +3,7 @@ import express, { Request, Response } from 'express';
 import request from 'supertest';
 import { createTokenUsageLimiter, tokenUsageLimiter as productionLimiter } from '../../../../src/api/middlewares/rateLimiter';
 import { CountingStore } from '../../../helpers/countingStore';
+import { expectStatus } from '../../../helpers/expectStatus';
 
 // Each test builds its own limiter over a clock-free store (TEST_FLAKES R2): the module-level instance counts in
 // 60 s windows of real time, so a slow run could reset a count mid-test and turn an expected 429 into a 200.
@@ -35,7 +36,7 @@ describe('rateLimiter middleware', () => {
         .post('/test')
         .send({});
 
-      expect(response.status).toBe(200);
+      expectStatus(response, 200);
       expect(response.body.success).toBe(true);
     });
 
@@ -78,7 +79,7 @@ describe('rateLimiter middleware', () => {
         .post('/test')
         .send({});
 
-      expect(response.status).toBe(429);
+      expectStatus(response, 429);
       expect(response.text).toContain('Too many token reconciliation requests');
     });
 
@@ -115,13 +116,13 @@ describe('rateLimiter middleware', () => {
       const user1Response = await request(multiUserApp)
         .post('/test/user1')
         .send({});
-      expect(user1Response.status).toBe(429);
+      expectStatus(user1Response, 429);
 
       // user2 should still be able to make requests
       const user2Response = await request(multiUserApp)
         .post('/test/user2')
         .send({});
-      expect(user2Response.status).toBe(200);
+      expectStatus(user2Response, 200);
     });
 
     it('should use IP address when user is not authenticated', async () => {
@@ -139,7 +140,7 @@ describe('rateLimiter middleware', () => {
         .send({});
 
       // Should still work (falls back to IP)
-      expect(response.status).toBe(200);
+      expectStatus(response, 200);
     });
 
     it('counts without the clock: a two-minute jump mid-test does not reset the limit', async () => {
@@ -151,7 +152,7 @@ describe('rateLimiter middleware', () => {
         const later = Date.now() + 2 * 60 * 1000;
         clock.mockReturnValue(later);
         const response = await request(app).post('/test').send({});
-        expect(response.status).toBe(429);
+        expectStatus(response, 429);
       } finally {
         clock.mockRestore();
       }
@@ -165,7 +166,7 @@ describe('rateLimiter middleware', () => {
       });
       prodApp.post('/test', productionLimiter, (_req: Request, res: Response) => { res.json({ success: true }); });
       const response = await request(prodApp).post('/test').send({});
-      expect(response.status).toBe(200);
+      expectStatus(response, 200);
       expect(response.headers['ratelimit-policy']).toBe('10;w=60');
       expect(response.headers['ratelimit-limit']).toBe('10');
     });
