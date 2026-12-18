@@ -22,16 +22,23 @@ afterEach(async () => {
 });
 
 describe('the loopback port collision (TEST_FLAKES §2.4)', () => {
-  it('a wildcard listener on a port a stranger holds on 127.0.0.1: requests to 127.0.0.1 reach the stranger', async () => {
+  // The collision is BSD socket semantics (macOS, where the seats run): a wildcard bind coexists with a specific one.
+  // Linux refuses the wildcard bind on a held port instead, which is why a clean Linux CI runner never saw the flake.
+  const bsd = process.platform === 'darwin' || process.platform.endsWith('bsd');
+
+  it(`a wildcard listener on a port a stranger holds on 127.0.0.1: ${bsd ? 'requests to 127.0.0.1 reach the stranger' : 'the bind is refused'} (${process.platform})`, async () => {
     const stranger = server('not found');
     stranger.listen(0, '127.0.0.1');
     await listening(stranger);
     const port = (stranger.address() as AddressInfo).port;
 
     const app = server('app');
-    app.listen(port, '::'); // what an unpatched listen(0) can be handed: the wildcard, on the held port
+    app.listen(port, '::'); // what an unpatched listen(0) can be handed on macOS: the wildcard, on the held port
+    if (!bsd) {
+      await expect(listening(app)).rejects.toMatchObject({ code: 'EADDRINUSE' });
+      return;
+    }
     await listening(app);
-
     expect(await get(`http://127.0.0.1:${port}/`)).toBe('not found'); // supertest's URL: the stranger answers
     expect(await get(`http://[::1]:${port}/`)).toBe('app');
   });
