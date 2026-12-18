@@ -77,7 +77,7 @@ describe('search_talks: description and annotations', () => {
     // P1: no conference list and no count of them; the slug is "as returned in facets" and /v1 validates it
     expect(d).toContain('conference (a conference slug, as returned in facets)');
     for (const slug of ['pycon-us', 'langchain-interrupt', 'google-io', 'openai-devday']) expect(d).not.toContain(slug);
-    expect(d).not.toMatch(/\b\d+\s+conferences?\b/);
+    expect(d).not.toMatch(/\b(?!20\d\d\b)\d+\s+conferences?\b/);   // a year is not a count
     expect((tool.inputShape.conference as { description?: string }).description).toBe('A conference slug, as returned in facets.');
     expect(d).toContain('start_seconds');
     expect(d).toContain('$0.02 flat per call');

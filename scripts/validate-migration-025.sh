@@ -120,7 +120,8 @@ git -C "${REPO_ROOT}" show "${BASE_REF}:database/init.sql" > "${BASE_INIT}" 2>/d
   || die "cannot read ${BASE_REF}:database/init.sql — order B would be meaningless. Refusing to run."
 grep -q "024: sessions go with the channel" "${BASE_INIT}" \
   || die "baseline is the WRONG ERA — it lacks 024 (chat_sessions ON DELETE CASCADE). Refusing to run."
-if grep -qi "view_count\|idx_talk_metadata_collection_published" "${BASE_INIT}"; then
+# view_count alone would match videos.view_count; these three names exist only in 025
+if grep -qi "views_refreshed_at\|source_playlist_id\|idx_talk_metadata_collection_published" "${BASE_INIT}"; then
   die "baseline is CONTAMINATED — ${BASE_REF}:init.sql already has 025's columns (a FALSE PASS). Refusing to run."
 fi
 pass "baseline ${BASE_REF}:database/init.sql is the previous release (HAS 024, NO 025 columns)"
