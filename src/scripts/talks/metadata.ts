@@ -9,6 +9,11 @@ import type { TalkRow } from './csv';
  *   missing    the video is not in the collection (yet): counted, never created
  *   ambiguous  more than one video in the collection has that youtube_id: skipped, reported
  * Videos of any other collection are never looked up or touched.
+ *
+ * published_at and view_count (migration 025, TALKS_INGEST_AGENT P1) come from the CSV's published_at and
+ * views and are compared like the rest, so a row loaded before 025 plans as an update: --apply backfills it.
+ * views_refreshed_at stays NULL here (the CSV's views are the curation-time figure); source_playlist_id is
+ * discovery's to write.
  */
 
 export interface TalkMetadataValues {
@@ -17,6 +22,10 @@ export interface TalkMetadataValues {
   year: number;
   speakers: string[];
   event_label: string | null;
+  /** ISO 8601 UTC, or null when the CSV has none. */
+  published_at: string | null;
+  /** The CSV's views, or null when it has none. */
+  view_count: number | null;
 }
 
 export interface MetadataStore {
@@ -34,6 +43,15 @@ export interface MetadataPlan {
   unchanged: string[];
   missing: string[];
   ambiguous: string[];
+  /** Of `update`, the youtube ids whose only change is published_at / view_count (the 025 backfill). */
+  freshOnly: string[];
+}
+
+/** An ISO 8601 UTC timestamp for a CSV or database value, or null when there is none or it does not parse. */
+export function isoOrNull(value: unknown): string | null {
+  if (value === null || value === undefined || value === '') return null;
+  const time = value instanceof Date ? value.getTime() : Date.parse(String(value));
+  return Number.isFinite(time) ? new Date(time).toISOString() : null;
 }
 
 export function valuesOf(row: TalkRow): TalkMetadataValues {
@@ -43,10 +61,16 @@ export function valuesOf(row: TalkRow): TalkMetadataValues {
     year: row.year,
     speakers: row.speakers,
     event_label: row.event_label || null,
+    published_at: isoOrNull(row.published_at),
+    view_count: Number.isInteger(row.views) && row.views > 0 ? row.views : null,
   };
 }
 
-function same(a: TalkMetadataValues, b: TalkMetadataValues): boolean {
+function sameFresh(a: TalkMetadataValues, b: TalkMetadataValues): boolean {
+  return (a.published_at ?? null) === (b.published_at ?? null) && (a.view_count ?? null) === (b.view_count ?? null);
+}
+
+function sameCore(a: TalkMetadataValues, b: TalkMetadataValues): boolean {
   return a.conference === b.conference && a.conference_slug === b.conference_slug && a.year === b.year
     && (a.event_label ?? null) === (b.event_label ?? null)
     && a.speakers.length === b.speakers.length && a.speakers.every((s, i) => s === b.speakers[i]);
@@ -55,7 +79,7 @@ function same(a: TalkMetadataValues, b: TalkMetadataValues): boolean {
 export async function planMetadata(collectionId: string, rows: TalkRow[], store: MetadataStore): Promise<MetadataPlan> {
   const selected = rows.filter(r => r.selected);
   const found = await store.videosByYoutubeId(collectionId, selected.map(r => r.youtube_id));
-  const plan: MetadataPlan = { insert: [], update: [], unchanged: [], missing: [], ambiguous: [] };
+  const plan: MetadataPlan = { insert: [], update: [], unchanged: [], missing: [], ambiguous: [], freshOnly: [] };
   const matched: Array<{ row: TalkRow; videoId: string }> = [];
   for (const row of selected) {
     const ids = found.get(row.youtube_id) ?? [];
@@ -68,8 +92,11 @@ export async function planMetadata(collectionId: string, rows: TalkRow[], store:
     const values = valuesOf(row);
     const before = current.get(videoId);
     if (!before) plan.insert.push({ videoId, youtubeId: row.youtube_id, ...values });
-    else if (same(before, values)) plan.unchanged.push(row.youtube_id);
-    else plan.update.push({ videoId, youtubeId: row.youtube_id, ...values });
+    else if (sameCore(before, values) && sameFresh(before, values)) plan.unchanged.push(row.youtube_id);
+    else {
+      plan.update.push({ videoId, youtubeId: row.youtube_id, ...values });
+      if (sameCore(before, values)) plan.freshOnly.push(row.youtube_id);
+    }
   }
   return plan;
 }
@@ -77,7 +104,7 @@ export async function planMetadata(collectionId: string, rows: TalkRow[], store:
 export function planSummary(plan: MetadataPlan): string {
   return [
     `insert ${plan.insert.length}`,
-    `update ${plan.update.length}`,
+    `update ${plan.update.length} (published_at/view_count only: ${plan.freshOnly.length})`,
     `unchanged ${plan.unchanged.length}`,
     `missing (not in the collection yet) ${plan.missing.length}`,
     `ambiguous ${plan.ambiguous.length}`,
@@ -99,16 +126,20 @@ export function toPgTextArray(values: string[]): string {
 
 /** The upsert SQL: writes only when a value differs, so a rerun rewrites nothing. */
 export const UPSERT_SQL = `
-INSERT INTO talk_metadata (video_id, collection_id, conference, conference_slug, year, speakers, event_label)
-VALUES (:videoId, :collectionId, :conference, :conferenceSlug, :year, CAST(:speakers AS text[]), :eventLabel)
+INSERT INTO talk_metadata (video_id, collection_id, conference, conference_slug, year, speakers, event_label, published_at, view_count)
+VALUES (:videoId, :collectionId, :conference, :conferenceSlug, :year, CAST(:speakers AS text[]), :eventLabel, CAST(:publishedAt AS timestamptz), CAST(:viewCount AS bigint))
 ON CONFLICT (video_id) DO UPDATE SET
   conference = EXCLUDED.conference,
   conference_slug = EXCLUDED.conference_slug,
   year = EXCLUDED.year,
   speakers = EXCLUDED.speakers,
   event_label = EXCLUDED.event_label,
+  published_at = EXCLUDED.published_at,
+  view_count = EXCLUDED.view_count,
   updated_at = CURRENT_TIMESTAMP
 WHERE talk_metadata.collection_id = EXCLUDED.collection_id
-  AND (talk_metadata.conference, talk_metadata.conference_slug, talk_metadata.year, talk_metadata.speakers, talk_metadata.event_label)
-      IS DISTINCT FROM (EXCLUDED.conference, EXCLUDED.conference_slug, EXCLUDED.year, EXCLUDED.speakers, EXCLUDED.event_label)
+  AND (talk_metadata.conference, talk_metadata.conference_slug, talk_metadata.year, talk_metadata.speakers, talk_metadata.event_label,
+       talk_metadata.published_at, talk_metadata.view_count)
+      IS DISTINCT FROM (EXCLUDED.conference, EXCLUDED.conference_slug, EXCLUDED.year, EXCLUDED.speakers, EXCLUDED.event_label,
+       EXCLUDED.published_at, EXCLUDED.view_count)
 `;

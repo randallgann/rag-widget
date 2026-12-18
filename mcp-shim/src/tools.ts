@@ -73,11 +73,6 @@ export const X402_PAYABLE =
   "x402-aware MCP client signs and retries the same call with `_meta['x402/payment']`, and the " +
   "receipt returns in the result's `_meta['x402/payment-response']`. Never pay again after a 409 " +
   '(already presented) or 502 (settlement unknown) result.';
-/** The conferences of the Conference Talks collection, in /v1's order (src/services/search/adapters/talks.ts). */
-export const TALK_CONFERENCE_SLUGS = [
-  'ai-engineer-worlds-fair', 'ai-engineer-europe', 'kubecon-eu', 'google-cloud-next', 'microsoft-build',
-  'pycon-us', 'google-io', 'code-with-claude', 'openai-devday', 'langchain-interrupt',
-] as const;
 export const POLLING =
   'Poll `get_status` every 10–30 s until `status` is completed, partial or failed; ' +
   '`completed` means every accepted video is transcribed and indexed, so the collection is queryable.';
@@ -412,14 +407,14 @@ export const TOOLS: ToolDefinition[] = [
     },
   },
   {
-    // TC3: a house-collection search, POST /v1/search/talks. The conference slugs are listed in the
-    // description, not as an enum, so /v1 stays the one validator (an unknown slug is its 400).
+    // TC3: a house-collection search, POST /v1/search/talks. No conference list here (TALKS_INGEST_AGENT P1):
+    // /v1 checks the slug against the collection's data, and its 400 lists the valid ones.
     name: 'search_talks',
     title: 'Search 2026 conference talks',
     description:
       'Ask a question across the curated 2026 conference talks and get a generated answer whose ' +
       'citations give each talk\'s video URL (with t=) and start_seconds, plus its conference, year and speakers. ' +
-      'Optional filters: conference (one of ' + TALK_CONFERENCE_SLUGS.join(', ') + '), year, and speaker ' +
+      'Optional filters: conference (a conference slug, as returned in facets), year, and speaker ' +
       '(part of a name, case-insensitive; speakers are known for about half the talks, so a speaker filter ' +
       'misses the rest). A filter that matches no talk answers `answer: null` and costs nothing. ' +
       'Maps to POST /v1/search/talks. Charged: $0.02 flat per call by default, or free within the daily free ' +
@@ -429,7 +424,7 @@ export const TOOLS: ToolDefinition[] = [
     payable: true,
     inputShape: {
       question: z.string().min(1).max(4000).describe('The natural-language question.'),
-      conference: z.string().optional().describe(`Conference slug: ${TALK_CONFERENCE_SLUGS.join(', ')}.`),
+      conference: z.string().optional().describe('A conference slug, as returned in facets.'),
       year: z.number().int().optional().describe('Conference year, e.g. 2026.'),
       speaker: z.string().min(1).max(200).optional().describe('Part of a speaker name, case-insensitive.'),
       ...idempotencyShape,

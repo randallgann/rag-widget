@@ -78,7 +78,7 @@ export function validateSearchBody(body: unknown, filterNames: readonly string[]
 export async function prepareSearch(slug: string, body: unknown): Promise<PreparedSearch> {
   const house = houseCollection(slug);
   const { question, filters } = validateSearchBody(body, house.adapter.filterFields.map(f => f.name));
-  const validFilters = house.adapter.validate(filters);
+  const validFilters = await house.adapter.validate(filters, house.collectionId);
   // Lazy: suites that mock config/db must not load the model graph unless a search runs.
   const { default: ChannelModel } = await import('../../db/models/Channel');
   let collection: Channel | null = null;

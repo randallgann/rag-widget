@@ -28,7 +28,9 @@ jest.mock('../../../../src/services/search/adapters/talks', () => {
   return {
     __esModule: true,
     ...actual,
-    talksAdapter: { ...actual.talksAdapter, resolve: (...a: unknown[]) => mockResolve(...a), facets: (...a: unknown[]) => mockFacets(...a) },
+    talksAdapter: { ...actual.talksAdapter,
+      // P1: the conference list comes from talk_metadata; here, a fake one with the seed's slugs
+      validate: actual.createTalksAdapter(async () => actual.TALK_CONFERENCES.map(conference_slug => ({ conference_slug }))).validate, resolve: (...a: unknown[]) => mockResolve(...a), facets: (...a: unknown[]) => mockFacets(...a) },
   };
 });
 

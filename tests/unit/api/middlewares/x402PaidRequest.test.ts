@@ -114,7 +114,9 @@ jest.mock('../../../../src/services/search/adapters/talks', () => {
   return {
     __esModule: true,
     ...actual,
-    talksAdapter: { ...actual.talksAdapter, resolve: (...a: unknown[]) => mockTalksResolve(...a), facets: async () => new Map([['v-1', { conference: 'PyCon US' }]]) },
+    talksAdapter: { ...actual.talksAdapter,
+      // P1: the conference list comes from talk_metadata; here, a fake one with the seed's slugs
+      validate: actual.createTalksAdapter(async () => actual.TALK_CONFERENCES.map(conference_slug => ({ conference_slug }))).validate, resolve: (...a: unknown[]) => mockTalksResolve(...a), facets: async () => new Map([['v-1', { conference: 'PyCon US' }]]) },
   };
 });
 const mockTouch = jest.fn<(...a: unknown[]) => Promise<boolean>>();

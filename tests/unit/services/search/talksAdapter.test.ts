@@ -10,7 +10,7 @@ import path from 'path';
  * fake that records each query.
  */
 
-import { containsPattern, createTalksAdapter, SqlRunner, TALK_CONFERENCES, validateTalkFilters } from '../../../../src/services/search/adapters/talks';
+import { CONFERENCE_CACHE_MS, containsPattern, createTalksAdapter, SqlRunner, TALK_CONFERENCES, validateTalkFilters } from '../../../../src/services/search/adapters/talks';
 import { ProblemError } from '../../../../src/api/middlewares/problemDetails';
 
 const COLLECTION = '4282d397-a7f1-4e9f-bd3a-cdb4fc81887f';
@@ -42,10 +42,10 @@ describe('the conferences', () => {
     ]);
   });
 
-  it('match the slugs the mcp-shim search_talks tool lists (one list, two places)', () => {
+  it('the mcp-shim search_talks tool lists none of them (TALKS_INGEST_AGENT P1: /v1 validates from data)', () => {
     const tools = fs.readFileSync(path.resolve(__dirname, '../../../../mcp-shim/src/tools.ts'), 'utf8');
-    const block = /TALK_CONFERENCE_SLUGS = \[([\s\S]*?)\]/.exec(tools)![1];
-    expect([...block.matchAll(/'([^']+)'/g)].map(m => m[1])).toEqual([...TALK_CONFERENCES]);
+    expect(tools).not.toContain('TALK_CONFERENCE_SLUGS');
+    for (const slug of TALK_CONFERENCES) expect(tools).not.toContain(`'${slug}'`);
   });
 });
 
@@ -61,10 +61,11 @@ describe('validateTalkFilters', () => {
       .toEqual({ conference: 'pycon-us', year: 2026, speaker: 'Lovelace' });
   });
 
-  it('an unknown conference is a 400 that lists the slugs', () => {
-    const problem = problemOf(() => validateTalkFilters({ conference: 'nope' }));
+  it('a conference outside the given list is a 400 that lists it; without a list only its shape is checked', () => {
+    const problem = problemOf(() => validateTalkFilters({ conference: 'nope' }, ['langchain-interrupt', 'pycon-us']));
     expect(problem.status).toBe(400);
-    expect(problem.errors).toEqual([{ field: 'filters.conference', message: `must be one of: ${TALK_CONFERENCES.join(', ')}` }]);
+    expect(problem.errors).toEqual([{ field: 'filters.conference', message: 'must be one of: langchain-interrupt, pycon-us' }]);
+    expect(validateTalkFilters({ conference: 'nope' })).toEqual({ conference: 'nope' });
   });
 
   it.each([
@@ -83,8 +84,68 @@ describe('validateTalkFilters', () => {
   });
 
   it('every problem is reported at once', () => {
-    expect(problemOf(() => validateTalkFilters({ conference: 'nope', year: 'x', venue: 1 })).errors?.map(e => e.field))
+    expect(problemOf(() => validateTalkFilters({ conference: 'nope', year: 'x', venue: 1 }, ['pycon-us'])).errors?.map(e => e.field))
       .toEqual(['filters.venue', 'filters.conference', 'filters.year']);
+  });
+});
+
+describe('validate: the conference list comes from talk_metadata (TALKS_INGEST_AGENT P1)', () => {
+  const LIST_SQL = 'SELECT DISTINCT conference_slug FROM talk_metadata WHERE collection_id = :collectionId ORDER BY conference_slug';
+  const slugs = (...names: string[]) => names.map(conference_slug => ({ conference_slug }));
+
+  it('a slug the collection has passes, after one scoped query', async () => {
+    const { run, calls } = fakeRunner(slugs('langchain-interrupt', 'pycon-us'));
+    await expect(createTalksAdapter(run).validate({ conference: 'pycon-us', year: 2026 }, COLLECTION))
+      .resolves.toEqual({ conference: 'pycon-us', year: 2026 });
+    expect(calls).toEqual([{ sql: LIST_SQL, replacements: { collectionId: COLLECTION } }]);
+  });
+
+  it('an unknown slug is a 400 that lists the collection\'s slugs', async () => {
+    const { run } = fakeRunner(slugs('langchain-interrupt', 'pycon-us'));
+    await expect(createTalksAdapter(run).validate({ conference: 'nope' }, COLLECTION)).rejects.toMatchObject({
+      status: 400, errors: [{ field: 'filters.conference', message: 'must be one of: langchain-interrupt, pycon-us' }],
+    });
+  });
+
+  it('a conference that is in the data but not in the curate seed passes: no code change for a new conference', async () => {
+    expect(TALK_CONFERENCES).not.toContain('qcon-ai-boston');
+    const { run } = fakeRunner(slugs('qcon-ai-boston'));
+    await expect(createTalksAdapter(run).validate({ conference: 'qcon-ai-boston' }, COLLECTION)).resolves.toEqual({ conference: 'qcon-ai-boston' });
+  });
+
+  it('caches each collection\'s list for five minutes', async () => {
+    let now = 1_000_000;
+    const { run } = fakeRunner(slugs('pycon-us'));
+    const adapter = createTalksAdapter(run, () => now);
+    await adapter.validate({ conference: 'pycon-us' }, COLLECTION);
+    now += CONFERENCE_CACHE_MS - 1;
+    await adapter.validate({ conference: 'pycon-us' }, COLLECTION);
+    expect(run).toHaveBeenCalledTimes(1);
+    await adapter.validate({ conference: 'pycon-us' }, 'another-collection');
+    expect(run).toHaveBeenCalledTimes(2);
+    now += 1;
+    await adapter.validate({ conference: 'pycon-us' }, COLLECTION);
+    expect(run).toHaveBeenCalledTimes(3);
+    expect(CONFERENCE_CACHE_MS).toBe(5 * 60 * 1000);
+  });
+
+  it('no conference filter, or a shape error, makes no query', async () => {
+    const { run } = fakeRunner(slugs('pycon-us'));
+    const adapter = createTalksAdapter(run);
+    await expect(adapter.validate({ year: 2026 }, COLLECTION)).resolves.toEqual({ year: 2026 });
+    await expect(adapter.validate(undefined, COLLECTION)).resolves.toEqual({});
+    await expect(adapter.validate({ conference: 'pycon-us', year: 'x' }, COLLECTION)).rejects.toMatchObject({ status: 400 });
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('a list that cannot be read is a 503, not a 400 and not a pass', async () => {
+    const run = jest.fn<SqlRunner>(async () => { throw new Error('connection refused'); });
+    await expect(createTalksAdapter(run).validate({ conference: 'pycon-us' }, COLLECTION)).rejects.toMatchObject({ status: 503 });
+  });
+
+  it('the filter field carries no static list', () => {
+    const field = createTalksAdapter(fakeRunner().run).filterFields.find(f => f.name === 'conference');
+    expect(field).toEqual({ name: 'conference', type: 'string', description: 'A conference slug, as returned in facets.' });
   });
 });
 

@@ -107,6 +107,8 @@ jest.mock('../../../src/services/search/adapters/talks', () => {
     ...actual,
     talksAdapter: {
       ...actual.talksAdapter,
+      // P1: the conference list comes from talk_metadata; here, a fake one with the seed's slugs
+      validate: actual.createTalksAdapter(async () => actual.TALK_CONFERENCES.map(conference_slug => ({ conference_slug }))).validate,
       resolve: (...a: unknown[]) => mockResolve(...a),
       facets: async () => new Map([['aaaaaaaaaa1', { conference: 'PyCon US', conference_slug: 'pycon-us', year: 2026, speakers: ['Ada Lovelace'], event_label: null }]]),
       summary: (...a: unknown[]) => mockSummary(...a),

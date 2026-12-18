@@ -7,8 +7,10 @@ import { describe, it, expect, jest } from '@jest/globals';
  * the database that keeps each collection's videos apart.
  */
 
-import { loadMetadata, MetadataStore, planMetadata, TalkMetadataValues, toPgTextArray } from '../../../../src/scripts/talks/metadata';
-import { toCsv, TalkRow } from '../../../../src/scripts/talks/csv';
+import { isoOrNull, loadMetadata, MetadataStore, planMetadata, planSummary, TalkMetadataValues, toPgTextArray, UPSERT_SQL, valuesOf } from '../../../../src/scripts/talks/metadata';
+import fs from 'fs';
+import path from 'path';
+import { parseTalksCsv, toCsv, TalkRow } from '../../../../src/scripts/talks/csv';
 import { main } from '../../../../src/scripts/talks-metadata';
 
 const TALKS = '11111111-1111-4111-8111-111111111111';
@@ -32,7 +34,7 @@ function memoryStore(videos: Record<string, Record<string, string[]>>) {
       const current = new Map<string, TalkMetadataValues>();
       for (const id of videoIds) {
         const r = rows.get(id);
-        if (r) current.set(id, { conference: r.conference, conference_slug: r.conference_slug, year: r.year, speakers: r.speakers, event_label: r.event_label });
+        if (r) current.set(id, { conference: r.conference, conference_slug: r.conference_slug, year: r.year, speakers: r.speakers, event_label: r.event_label, published_at: r.published_at, view_count: r.view_count });
       }
       return current;
     },
@@ -95,6 +97,60 @@ describe('planMetadata / loadMetadata', () => {
   });
 });
 
+describe('published_at and view_count (migration 025, TALKS_INGEST_AGENT P1)', () => {
+  it('come from the CSV\'s published_at and views, normalised; blank or zero is null', () => {
+    expect(valuesOf(row('a', { published_at: '2026-07-31T23:30:06Z', views: 724894 }))).toMatchObject({ published_at: '2026-07-31T23:30:06.000Z', view_count: 724894 });
+    expect(valuesOf(row('a', { published_at: '', views: 0 }))).toMatchObject({ published_at: null, view_count: null });
+    expect(valuesOf(row('a', { published_at: 'not a date' }))).toMatchObject({ published_at: null });
+  });
+
+  it('a database timestamp and the CSV text compare equal (pg returns a Date)', () => {
+    expect(isoOrNull(new Date('2026-07-31T23:30:06Z'))).toBe(isoOrNull('2026-07-31T23:30:06Z'));
+    expect(isoOrNull(null)).toBeNull();
+  });
+
+  it('a row loaded before 025 (NULLs) is a backfill update on --apply; the rerun after it writes nothing', async () => {
+    const { store, rows } = memoryStore(VIDEOS);
+    rows.set('v1', { collectionId: TALKS, conference: 'PyCon US', conference_slug: 'pycon-us', year: 2026, speakers: ['Ada Lovelace'], event_label: null, published_at: null, view_count: null });
+    const csv = [row('aaaaaaaaaa1', { published_at: '2026-05-14T16:00:00Z', views: 1234 })];
+    const dry = await loadMetadata(TALKS, csv, store, false);
+    expect(dry.plan.update.map(u => u.youtubeId)).toEqual(['aaaaaaaaaa1']);
+    expect(dry.plan.freshOnly).toEqual(['aaaaaaaaaa1']);
+    expect(planSummary(dry.plan)).toContain('update 1 (published_at/view_count only: 1)');
+    expect(dry.written).toBe(0);
+    expect(rows.get('v1')?.published_at).toBeNull();
+    const applied = await loadMetadata(TALKS, csv, store, true);
+    expect(applied.written).toBe(1);
+    expect(rows.get('v1')).toMatchObject({ published_at: '2026-05-14T16:00:00.000Z', view_count: 1234 });
+    const again = await loadMetadata(TALKS, csv, store, true);
+    expect(again.plan.unchanged).toEqual(['aaaaaaaaaa1']);
+    expect(again.written).toBe(0);
+  });
+
+  it('a change to a core value and the fresh values is an update but not a fresh-only one', async () => {
+    const { store, rows } = memoryStore(VIDEOS);
+    rows.set('v1', { collectionId: TALKS, conference: 'PyCon US', conference_slug: 'pycon-us', year: 2025, speakers: ['Ada Lovelace'], event_label: null, published_at: null, view_count: null });
+    const { plan } = await planMetadata(TALKS, [row('aaaaaaaaaa1', { published_at: '2026-05-14T16:00:00Z' })], store).then(p => ({ plan: p }));
+    expect(plan.update).toHaveLength(1);
+    expect(plan.freshOnly).toEqual([]);
+  });
+
+  it('the backfill source is complete: every selected row of docs/talks/2026.csv yields both values (§13.3 "Migration")', () => {
+    const csv = fs.readFileSync(path.resolve(__dirname, '../../../../docs/talks/2026.csv'), 'utf8');
+    const selected = parseTalksCsv(csv).filter(r => r.selected);
+    expect(selected.length).toBeGreaterThanOrEqual(520);
+    const incomplete = selected.map(valuesOf).filter(v => v.published_at === null || v.view_count === null);
+    expect(incomplete).toEqual([]);
+  });
+
+  it('the upsert writes both columns and compares them, so a rerun rewrites nothing', () => {
+    expect(UPSERT_SQL).toContain('CAST(:publishedAt AS timestamptz), CAST(:viewCount AS bigint)');
+    expect(UPSERT_SQL).toMatch(/published_at = EXCLUDED\.published_at,\s+view_count = EXCLUDED\.view_count/);
+    expect(UPSERT_SQL).toMatch(/talk_metadata\.published_at, talk_metadata\.view_count\)\s+IS DISTINCT FROM/);
+    expect(UPSERT_SQL).not.toContain('views_refreshed_at');
+  });
+});
+
 describe('the CLI', () => {
   it('without a collection id (or with a bad one) it prints the usage and never opens the database', async () => {
     const open = jest.fn();
@@ -120,7 +176,7 @@ describe('the CLI', () => {
     const csv = toCsv([row('aaaaaaaaaa1'), row('notingested')]);
     const lines: string[] = [];
     expect(await main(['node', 'x', '--collection', TALKS], async () => csv, l => lines.push(l), open)).toBe(0);
-    expect(lines[0]).toMatch(/^DRY RUN collection .*: 2 selected rows; insert 1, update 0, unchanged 0, missing \(not in the collection yet\) 1, ambiguous 0$/);
+    expect(lines[0]).toMatch(/^DRY RUN collection .*: 2 selected rows; insert 1, update 0 \(published_at\/view_count only: 0\), unchanged 0, missing \(not in the collection yet\) 1, ambiguous 0$/);
     expect(lines).toContain('missing: notingested');
     expect(rows.size).toBe(0);
     expect(close).toHaveBeenCalled();

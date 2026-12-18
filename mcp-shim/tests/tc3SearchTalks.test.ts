@@ -6,7 +6,10 @@ import { MCP_PAYMENT_META_KEY, MCP_PAYMENT_RESPONSE_META_KEY } from '@x402/mcp';
 import { encodePaymentRequiredHeader, encodePaymentResponseHeader, encodePaymentSignatureHeader } from '@x402/core/http';
 import type { PaymentPayload, PaymentRequired, SettleResponse } from '@x402/core/types';
 import { startHarness, connectClient, jsonResponse } from './helpers';
-import { PRICE_NOTE, TALK_CONFERENCE_SLUGS, TOOLS, X402_PAYABLE } from '../src/tools';
+import { PRICE_NOTE, TOOLS, X402_PAYABLE } from '../src/tools';
+
+// Conference slugs as /v1 might list them; the shim itself carries no list (TALKS_INGEST_AGENT P1).
+const SAMPLE_SLUGS = ['pycon-us', 'langchain-interrupt', 'a-conference-added-next-week'];
 
 const KEY = 'llm_live_synthetic_test_key';
 const ANSWER = { answer: 'Evals first.', citations: [], matched: 12, usage: { fee_usd: '0.02' } };
@@ -53,7 +56,7 @@ describe('search_talks → /v1', () => {
 
   it('a /v1 400 (an unknown conference) surfaces as a tool error with the valid list', async () => {
     const problem = { title: 'Bad request', status: 400, detail: 'The search filters are not valid.',
-      errors: [{ field: 'filters.conference', message: `must be one of: ${TALK_CONFERENCE_SLUGS.join(', ')}` }] };
+      errors: [{ field: 'filters.conference', message: `must be one of: ${SAMPLE_SLUGS.join(', ')}` }] };
     const harness = await startHarness(() => jsonResponse(400, problem));
     const client = await connectClient(harness.url, KEY);
     const result = (await client.callTool({ name: 'search_talks', arguments: { question: 'q', conference: 'nope' } })) as Result;
@@ -65,14 +68,17 @@ describe('search_talks → /v1', () => {
 });
 
 describe('search_talks: description and annotations', () => {
-  it('names its operation, the ten conferences, cited URL + start_seconds, the price, the free allowance and speaker coverage', () => {
-    expect(TALK_CONFERENCE_SLUGS).toHaveLength(10);
+  it('names its operation, cited URL + start_seconds, the price, the free allowance and speaker coverage', () => {
     const d = tool.description;
     // NO_COUNT: the description claims no number of talks (the collection keeps growing)
     expect(d).toContain('the curated 2026 conference talks');
     expect(d).not.toMatch(/\b(?!20\d\d\b)\d[\d,]*\s+(?:curated\s+)?(?:20\d\d\s+)?(?:conference\s+)?talks?\b/);   // a year is not a count
     expect(d).toContain('POST /v1/search/talks');
-    for (const slug of TALK_CONFERENCE_SLUGS) expect(d).toContain(slug);
+    // P1: no conference list and no count of them; the slug is "as returned in facets" and /v1 validates it
+    expect(d).toContain('conference (a conference slug, as returned in facets)');
+    for (const slug of ['pycon-us', 'langchain-interrupt', 'google-io', 'openai-devday']) expect(d).not.toContain(slug);
+    expect(d).not.toMatch(/\b\d+\s+conferences?\b/);
+    expect((tool.inputShape.conference as { description?: string }).description).toBe('A conference slug, as returned in facets.');
     expect(d).toContain('start_seconds');
     expect(d).toContain('$0.02 flat per call');
     expect(d).toContain('daily free allowance');

@@ -1620,3 +1620,26 @@ COMMENT ON COLUMN eval_scenarios.scoring_strategy IS
     'JSON array of scoring strategies to apply: keyword, semantic, llm-judge, faithfulness. Example: ["keyword", "llm-judge"]. A scenario passes only if every strategy passes (EVAL_FIX_1 R2).';
 COMMENT ON COLUMN eval_runs.average_score IS
     'Mean over scenarios of the mean of their trials'' strategy scores; a display figure, not the verdict. NULL until run completes';
+
+-- ============================================================================
+-- Fresh columns on talk_metadata (migration 025, TALKS_INGEST_AGENT P1)
+-- ============================================================================
+-- These are the SAME idempotent statements as database/migrations/025_talk_metadata_fresh.sql
+-- - keep them in sync.
+
+ALTER TABLE talk_metadata ADD COLUMN IF NOT EXISTS published_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE talk_metadata ADD COLUMN IF NOT EXISTS view_count BIGINT;
+ALTER TABLE talk_metadata ADD COLUMN IF NOT EXISTS views_refreshed_at TIMESTAMP WITH TIME ZONE;
+ALTER TABLE talk_metadata ADD COLUMN IF NOT EXISTS source_playlist_id TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_talk_metadata_collection_published
+    ON talk_metadata(collection_id, published_at DESC);
+
+COMMENT ON COLUMN talk_metadata.published_at IS
+    'When the talk was published on YouTube (the CSV''s published_at); NULL if unknown (025, TALKS_INGEST_AGENT P1).';
+COMMENT ON COLUMN talk_metadata.view_count IS
+    'YouTube view count at views_refreshed_at, or at curation when that is NULL (the CSV''s views) (025).';
+COMMENT ON COLUMN talk_metadata.views_refreshed_at IS
+    'When view_count was last read from YouTube by a refresh; NULL while it is the curation-time figure (025).';
+COMMENT ON COLUMN talk_metadata.source_playlist_id IS
+    'The YouTube playlist the talk was discovered in, when discovery found it through one (025).';

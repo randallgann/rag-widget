@@ -11,7 +11,7 @@
  * any other collection are never read or written.
  */
 import { parseTalksCsv } from './talks/csv';
-import { loadMetadata, MetadataStore, planSummary, TalkMetadataValues, toPgTextArray, UPSERT_SQL } from './talks/metadata';
+import { isoOrNull, loadMetadata, MetadataStore, planSummary, TalkMetadataValues, toPgTextArray, UPSERT_SQL } from './talks/metadata';
 
 export const USAGE = 'usage: node dist/scripts/talks-metadata.js --collection <collection id> [--apply] < talks.csv';
 
@@ -41,12 +41,13 @@ export async function sequelizeStore(): Promise<{ store: MetadataStore; close: (
     async existing(videoIds) {
       const current = new Map<string, TalkMetadataValues>();
       if (!videoIds.length) return current;
-      const rows = await sequelize.query<TalkMetadataValues & { video_id: string }>(
-        'SELECT video_id, conference, conference_slug, year, speakers, event_label FROM talk_metadata WHERE video_id IN (:videoIds)',
+      const rows = await sequelize.query<Omit<TalkMetadataValues, 'published_at' | 'view_count'> & { video_id: string; published_at: unknown; view_count: unknown }>(
+        'SELECT video_id, conference, conference_slug, year, speakers, event_label, published_at, view_count FROM talk_metadata WHERE video_id IN (:videoIds)',
         { replacements: { videoIds }, type: QueryTypes.SELECT },
       );
       for (const row of rows) {
-        current.set(row.video_id, { conference: row.conference, conference_slug: row.conference_slug, year: Number(row.year), speakers: row.speakers ?? [], event_label: row.event_label ?? null });
+        current.set(row.video_id, { conference: row.conference, conference_slug: row.conference_slug, year: Number(row.year), speakers: row.speakers ?? [], event_label: row.event_label ?? null,
+          published_at: isoOrNull(row.published_at), view_count: row.view_count === null || row.view_count === undefined ? null : Number(row.view_count) });
       }
       return current;
     },
@@ -58,6 +59,7 @@ export async function sequelizeStore(): Promise<{ store: MetadataStore; close: (
             replacements: {
               videoId: row.videoId, collectionId, conference: row.conference, conferenceSlug: row.conference_slug,
               year: row.year, speakers: toPgTextArray(row.speakers), eventLabel: row.event_label,
+              publishedAt: row.published_at, viewCount: row.view_count,
             },
             transaction,
           });

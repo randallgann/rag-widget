@@ -38,8 +38,11 @@ export interface SearchSummary {
 /** The only collection-specific code of a search. `F` is the adapter's validated filter object. */
 export interface SearchAdapter<F = Record<string, unknown>> {
   filterFields: readonly SearchFilterField[];
-  /** The filters, validated; a 400 that lists the valid values otherwise. An absent value is `{}`. */
-  validate(filters: unknown): F;
+  /**
+   * The filters, validated against the collection; a 400 that lists the valid values otherwise. An absent
+   * value is `{}`. May read the collection's data (the talks adapter's conference list), hence the promise.
+   */
+  validate(filters: unknown, collectionId: string): F | Promise<F>;
   /** The matching videos of the collection, or null when no filter was given (the whole collection). */
   resolve(collectionId: string, filters: F): Promise<SearchRestriction | null>;
   /** Per-citation metadata, keyed by every id a citation's source_id may carry (videos.id and youtube_id). */

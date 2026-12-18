@@ -1,4 +1,4 @@
-import { problems, ProblemFieldError } from '../../../api/middlewares/problemDetails';
+import { problems, ProblemError, ProblemFieldError } from '../../../api/middlewares/problemDetails';
 import { TALK_SOURCES } from '../../../scripts/talks/sources';
 import type { SearchAdapter, SearchFilterField, SearchRestriction, SearchSummary } from '../houseCollections';
 
@@ -14,13 +14,17 @@ export interface TalkFilters {
   speaker?: string;
 }
 
-/** The conferences in the collection, in §3 order: every source with a take, each slug once. */
+/**
+ * The curate seed's conferences, in §3 order: every source with a take, each slug once. Not the list a filter is
+ * checked against (TALKS_INGEST_AGENT P1): that comes from the collection's talk_metadata, so a new conference
+ * needs no code change. Kept for the summary's display order.
+ */
 export const TALK_CONFERENCES: readonly string[] = [...new Set(TALK_SOURCES.filter(s => s.take > 0).map(s => s.conference_slug))];
 
 export const MAX_SPEAKER_LENGTH = 200;
 
 const FIELDS: readonly SearchFilterField[] = [
-  { name: 'conference', type: 'string', values: TALK_CONFERENCES, description: 'The conference slug.' },
+  { name: 'conference', type: 'string', description: 'A conference slug, as returned in facets.' },
   { name: 'year', type: 'integer', description: 'The year of the conference.' },
   { name: 'speaker', type: 'string', description: 'Part of a speaker name, case-insensitive. Speakers are known for about half the talks.' },
 ];
@@ -39,7 +43,14 @@ export function containsPattern(text: string): string {
   return `%${text.replace(/[\\%_]/g, c => `\\${c}`)}%`;
 }
 
-export function validateTalkFilters(filters: unknown): TalkFilters {
+/** How long a collection's conference list is cached (TALKS_INGEST_AGENT P1). */
+export const CONFERENCE_CACHE_MS = 5 * 60 * 1000;
+
+/**
+ * The filters, checked for shape; `conferences`, when given, is the collection's conference list, and a
+ * conference outside it is a 400 naming that list. The adapter passes the live list (see createTalksAdapter).
+ */
+export function validateTalkFilters(filters: unknown, conferences?: readonly string[]): TalkFilters {
   if (filters === undefined || filters === null) return {};
   if (typeof filters !== 'object' || Array.isArray(filters)) {
     throw problems.badRequest('filters must be an object.', [{ field: 'filters', message: 'an object with conference, year and/or speaker' }]);
@@ -53,8 +64,10 @@ export function validateTalkFilters(filters: unknown): TalkFilters {
   }
   const out: TalkFilters = {};
   if (f.conference !== undefined) {
-    if (typeof f.conference !== 'string' || !TALK_CONFERENCES.includes(f.conference)) {
-      errors.push({ field: 'filters.conference', message: `must be one of: ${TALK_CONFERENCES.join(', ')}` });
+    if (typeof f.conference !== 'string' || !f.conference) {
+      errors.push({ field: 'filters.conference', message: 'must be a conference slug, as returned in facets' });
+    } else if (conferences && !conferences.includes(f.conference)) {
+      errors.push({ field: 'filters.conference', message: `must be one of: ${conferences.join(', ')}` });
     } else {
       out.conference = f.conference;
     }
@@ -80,10 +93,32 @@ export function validateTalkFilters(filters: unknown): TalkFilters {
   return out;
 }
 
-export function createTalksAdapter(run: SqlRunner = defaultRunner): SearchAdapter<TalkFilters> {
+export function createTalksAdapter(run: SqlRunner = defaultRunner, now: () => number = Date.now): SearchAdapter<TalkFilters> {
+  // The collection's conference slugs, from its talk_metadata, cached per collection for CONFERENCE_CACHE_MS.
+  // The metadata script runs in another process, so an apply cannot clear this cache: a new conference is
+  // accepted within five minutes of its rows landing.
+  const conferenceCache = new Map<string, { slugs: string[]; at: number }>();
+  async function conferenceSlugs(collectionId: string): Promise<string[]> {
+    const hit = conferenceCache.get(collectionId);
+    if (hit && now() - hit.at < CONFERENCE_CACHE_MS) return hit.slugs;
+    let rows: Array<Record<string, unknown>>;
+    try {
+      rows = await run('SELECT DISTINCT conference_slug FROM talk_metadata WHERE collection_id = :collectionId ORDER BY conference_slug', { collectionId });
+    } catch {
+      throw new ProblemError({ status: 503, title: 'Service unavailable', detail: 'The talks search cannot check its conference list right now.', typeSlug: 'search-unavailable' });
+    }
+    const slugs = rows.map(r => String(r.conference_slug));
+    conferenceCache.set(collectionId, { slugs, at: now() });
+    return slugs;
+  }
+
   return {
     filterFields: FIELDS,
-    validate: validateTalkFilters,
+    async validate(filters: unknown, collectionId: string): Promise<TalkFilters> {
+      const shaped = validateTalkFilters(filters); // every shape error first, with no query
+      if (shaped.conference === undefined) return shaped;
+      return validateTalkFilters(filters, await conferenceSlugs(collectionId));
+    },
 
     async resolve(collectionId: string, filters: TalkFilters): Promise<SearchRestriction | null> {
       if (filters.conference === undefined && filters.year === undefined && filters.speaker === undefined) {
