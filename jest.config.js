@@ -19,6 +19,8 @@ module.exports = {
       displayName: 'node',
       testEnvironment: 'node',
       testMatch: ['<rootDir>/tests/**/*.test.ts'],
+      // TEST_FLAKES R8: test servers bind 127.0.0.1, so a local process on a loopback port cannot answer for them.
+      setupFiles: ['<rootDir>/tests/setupLoopbackListen.ts'],
       moduleNameMapper: {
         '@/(.*)': '<rootDir>/src/$1',
       },
