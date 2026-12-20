@@ -104,6 +104,15 @@ describe('select: score and selection (§13.3)', () => {
     expect(outcome(sel, one[4].id)).toBe('per-source cap');
   });
 
+  it.each([0, 1])('a row the source cap rules out never stops the selection for rows that fit (review, floor %i)', floor => {
+    const a1 = { id: vid(), score: 9, minutes: 1, slug: 'langchain-interrupt', source: 'PLa' };
+    const a2 = { id: vid(), score: 8, minutes: 100, slug: 'langchain-interrupt', source: 'PLa' };
+    const b1 = { id: vid(), score: 7, minutes: 1, slug: 'langchain-interrupt', source: 'PLb' };
+    const sel = run([a1, a2, b1], caps({ floor, perSourceCap: 1, maxGb: 0.01, mbPerMin: 1 }));
+    expect(sel.picked.map(r => r.id)).toEqual([a1.id, b1.id]);
+    expect(outcome(sel, a2.id)).toBe('per-source cap');
+  });
+
   it('a hard zero from the judge is never selected; discover\'s filtered rows stay filtered', () => {
     const zero = { id: vid(), score: 0, slug: 'langchain-interrupt' };
     const short = { id: vid(), score: '' as const, slug: 'langchain-interrupt', filtered: 'short' };

@@ -172,10 +172,11 @@ export function select(collection: SeedCollection, rows: Judged[], caps: Caps, l
   let stop: Outcome | null = null;
   const take = (r: Judged): void => {
     if (stop || r.outcome) return;
+    // Per-source first: a row its source cap already rules out must never stop the selection for rows that fit.
+    if ((perSource.get(r.source) ?? 0) >= perSourceCap) { r.outcome = 'per-source cap'; return; }
     if (picked.size >= maxTalks) { stop = 'weekly talk cap'; return; }
     if (maxMinutes !== null && minutes + r.minutes > maxMinutes) { stop = 'weekly minutes cap'; return; }
     if (gbOf(minutes + r.minutes, caps.mbPerMin) > gbLimit + 1e-9) { stop = monthRoom < caps.maxGb ? 'month GB stop' : 'weekly GB cap'; return; }
-    if ((perSource.get(r.source) ?? 0) >= perSourceCap) { r.outcome = 'per-source cap'; return; }
     picked.add(r);
     r.outcome = 'selected';
     minutes += r.minutes;
