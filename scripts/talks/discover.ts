@@ -18,8 +18,11 @@
  * Window: flat entries carry no upload_date. `youtubetab:approximate_date` gives a coarse one ("1 year ago"); an entry
  * whose approximate date is more than a month before the window is dropped on it, and every other entry is confirmed
  * with one dated per-video call (`yt-dlp -J --no-playlist <watch url>`), counted separately.
- * Dedupe: ids already in the collection (/v1 sources, as ingest.ts reads them), in any docs/talks/*.csv, or found by an
- * earlier source of this run. Ids are dropped before any dated call, so known talks cost nothing.
+ * Dedupe: ids already in the collection (/v1 sources, as ingest.ts reads them), or found by an earlier source of this
+ * run; for a curated collection also any id in docs/talks/*.csv (OPENRIG R2: policy all uses its own sources only).
+ * Ids are dropped before any dated call, so known talks cost nothing. A dated call that fails with YouTube's own
+ * "unavailable" answer writes an unavailable row; any other failure keeps the row with date_confirmed no and ends the
+ * run "INCOMPLETE: N unconfirmed" (exit 1; 1.7b).
  * Filters: curated: unavailable, short (<10 min), keynote, highlight (§6 Q5), and band (outside 15-60 min, §1.4);
  * all: unavailable only. Filtered rows are written with selected=false and the reason, so a review can override.
  */
@@ -37,11 +40,18 @@ export const BAND_MAX_SECONDS = 60 * 60;
 export const QUERY_RESULTS = 50;
 /** YouTube's search filter "Type: Video, Upload date: This month". */
 export const SEARCH_FILTER_THIS_MONTH_VIDEOS = 'EgQIBBAB';
+/**
+ * YouTube's own answer that a video cannot be watched: such a dated call is a real `unavailable` row. Any other
+ * failure (network, timeout, a bot check, no JSON) is a transient step failure: no row, and the run is INCOMPLETE
+ * (TALKS_INGEST_AGENT §1.3: a failed step parks the row).
+ */
+export const YOUTUBE_UNAVAILABLE = /Video unavailable|Private video|has been removed|members[- ]only|Join this channel|age[- ]restricted|confirm your age|not available in your country/i;
+
 /** How far before the window an approximate date still earns a dated call ("1 month ago" is coarse). */
 export const APPROX_SLACK_DAYS = 31;
 const DAY = 86_400_000;
 
-export const CANDIDATE_COLUMNS = [...TALK_CSV_COLUMNS, 'source', 'views_per_day'] as const;
+export const CANDIDATE_COLUMNS = [...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed'] as const;
 export type Reason = '' | 'unavailable' | 'short' | 'keynote' | 'highlight' | 'band';
 
 /** Runs yt-dlp with these arguments and returns its parsed JSON (-J). Throws on failure. */
@@ -128,6 +138,8 @@ export interface Candidate {
   duration_seconds: number;
   views: number;
   views_per_day: number;
+  /** yes: the dated call gave the date; no: it failed transiently (1.7b), the date is approximate or unknown; '': unavailable. */
+  date_confirmed: 'yes' | 'no' | '';
   source: Source;
 }
 
@@ -147,7 +159,7 @@ export interface SourceCount {
   known: number;
   outApprox: number;
   dated: number;
-  /** Dated calls that failed (the video is written as unavailable). */
+  /** Dated calls that failed for any reason other than YouTube's "unavailable": kept with date_confirmed no (1.7b). */
   datedFailed: number;
   outDated: number;
   filtered: number;
@@ -155,7 +167,7 @@ export interface SourceCount {
   error?: string;
 }
 
-export interface DiscoverResult { rows: Candidate[]; counts: SourceCount[]; problems: string[]; incomplete: boolean }
+export interface DiscoverResult { rows: Candidate[]; counts: SourceCount[]; problems: string[]; incomplete: boolean; unconfirmed: number }
 
 export interface DiscoverDeps {
   ytdlp: YtDlp;
@@ -200,21 +212,33 @@ export async function discover(collection: SeedCollection, sources: Source[], wi
       deps.known.add(entry.id);
       if (entry.approx !== null && entry.approx * 1000 < approxCutoff) { count.outApprox += 1; continue; }
       let video: DatedVideo;
+      let confirmed: Candidate['date_confirmed'] = 'yes';
       count.dated += 1;
       try {
         video = datedVideo(await deps.ytdlp(['-J', '--skip-download', '--no-playlist', '--no-warnings', watchUrl(entry.id)]));
-      } catch {
-        count.datedFailed += 1;
-        video = { publishedAt: '', duration: entry.duration, views: entry.views, available: false };
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (YOUTUBE_UNAVAILABLE.test(message)) {
+          confirmed = '';
+          video = { publishedAt: '', duration: entry.duration, views: entry.views, available: false };
+        } else {
+          // Transient (network, 429, timeout, an extractor error): never "unavailable". Kept, from the listing, with
+          // the approximate date, and date_confirmed no; the run ends "INCOMPLETE: N unconfirmed" (1.7b).
+          count.datedFailed += 1;
+          confirmed = 'no';
+          problems.push(`${source.label}: the dated call for ${entry.id} failed (${message.split('\n')[0].slice(0, 160)}); kept unconfirmed`);
+          const approx = entry.approx !== null ? new Date(entry.approx * 1000).toISOString().replace('.000Z', 'Z') : '';
+          video = { publishedAt: approx, duration: entry.duration, views: entry.views, available: true };
+        }
       }
-      if (video.available && Date.parse(video.publishedAt) < cutoff) { count.outDated += 1; continue; }
+      if (confirmed === 'yes' && video.available && Date.parse(video.publishedAt) < cutoff) { count.outDated += 1; continue; }
       const seconds = video.duration ?? entry.duration ?? 0;
       const views = video.views ?? entry.views ?? 0;
       const reason = reasonOf(collection.policy, entry.title, seconds, video.available);
       const days = video.publishedAt ? Math.max(1, (deps.now - Date.parse(video.publishedAt)) / DAY) : 1;
       rows.push({
         youtube_id: entry.id, selected: reason ? 'false' : '', reason, title: entry.title, published_at: video.publishedAt,
-        duration_seconds: Math.round(seconds), views, views_per_day: Math.round((views / days) * 10) / 10, source,
+        duration_seconds: Math.round(seconds), views, views_per_day: Math.round((views / days) * 10) / 10, date_confirmed: confirmed, source,
       });
       if (reason) count.filtered += 1; else count.candidates += 1;
     }
@@ -226,26 +250,26 @@ export async function discover(collection: SeedCollection, sources: Source[], wi
     problems.push(`queries found 0 videos across ${queryCounts.length} queries: YouTube's search parameter (sp=${SEARCH_FILTER_THIS_MONTH_VIDEOS}) may have changed; park the run`);
     incomplete = true;
   }
-  return { rows, counts, problems, incomplete };
+  return { rows, counts, problems, incomplete, unconfirmed: counts.reduce((n, c) => n + c.datedFailed, 0) };
 }
 
 export function countLine(c: SourceCount): string {
   const head = `${c.source.kind} ${c.source.label}`;
   if (c.error) return `${head}: FAILED ${c.error}`;
   return `${head}: found ${c.found}, known ${c.known}, outside the window ${c.outApprox + c.outDated} ` +
-    `(${c.outApprox} by approximate date, ${c.outDated} after a dated call; ${c.dated} dated calls, ${c.datedFailed} failed), filtered ${c.filtered}, candidates ${c.candidates}`;
+    `(${c.outApprox} by approximate date, ${c.outDated} after a dated call; ${c.dated} dated calls, ${c.datedFailed} unconfirmed), filtered ${c.filtered}, candidates ${c.candidates}`;
 }
 
 export function totalsLine(counts: SourceCount[]): string {
   const sum = (k: 'found' | 'known' | 'outApprox' | 'outDated' | 'dated' | 'datedFailed' | 'filtered' | 'candidates') => counts.reduce((n, c) => n + c[k], 0);
   return `TOTAL ${counts.length} sources (${counts.filter(c => c.error).length} failed): found ${sum('found')}, known ${sum('known')}, ` +
     `outside the window ${sum('outApprox') + sum('outDated')} (${sum('outApprox')} approximate, ${sum('outDated')} dated), ` +
-    `dated calls ${sum('dated')} (${sum('datedFailed')} failed), filtered ${sum('filtered')}, candidates ${sum('candidates')}`;
+    `dated calls ${sum('dated')} (${sum('datedFailed')} unconfirmed), filtered ${sum('filtered')}, candidates ${sum('candidates')}`;
 }
 
 const field = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 
-/** The candidate CSV: the 2026.csv columns, then `source` and `views_per_day`. Candidates first, by views per day. */
+/** The candidate CSV: the 2026.csv columns, then `source`, `views_per_day` and `date_confirmed`. Candidates first, by views per day. */
 export function toCandidateCsv(rows: Candidate[]): string {
   const ordered = [...rows].sort((a, b) => Number(Boolean(a.reason)) - Number(Boolean(b.reason)) || b.views_per_day - a.views_per_day || a.youtube_id.localeCompare(b.youtube_id));
   const lines = [CANDIDATE_COLUMNS.join(',')];
@@ -254,7 +278,7 @@ export function toCandidateCsv(rows: Candidate[]): string {
       youtube_id: r.youtube_id, selected: r.selected, reason: r.reason,
       conference: r.source.conference, conference_slug: r.source.conference_slug, year: r.source.year === null ? '' : String(r.source.year),
       event_label: '', title: r.title, speakers: '', url: watchUrl(r.youtube_id), published_at: r.published_at,
-      duration_seconds: String(r.duration_seconds), views: String(r.views), source: r.source.id, views_per_day: String(r.views_per_day),
+      duration_seconds: String(r.duration_seconds), views: String(r.views), source: r.source.id, views_per_day: String(r.views_per_day), date_confirmed: r.date_confirmed,
     };
     lines.push(CANDIDATE_COLUMNS.map(c => field(values[c])).join(','));
   }
@@ -349,7 +373,11 @@ const realDeps: MainDeps = {
   log: line => console.log(line),
 };
 
-/** Exit codes: 0 done, 1 INCOMPLETE (a non-verify source failed, or queries found nothing; the CSV is written), 2 bad input. */
+/**
+ * Exit codes: 0 DONE; 1 INCOMPLETE (the CSV is written; the last line is "INCOMPLETE: N unconfirmed[, M other
+ * problem(s)]"): a non-verify source failed, queries found nothing, or N candidates are unconfirmed by a transient
+ * dated-call failure (1.7b); 2 bad input. An incomplete run never prints DONE.
+ */
 export async function main(argv: string[] = process.argv, deps: MainDeps = realDeps): Promise<number> {
   const options = parseArgs(argv);
   if (!options) { deps.log(USAGE); return 2; }
@@ -366,8 +394,12 @@ export async function main(argv: string[] = process.argv, deps: MainDeps = realD
   let known: Set<string>;
   try {
     const fromCollection = await deps.collectionIds(options, collection.id);
-    const fromCsv = deps.csvIds(options.csvDir);
-    deps.log(`collection ${collection.name} (${collection.policy}): ${fromCollection.size} videos in the collection, ${fromCsv.size} ids in ${options.csvDir}/*.csv; window ${windowDays} days`);
+    // Dedupe per collection (1.7b; OPENRIG_COLLECTION R2): the talks CSVs are the curated collection's record, so they
+    // count only for policy curated. A policy-all collection dedupes against its own /v1 sources alone: a talk in the
+    // talks CSVs can still be a new upload there.
+    const fromCsv = collection.policy === 'curated' ? deps.csvIds(options.csvDir) : new Set<string>();
+    const csvNote = collection.policy === 'curated' ? `${fromCsv.size} ids in ${options.csvDir}/*.csv` : `the ${options.csvDir}/*.csv ids not used (policy all)`;
+    deps.log(`collection ${collection.name} (${collection.policy}): ${fromCollection.size} videos in the collection, ${csvNote}; window ${windowDays} days`);
     known = new Set([...fromCollection, ...fromCsv]);
   } catch (error: unknown) {
     deps.log(`FAILED dedupe: ${error instanceof Error ? error.message : String(error)}`);
@@ -378,8 +410,13 @@ export async function main(argv: string[] = process.argv, deps: MainDeps = realD
   deps.writeFile(options.out, toCandidateCsv(result.rows));
   deps.log(totalsLine(result.counts));
   for (const p of result.problems) deps.log(`PROBLEM ${p}`);
-  deps.log(`${result.incomplete ? 'INCOMPLETE' : 'DONE'}: wrote ${result.rows.length} rows to ${options.out}`);
-  return result.incomplete ? 1 : 0;
+  if (!result.incomplete && !result.unconfirmed) {
+    deps.log(`DONE: wrote ${result.rows.length} rows to ${options.out}`);
+    return 0;
+  }
+  deps.log(`wrote ${result.rows.length} rows to ${options.out}`);
+  deps.log(`INCOMPLETE: ${result.unconfirmed} unconfirmed${result.incomplete ? `, ${result.problems.filter(p => !/kept unconfirmed$/.test(p)).length} other problem(s)` : ''}`);
+  return 1;
 }
 
 if (require.main === module) {

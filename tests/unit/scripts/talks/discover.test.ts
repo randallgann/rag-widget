@@ -1,4 +1,4 @@
-import { describe, it, expect } from '@jest/globals';
+import { describe, it, expect, jest } from '@jest/globals';
 import fs from 'fs';
 import path from 'path';
 
@@ -59,7 +59,7 @@ const NOW = Date.parse('2026-12-20T12:00:00Z');
 const daysAgo = (n: number) => Math.floor((NOW - n * 86_400_000) / 1000);
 const ymd = (n: number) => new Date(NOW - n * 86_400_000).toISOString().slice(0, 10).replace(/-/g, '');
 
-interface Fake { id: string; title?: string; duration?: number; views?: number; approxDays?: number | null; uploadedDays?: number; fails?: boolean; availability?: string; live?: string }
+interface Fake { id: string; title?: string; duration?: number; views?: number; approxDays?: number | null; uploadedDays?: number; fails?: boolean; transient?: string; availability?: string; live?: string }
 
 /** A fake yt-dlp: listings by URL, and per-video reads by watch URL. Records every call. */
 function fakeYtdlp(listings: Record<string, Fake[] | 'fail'>) {
@@ -82,6 +82,7 @@ function fakeYtdlp(listings: Record<string, Fake[] | 'fail'>) {
     }
     const id = /v=([\w-]{11})/.exec(url)?.[1] ?? '';
     const v = videos.get(id);
+    if (v?.transient) throw new Error(v.transient);
     if (!v || v.fails) throw new Error('ERROR: [youtube] Video unavailable');
     return {
       id, upload_date: ymd(v.uploadedDays ?? 10), timestamp: daysAgo(v.uploadedDays ?? 10), duration: v.duration ?? 1800,
@@ -223,6 +224,32 @@ describe('discover: window', () => {
   });
 });
 
+describe('discover: a dated call that fails (review, §1.3)', () => {
+  it.each([
+    ['a bot check', "ERROR: [youtube] KEQRow9OyPs: Sign in to confirm you're not a bot"],
+    ['a network error', 'ERROR: Unable to download API page: HTTP Error 503: Service Unavailable'],
+    ['no JSON', 'yt-dlp printed no JSON'],
+  ])('%s never marks the candidate unavailable: kept with date_confirmed no and its approximate date, counted (1.7b)', async (_label, message) => {
+    const yt = fakeYtdlp({ [LC]: [{ id: id11(1), transient: message, approxDays: 5, duration: 1800 }, { id: id11(2) }] });
+    const result = await run(talks(), sourcesOf(talks(), []).slice(0, 1), yt.run);
+    expect(result.rows.map(r => [r.youtube_id, r.reason, r.date_confirmed])).toEqual([[id11(1), '', 'no'], [id11(2), '', 'yes']]);
+    expect(result.rows[0].published_at).toBe(new Date(daysAgo(5) * 1000).toISOString().replace('.000Z', 'Z'));
+    expect(result.counts[0]).toMatchObject({ dated: 2, datedFailed: 1, candidates: 2 });
+    expect(result.unconfirmed).toBe(1);
+    expect(result.problems).toEqual([expect.stringContaining(`the dated call for ${id11(1)} failed`)]);
+  });
+
+  it.each(['ERROR: [youtube] x: Video unavailable', 'ERROR: [youtube] x: Private video. Sign in if you\'ve been granted access', 'ERROR: [youtube] x: Join this channel to get access to members-only content'])(
+    "YouTube's own unavailable answer (%s) is an unavailable row, and the run stays complete", async message => {
+      const yt = fakeYtdlp({ [LC]: [{ id: id11(1), transient: message }] });
+      const result = await run(talks(), sourcesOf(talks(), []).slice(0, 1), yt.run);
+      expect(result.rows.map(r => [r.youtube_id, r.reason, r.date_confirmed])).toEqual([[id11(1), 'unavailable', '']]);
+      expect(result.counts[0].datedFailed).toBe(0);
+      expect(result.incomplete).toBe(false);
+      expect(result.unconfirmed).toBe(0);
+    });
+});
+
 describe('discover: dedupe', () => {
   it('skips ids in the collection or the CSVs, and ids an earlier source already listed, before any dated call', async () => {
     const q = 'vLLM talk';
@@ -299,8 +326,8 @@ describe('the candidate CSV', () => {
     });
     const result = await run(talks(), sourcesOf(talks(), [q]).filter(s => s.id !== 'PLAbpqky-bKtc'), yt.run);
     const [header, ...records] = parseCsvRecords(toCandidateCsv(result.rows));
-    expect(header).toEqual([...TALK_CSV_COLUMNS, 'source', 'views_per_day']);
-    expect(CANDIDATE_COLUMNS).toHaveLength(15);
+    expect(header).toEqual([...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed']);
+    expect(CANDIDATE_COLUMNS).toHaveLength(16);
     const col = (r: string[], c: string) => r[header.indexOf(c)];
     expect(records.map(r => [col(r, 'youtube_id'), col(r, 'selected'), col(r, 'reason'), col(r, 'views_per_day')])).toEqual([
       [id11(3), '', '', '1000'], [id11(1), '', '', '10'], [id11(2), 'false', 'short', '100'],
@@ -343,10 +370,35 @@ describe('main', () => {
     const d = deps();
     expect(await main(argv(), d)).toBe(0);
     expect(d.lines[0]).toBe('collection talks (curated): 1 videos in the collection, 0 ids in docs/talks/*.csv; window 60 days');
-    expect(d.lines).toContainEqual(expect.stringMatching(/^playlist LangChain Interrupt 2026: found 2, known 1, outside the window 0 .*1 dated calls, 0 failed\), filtered 0, candidates 1$/));
+    expect(d.lines).toContainEqual(expect.stringMatching(/^playlist LangChain Interrupt 2026: found 2, known 1, outside the window 0 .*1 dated calls, 0 unconfirmed\), filtered 0, candidates 1$/));
     expect(d.lines).toContainEqual(expect.stringMatching(/^TOTAL 2 sources \(1 failed\): found 2, known 1, .*candidates 1$/));
     expect(d.lines[d.lines.length - 1]).toBe('DONE: wrote 1 rows to out.csv');
     expect(d.written['out.csv'].split('\n')[1]).toMatch(new RegExp(`^${id11(1)},,,`));
+  });
+
+  it('the talks CSVs dedupe a curated collection only: an id there but not in openrig is kept for openrig (OPENRIG R2)', async () => {
+    const channel = 'https://www.youtube.com/channel/UCtVTmZdo7U1RzUWm4F0WWBQ/videos';
+    const inTalksCsv = id11(7);
+    const listings = { [LC]: [{ id: inTalksCsv }, { id: id11(1) }], [QCON]: [], [channel]: [{ id: inTalksCsv, uploadedDays: 3 }] };
+    const csvIds = jest.fn(() => new Set([inTalksCsv]));
+    const talksRun = deps({ ytdlp: fakeYtdlp(listings).run, collectionIds: async () => new Set<string>(), csvIds });
+    expect(await main(argv(), talksRun)).toBe(0);
+    expect(talksRun.written['out.csv']).not.toContain(inTalksCsv);
+    expect(talksRun.lines[0]).toContain('1 ids in docs/talks/*.csv');
+    const openrigRun = deps({ ytdlp: fakeYtdlp(listings).run, collectionIds: async () => new Set<string>(), csvIds });
+    const openrigArgv = ['node', 'discover.ts', '--seeds', 'seeds.yml', '--collection', 'openrig', '--out', 'out.csv'];
+    expect(await main(openrigArgv, openrigRun)).toBe(0);
+    expect(openrigRun.written['out.csv']).toContain(inTalksCsv);
+    expect(openrigRun.lines[0]).toContain('the docs/talks/*.csv ids not used (policy all)');
+    expect(csvIds).toHaveBeenCalledTimes(1);
+  });
+
+  it('openrig still dedupes against its own collection', async () => {
+    const channel = 'https://www.youtube.com/channel/UCtVTmZdo7U1RzUWm4F0WWBQ/videos';
+    const d = deps({ ytdlp: fakeYtdlp({ [channel]: [{ id: id11(7) }, { id: id11(8) }] }).run, collectionIds: async () => new Set([id11(7)]) });
+    expect(await main(['node', 'discover.ts', '--seeds', 'seeds.yml', '--collection', 'openrig', '--out', 'out.csv'], d)).toBe(0);
+    expect(d.written['out.csv']).not.toContain(id11(7));
+    expect(d.written['out.csv']).toContain(id11(8));
   });
 
   it('a bad seeds file or an unreadable collection is exit 2 with nothing written', async () => {
@@ -362,7 +414,18 @@ describe('main', () => {
   it('queries that find nothing: INCOMPLETE, exit 1, the CSV still written', async () => {
     const d = deps({ readFile: p => (p.endsWith('queries.yml') ? 'queries:\n  - vLLM talk\n' : SEEDS), ytdlp: fakeYtdlp({ [LC]: [{ id: id11(1) }], [QCON]: [], [searchUrl('vLLM talk')]: [] }).run });
     expect(await main(argv('--queries', 'queries.yml'), d)).toBe(1);
-    expect(d.lines[d.lines.length - 1]).toBe('INCOMPLETE: wrote 1 rows to out.csv');
+    expect(d.lines.slice(-2)).toEqual(['wrote 1 rows to out.csv', 'INCOMPLETE: 0 unconfirmed, 1 other problem(s)']);
+    expect(d.lines.some(l => l.startsWith('DONE'))).toBe(false);
     expect(d.written['out.csv']).toBeDefined();
+  });
+
+  it('unconfirmed rows: written with date_confirmed no, the last line INCOMPLETE: N unconfirmed, exit 1, never DONE (1.7b)', async () => {
+    const d = deps({ ytdlp: fakeYtdlp({ [LC]: [{ id: id11(1), transient: 'ERROR: HTTP Error 429: Too Many Requests' }, { id: id11(2) }], [QCON]: [] }).run });
+    expect(await main(argv(), d)).toBe(1);
+    expect(d.lines[d.lines.length - 1]).toBe('INCOMPLETE: 1 unconfirmed');
+    expect(d.lines.some(l => l.startsWith('DONE'))).toBe(false);
+    const [header, ...records] = parseCsvRecords(d.written['out.csv']);
+    const at = header.indexOf('date_confirmed');
+    expect(records.map(r => [r[0], r[at]]).sort()).toEqual([[id11(1), 'no'], [id11(2), 'yes']]);
   });
 });
