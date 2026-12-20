@@ -26,21 +26,23 @@ jest.mock('@heroicons/react/16/solid', () => ({
 
 import WidgetsPage from '../../../src/views/widgets/index';
 
-type MockFn = jest.Mock<any>;
+type FetchFn = (url: string, init?: RequestInit) => Promise<Response>;
+type MockFn = jest.Mock<FetchFn>;
+type Props = React.ComponentProps<typeof WidgetsPage>;
 
-const USER = { id: 'u2', email: 'b@example.com', name: 'User', role: 'user' } as any;
+const USER = { id: 'u2', email: 'b@example.com', name: 'User', role: 'user' } as unknown as Props['user'];
 const CHANNELS = [{ id: 'ch1', name: 'UC Berkeley AI', config: {}, status: 'active' }];
 const COLLECTIONS = [
   { id: 'col-openrig', title: 'OpenRig', sourcesCount: 4 },
   { id: 'col-talks', title: 'Conference talks', sourcesCount: 520 },
 ];
 
-const ok = (body: any) => ({ ok: true, status: 200, json: async () => body });
+const ok = (body: unknown) => ({ ok: true, status: 200, json: async () => body }) as unknown as Response;
 
-function makeFetch(opts: { channels?: any[]; collections?: any[] | 'fail' } = {}): MockFn {
+function makeFetch(opts: { channels?: object[]; collections?: object[] | 'fail' } = {}): MockFn {
   const channels = opts.channels ?? CHANNELS;
   const collections = opts.collections ?? COLLECTIONS;
-  return jest.fn(async (url: any, init?: any) => {
+  return jest.fn<FetchFn>(async (url, init) => {
     if (url === '/api/widgets' && init?.method === 'POST') {
       return ok({ status: 'success', data: { widget: { id: 'w-new', name: 'OpenRig Widget' } } });
     }
@@ -48,17 +50,17 @@ function makeFetch(opts: { channels?: any[]; collections?: any[] | 'fail' } = {}
     if (url === '/api/widgets/centric') return ok({ status: 'success', data: { widgets: [] } });
     if (url === '/api/channels') return ok({ status: 'success', data: { channels } });
     if (url === '/api/collections') {
-      if (collections === 'fail') return { ok: false, status: 500, json: async () => ({}) };
+      if (collections === 'fail') return { ok: false, status: 500, json: async () => ({}) } as unknown as Response;
       return ok({ status: 'success', data: { collections } });
     }
     return ok({ status: 'success', data: {} });
-  }) as unknown as MockFn;
+  });
 }
 
 const renderPage = (fetchFn: MockFn, entry = '/widgets?create=true') =>
   render(
     <MemoryRouter initialEntries={[entry]}>
-      <WidgetsPage authenticatedFetch={fetchFn as any} user={USER} />
+      <WidgetsPage authenticatedFetch={fetchFn as unknown as Props['authenticatedFetch']} user={USER} />
     </MemoryRouter>
   );
 
@@ -94,9 +96,9 @@ describe('R5: API collections in the widget-create dropdown', () => {
     fireEvent.change(screen.getByTestId('create-channel-select'), { target: { value: 'col-openrig' } });
     fireEvent.click(screen.getAllByRole('button', { name: 'Create Widget' }).at(-1)!);
     await waitFor(() => {
-      const post = fetchFn.mock.calls.find(([url, init]: any[]) => url === '/api/widgets' && init?.method === 'POST');
+      const post = fetchFn.mock.calls.find(([url, init]) => url === '/api/widgets' && init?.method === 'POST');
       expect(post).toBeDefined();
-      expect(JSON.parse((post as any[])[1].body)).toMatchObject({ name: 'OpenRig Widget', channelId: 'col-openrig' });
+      expect(JSON.parse(String(post?.[1]?.body))).toMatchObject({ name: 'OpenRig Widget', channelId: 'col-openrig' });
     });
   });
 

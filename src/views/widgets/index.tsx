@@ -218,7 +218,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
       const data = await response.json();
       const list: Array<{ id: string; title?: string }> = Array.isArray(data.data?.collections) ? data.data.collections : [];
       setCollections(list.map(c => ({ id: c.id, name: c.title || c.id })));
-    } catch (err: any) {
+    } catch (err: unknown) {
       logger.error('Error fetching collections', err);
     }
   };
