@@ -89,6 +89,9 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
   const [error, setError] = useState<string | null>(null);
   const [widgets, setWidgets] = useState<WidgetData[]>([]);
   const [channels, setChannels] = useState<ChannelData[]>([]);
+  // OPENRIG_COLLECTION R5: the caller's API collections (GET /api/collections, user-scoped). A widget can be bound
+  // to one exactly like a channel: createWidget takes its id as channelId and checks ownership only.
+  const [collections, setCollections] = useState<ChannelData[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showEmbedModal, setShowEmbedModal] = useState(false);
   const [showEditModal, setShowEditModal] = useState(false);
@@ -134,7 +137,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
 
     if (createParam) {
       resetForm();                       // clobbers createMode + formChannelId — must run FIRST
-      if (channelParam && channels.some(c => c.id === channelParam)) {
+      if (channelParam && [...channels, ...collections].some(c => c.id === channelParam)) {
         setCreateMode('channel-based');
         setFormChannelId(channelParam);
       }
@@ -143,7 +146,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     } else {
       setChannelFilter(channelParam);    // null when the param is absent
     }
-  }, [location.search, channels]);
+  }, [location.search, channels, collections]);
 
   // Fetch user profile if not available
   const fetchUserProfile = async (): Promise<UserProfileResponse['user']> => {
@@ -205,6 +208,21 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     }
   };
 
+  // Fetch API collections for the same dropdown (R5). A failure leaves the channels usable.
+  const fetchCollections = async () => {
+    try {
+      const response = await authenticatedFetch('/api/collections');
+      if (!response.ok) {
+        throw new Error('Failed to fetch collections');
+      }
+      const data = await response.json();
+      const list: Array<{ id: string; title?: string }> = Array.isArray(data.data?.collections) ? data.data.collections : [];
+      setCollections(list.map(c => ({ id: c.id, name: c.title || c.id })));
+    } catch (err: any) {
+      logger.error('Error fetching collections', err);
+    }
+  };
+
   // The INDEXED video total comes from GET /api/overview (counts.videos = Video.count({channelId})).
   // It must NEVER be derived from channel.config.videoCount: that is YouTube's reported total for the
   // channel (what the channel HAS on YouTube, e.g. 1077), not what we have INGESTED (e.g. 124). Using it
@@ -240,7 +258,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
           const userData = await fetchUserProfile();
           setUser(userData);
         }
-        await Promise.all([fetchWidgets(), fetchChannels(), fetchIndexedVideoCount()]);
+        await Promise.all([fetchWidgets(), fetchChannels(), fetchCollections(), fetchIndexedVideoCount()]);
       } catch (err: any) {
         setError(err.message);
       } finally {
@@ -442,7 +460,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
     : widgets;
 
   const filteredChannelName = channelFilter
-    ? channels.find(c => c.id === channelFilter)?.name || channelFilter
+    ? [...channels, ...collections].find(c => c.id === channelFilter)?.name || channelFilter
     : null;
 
   if (loading) {
@@ -520,7 +538,7 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                     channels[] is the caller's OWN channels (GET /api/channels is user-scoped), so
                     "channels.length > 0" is the condition that actually means something here.
                   */}
-                  {channels.length > 0 ? (
+                  {channels.length + collections.length > 0 ? (
                     <div className="grid grid-cols-2 gap-2">
                       <button
                         type="button"
@@ -596,8 +614,15 @@ const WidgetsPage: React.FC<WidgetsPageProps> = ({ authenticatedFetch, user: ini
                       {channels.map(channel => (
                         <option key={channel.id} value={channel.id}>{channel.name}</option>
                       ))}
+                      {collections.length > 0 && (
+                        <optgroup label="Collections" data-testid="create-collections-group">
+                          {collections.map(collection => (
+                            <option key={collection.id} value={collection.id}>{collection.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
                     </select>
-                    {channels.length === 0 && (
+                    {channels.length + collections.length === 0 && (
                       <Text className="text-sm text-gray-500 dark:text-gray-400 mt-1">
                         No channels found. Create a channel first.
                       </Text>
