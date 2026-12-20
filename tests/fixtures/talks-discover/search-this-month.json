@@ -1,0 +1,52 @@
+{
+  "_type": "playlist",
+  "id": "agents in production conference talk",
+  "title": "agents in production conference talk",
+  "extractor": "youtube:search_url",
+  "extractor_key": "YoutubeSearchURL",
+  "webpage_url": "https://www.youtube.com/results?search_query=agents+in+production+conference+talk&sp=EgQIBBAB",
+  "entries": [
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "KEQRow9OyPs",
+      "url": "https://www.youtube.com/watch?v=KEQRow9OyPs",
+      "title": "İlkcan Keleş - Evaluating GenAI Agents in Production: Lessons from Booking.com",
+      "duration": 1331,
+      "channel_id": "UCC5taa85VwdWKfpGTYOAHXQ",
+      "timestamp": 1796601600,
+      "release_timestamp": null,
+      "availability": null,
+      "view_count": 217,
+      "live_status": null
+    },
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "1ReU8kwVU3o",
+      "url": "https://www.youtube.com/watch?v=1ReU8kwVU3o",
+      "title": "Jigar Mody & Bilge Ince - Your Agent Needs A Home - Keynote",
+      "duration": 1476,
+      "channel_id": "UCC5taa85VwdWKfpGTYOAHXQ",
+      "timestamp": 1796601600,
+      "release_timestamp": null,
+      "availability": null,
+      "view_count": 231,
+      "live_status": null
+    },
+    {
+      "_type": "url",
+      "ie_key": "Youtube",
+      "id": "zp9iSg6iZxs",
+      "url": "https://www.youtube.com/watch?v=zp9iSg6iZxs",
+      "title": "AWS re:Invent 2026 Recap | Can AI Agents Be Trusted in Production?",
+      "duration": 1202,
+      "channel_id": "UCWHoDtkhWPswP5KIY6mq7RQ",
+      "timestamp": 1796947200,
+      "release_timestamp": null,
+      "availability": null,
+      "view_count": 201,
+      "live_status": null
+    }
+  ]
+}

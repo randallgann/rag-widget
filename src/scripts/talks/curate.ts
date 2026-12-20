@@ -18,8 +18,8 @@ import type { TalkSource } from './sources';
 export type DataApi = (path: string, params: Record<string, string>) => Promise<unknown>;
 
 export const MIN_TALK_SECONDS = 600;
-const KEYNOTE = /\bkeynote\b/i;
-const HIGHLIGHT = /\b(highlights?|recap|trailer|teaser|sizzle|promo)\b/i;
+export const KEYNOTE = /\bkeynote\b/i;
+export const HIGHLIGHT = /\b(highlights?|recap|trailer|teaser|sizzle|promo)\b/i;
 
 interface ApiItem {
   id?: unknown;
