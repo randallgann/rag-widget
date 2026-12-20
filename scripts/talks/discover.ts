@@ -51,7 +51,7 @@ export const YOUTUBE_UNAVAILABLE = /Video unavailable|Private video|has been rem
 export const APPROX_SLACK_DAYS = 31;
 const DAY = 86_400_000;
 
-export const CANDIDATE_COLUMNS = [...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed'] as const;
+export const CANDIDATE_COLUMNS = [...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed', 'channel', 'channel_id'] as const;
 export type Reason = '' | 'unavailable' | 'short' | 'keynote' | 'highlight' | 'band';
 
 /** Runs yt-dlp with these arguments and returns its parsed JSON (-J). Throws on failure. */
@@ -110,7 +110,7 @@ export function flatEntries(listing: unknown): FlatEntry[] {
   return out;
 }
 
-export interface DatedVideo { publishedAt: string; duration: number | null; views: number | null; available: boolean }
+export interface DatedVideo { publishedAt: string; duration: number | null; views: number | null; available: boolean; channel: string; channelId: string }
 
 /** The facts of one video from a full `yt-dlp -J` read. */
 export function datedVideo(info: unknown): DatedVideo {
@@ -126,6 +126,8 @@ export function datedVideo(info: unknown): DatedVideo {
     duration: num(i.duration),
     views: num(i.view_count),
     available: Boolean(publishedAt) && ['public', 'unlisted'].includes(availability) && !['is_live', 'is_upcoming'].includes(live),
+    channel: typeof i.channel === 'string' ? i.channel : typeof i.uploader === 'string' ? i.uploader : '',
+    channelId: typeof i.channel_id === 'string' ? i.channel_id : '',
   };
 }
 
@@ -140,6 +142,9 @@ export interface Candidate {
   views_per_day: number;
   /** yes: the dated call gave the date; no: it failed transiently (1.7b), the date is approximate or unknown; '': unavailable. */
   date_confirmed: 'yes' | 'no' | '';
+  /** The uploader, from the dated call (TALKS_INGEST_AGENT 1.7c); empty when that call did not answer. */
+  channel: string;
+  channel_id: string;
   source: Source;
 }
 
@@ -220,7 +225,7 @@ export async function discover(collection: SeedCollection, sources: Source[], wi
         const message = error instanceof Error ? error.message : String(error);
         if (YOUTUBE_UNAVAILABLE.test(message)) {
           confirmed = '';
-          video = { publishedAt: '', duration: entry.duration, views: entry.views, available: false };
+          video = { publishedAt: '', duration: entry.duration, views: entry.views, available: false, channel: '', channelId: '' };
         } else {
           // Transient (network, 429, timeout, an extractor error): never "unavailable". Kept, from the listing, with
           // the approximate date, and date_confirmed no; the run ends "INCOMPLETE: N unconfirmed" (1.7b).
@@ -228,7 +233,7 @@ export async function discover(collection: SeedCollection, sources: Source[], wi
           confirmed = 'no';
           problems.push(`${source.label}: the dated call for ${entry.id} failed (${message.split('\n')[0].slice(0, 160)}); kept unconfirmed`);
           const approx = entry.approx !== null ? new Date(entry.approx * 1000).toISOString().replace('.000Z', 'Z') : '';
-          video = { publishedAt: approx, duration: entry.duration, views: entry.views, available: true };
+          video = { publishedAt: approx, duration: entry.duration, views: entry.views, available: true, channel: '', channelId: '' };
         }
       }
       if (confirmed === 'yes' && video.available && Date.parse(video.publishedAt) < cutoff) { count.outDated += 1; continue; }
@@ -238,7 +243,8 @@ export async function discover(collection: SeedCollection, sources: Source[], wi
       const days = video.publishedAt ? Math.max(1, (deps.now - Date.parse(video.publishedAt)) / DAY) : 1;
       rows.push({
         youtube_id: entry.id, selected: reason ? 'false' : '', reason, title: entry.title, published_at: video.publishedAt,
-        duration_seconds: Math.round(seconds), views, views_per_day: Math.round((views / days) * 10) / 10, date_confirmed: confirmed, source,
+        duration_seconds: Math.round(seconds), views, views_per_day: Math.round((views / days) * 10) / 10, date_confirmed: confirmed,
+        channel: video.channel, channel_id: video.channelId, source,
       });
       if (reason) count.filtered += 1; else count.candidates += 1;
     }
@@ -269,7 +275,7 @@ export function totalsLine(counts: SourceCount[]): string {
 
 const field = (v: string) => (/[",\r\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v);
 
-/** The candidate CSV: the 2026.csv columns, then `source`, `views_per_day` and `date_confirmed`. Candidates first, by views per day. */
+/** The candidate CSV: the 2026.csv columns, then `source`, `views_per_day`, `date_confirmed`, `channel` and `channel_id`. Candidates first, by views per day. */
 export function toCandidateCsv(rows: Candidate[]): string {
   const ordered = [...rows].sort((a, b) => Number(Boolean(a.reason)) - Number(Boolean(b.reason)) || b.views_per_day - a.views_per_day || a.youtube_id.localeCompare(b.youtube_id));
   const lines = [CANDIDATE_COLUMNS.join(',')];
@@ -279,6 +285,7 @@ export function toCandidateCsv(rows: Candidate[]): string {
       conference: r.source.conference, conference_slug: r.source.conference_slug, year: r.source.year === null ? '' : String(r.source.year),
       event_label: '', title: r.title, speakers: '', url: watchUrl(r.youtube_id), published_at: r.published_at,
       duration_seconds: String(r.duration_seconds), views: String(r.views), source: r.source.id, views_per_day: String(r.views_per_day), date_confirmed: r.date_confirmed,
+      channel: r.channel, channel_id: r.channel_id,
     };
     lines.push(CANDIDATE_COLUMNS.map(c => field(values[c])).join(','));
   }

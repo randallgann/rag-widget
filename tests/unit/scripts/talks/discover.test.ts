@@ -59,7 +59,7 @@ const NOW = Date.parse('2026-12-20T12:00:00Z');
 const daysAgo = (n: number) => Math.floor((NOW - n * 86_400_000) / 1000);
 const ymd = (n: number) => new Date(NOW - n * 86_400_000).toISOString().slice(0, 10).replace(/-/g, '');
 
-interface Fake { id: string; title?: string; duration?: number; views?: number; approxDays?: number | null; uploadedDays?: number; fails?: boolean; transient?: string; availability?: string; live?: string }
+interface Fake { channel?: string; channelId?: string; id: string; title?: string; duration?: number; views?: number; approxDays?: number | null; uploadedDays?: number; fails?: boolean; transient?: string; availability?: string; live?: string }
 
 /** A fake yt-dlp: listings by URL, and per-video reads by watch URL. Records every call. */
 function fakeYtdlp(listings: Record<string, Fake[] | 'fail'>) {
@@ -87,6 +87,7 @@ function fakeYtdlp(listings: Record<string, Fake[] | 'fail'>) {
     return {
       id, upload_date: ymd(v.uploadedDays ?? 10), timestamp: daysAgo(v.uploadedDays ?? 10), duration: v.duration ?? 1800,
       view_count: v.views ?? 1000, availability: v.availability ?? 'public', live_status: v.live ?? 'not_live',
+      ...(v.channel ? { channel: v.channel, channel_id: v.channelId } : {}),
     };
   };
   return { run, calls, dated: () => calls.filter(a => !a.includes('--flat-playlist')).length };
@@ -182,7 +183,8 @@ describe('pinned yt-dlp shapes (§1.7a)', () => {
 
   it('a per-video read carries the exact upload date; the approximate one was two days late', () => {
     const video = datedVideo(fixture('video-KEQRow9OyPs.json'));
-    expect(video).toEqual({ publishedAt: '2026-12-04T22:50:08Z', duration: 1331, views: 217, available: true });
+    expect(video).toEqual({ publishedAt: '2026-12-04T22:50:08Z', duration: 1331, views: 217, available: true,
+      channel: 'LatentShiftAI Conference', channelId: 'UCC5taa85VwdWKfpGTYOAHXQ' });
     const approx = fixture('search-this-month.json').entries[0].timestamp * 1000;
     expect(Math.round((approx - Date.parse(video.publishedAt)) / 86_400_000)).toBe(2);
   });
@@ -248,6 +250,24 @@ describe('discover: a dated call that fails (review, §1.3)', () => {
       expect(result.incomplete).toBe(false);
       expect(result.unconfirmed).toBe(0);
     });
+});
+
+describe('discover: uploader columns (1.7c)', () => {
+  it('channel and channel_id come from the dated call; empty when the call failed transiently or the video is unavailable', async () => {
+    const yt = fakeYtdlp({ [LC]: [
+      { id: id11(1), channel: 'AI Engineer', channelId: 'UCLKPca3kwwd-B59HNr-_lvA' },
+      { id: id11(2), transient: 'ERROR: HTTP Error 429: Too Many Requests', approxDays: 3 },
+      { id: id11(3), fails: true },
+    ] });
+    const result = await run(talks(), sourcesOf(talks(), []).slice(0, 1), yt.run);
+    const by = new Map(result.rows.map(r => [r.youtube_id, [r.channel, r.channel_id]]));
+    expect(by.get(id11(1))).toEqual(['AI Engineer', 'UCLKPca3kwwd-B59HNr-_lvA']);
+    expect(by.get(id11(2))).toEqual(['', '']);
+    expect(by.get(id11(3))).toEqual(['', '']);
+    const [header, ...records] = parseCsvRecords(toCandidateCsv(result.rows));
+    const row = records.find(r => r[0] === id11(1)) ?? [];
+    expect([row[header.indexOf('channel')], row[header.indexOf('channel_id')]]).toEqual(['AI Engineer', 'UCLKPca3kwwd-B59HNr-_lvA']);
+  });
 });
 
 describe('discover: dedupe', () => {
@@ -326,8 +346,8 @@ describe('the candidate CSV', () => {
     });
     const result = await run(talks(), sourcesOf(talks(), [q]).filter(s => s.id !== 'PLAbpqky-bKtc'), yt.run);
     const [header, ...records] = parseCsvRecords(toCandidateCsv(result.rows));
-    expect(header).toEqual([...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed']);
-    expect(CANDIDATE_COLUMNS).toHaveLength(16);
+    expect(header).toEqual([...TALK_CSV_COLUMNS, 'source', 'views_per_day', 'date_confirmed', 'channel', 'channel_id']);
+    expect(CANDIDATE_COLUMNS).toHaveLength(18);
     const col = (r: string[], c: string) => r[header.indexOf(c)];
     expect(records.map(r => [col(r, 'youtube_id'), col(r, 'selected'), col(r, 'reason'), col(r, 'views_per_day')])).toEqual([
       [id11(3), '', '', '1000'], [id11(1), '', '', '10'], [id11(2), 'false', 'short', '100'],

@@ -10,6 +10,13 @@
  *       window_days: 60
  *       playlists: [{ url, label, slug?, year?, active, verify? , …notes }]
  *       channels:  [{ channel_id: UC…, url, label, active, verify? }]
+ *       weekly_cap: { videos, minutes }   # optional (OPENRIG R3); without it select.ts uses the default caps
+ *       events:    [{ slug, conference, title?: <regex>, channel_id?: UC… }]   # optional, lead-owned (1.7c)
+ *
+ * `events` names the conference of a channel or query candidate (TALKS_INGEST_AGENT 1.7c): an entry matches when its
+ * `title` regex (case-insensitive) matches the video title and, when it names a `channel_id`, the uploader is that
+ * channel. An entry with only `channel_id` maps every upload of that channel to one conference. The year is a 20xx
+ * in the title, else the published year. The lead adds entries by commit, from the digest's suggested channels.
  */
 import { load } from 'js-yaml';
 
@@ -35,6 +42,13 @@ export interface SeedChannel {
   verify: boolean;
 }
 
+export interface SeedEvent {
+  slug: string;
+  conference: string;
+  title: RegExp | null;
+  channelId: string | null;
+}
+
 export interface SeedCollection {
   name: string;
   id: string;
@@ -42,6 +56,9 @@ export interface SeedCollection {
   windowDays: number;
   playlists: SeedPlaylist[];
   channels: SeedChannel[];
+  /** OPENRIG R3: this collection's own weekly cap, or null for the default caps. */
+  weeklyCap: { videos: number; minutes: number } | null;
+  events: SeedEvent[];
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -116,7 +133,29 @@ export function parseSeeds(text: string): SeedCollection[] {
         active: flag(row, 'active', where, false), verify: flag(row, 'verify', where, false),
       };
     });
-    out.push({ name, id: String(raw.id ?? ''), policy: raw.policy as SeedPolicy, windowDays: raw.window_days as number, playlists, channels });
+    let weeklyCap: SeedCollection['weeklyCap'] = null;
+    if (raw.weekly_cap !== undefined) {
+      const cap = raw.weekly_cap;
+      const positive = (v: unknown) => Number.isInteger(v) && (v as number) > 0;
+      if (!isObj(cap) || !positive(cap.videos) || !positive(cap.minutes)) problems.push(`${at}.weekly_cap: must be { videos: <n>, minutes: <n> }, positive integers`);
+      else weeklyCap = { videos: cap.videos as number, minutes: cap.minutes as number };
+    }
+    const events = (raw.events === undefined ? [] : Array.isArray(raw.events) ? raw.events : (problems.push(`${at}.events: must be a list`), []))
+      .map((row: unknown, i: number): SeedEvent | null => {
+        const where = `${at}.events[${i}]`;
+        if (!isObj(row)) { problems.push(`${where}: must be a mapping`); return null; }
+        if (typeof row.slug !== 'string' || !SLUG.test(row.slug)) problems.push(`${where}.slug: a lower-case conference slug is required`);
+        if (typeof row.conference !== 'string' || !row.conference.trim()) problems.push(`${where}.conference: required`);
+        if (row.title === undefined && row.channel_id === undefined) problems.push(`${where}: needs a title regex, a channel_id, or both`);
+        if (row.channel_id !== undefined && (typeof row.channel_id !== 'string' || !CHANNEL_ID.test(row.channel_id))) problems.push(`${where}.channel_id: must be a UC… channel id`);
+        let title: RegExp | null = null;
+        if (row.title !== undefined) {
+          try { title = new RegExp(String(row.title), 'i'); } catch { problems.push(`${where}.title: not a valid regex`); }
+        }
+        return { slug: String(row.slug ?? ''), conference: String(row.conference ?? '').trim(), title, channelId: typeof row.channel_id === 'string' ? row.channel_id : null };
+      })
+      .filter((e: SeedEvent | null): e is SeedEvent => e !== null);
+    out.push({ name, id: String(raw.id ?? ''), policy: raw.policy as SeedPolicy, windowDays: raw.window_days as number, playlists, channels, weeklyCap, events });
   }
   if (problems.length) throw new Error(problems.join('\n'));
   return out;
